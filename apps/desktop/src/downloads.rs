@@ -19,18 +19,9 @@ use crate::images::{Size, thumb_url};
 use crate::theme::{sz, ty};
 use crate::ui::widgets::{self, Kind, button};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum DlTab {
-    #[default]
-    Transfers,
-    Library,
-    Playlists,
-}
-
 pub struct Downloads {
     pub queue: DownloadQueue,
     cancels: HashMap<Uuid, CancellationToken>,
-    pub tab: DlTab,
     dirty: bool,
     loaded: bool,
 }
@@ -47,7 +38,6 @@ impl Downloads {
         Self {
             queue,
             cancels: HashMap::new(),
-            tab: DlTab::default(),
             dirty: false,
             loaded: false,
         }
@@ -350,7 +340,35 @@ fn state_label(j: &Job) -> String {
         JobState::Paused => "Paused".into(),
         JobState::Cancelled => "Cancelled".into(),
         JobState::Done => "Downloaded".into(),
-        JobState::Error => j.error.clone().unwrap_or_else(|| "Failed".into()),
+        JobState::Error => friendly_error(j.error.as_deref()).into(),
+    }
+}
+
+/// Plain-language copy for a failed download; the raw error stays available as a tooltip.
+fn friendly_error(raw: Option<&str>) -> &'static str {
+    let Some(raw) = raw else {
+        return "Couldn’t download. Try again";
+    };
+    let l = raw.to_ascii_lowercase();
+    if l.contains("403") || l.contains("expired") {
+        "Link expired. Retry to fetch a fresh one"
+    } else if l.contains("404") || l.contains("unavailable") || l.contains("private") {
+        "This item is no longer available"
+    } else if l.contains("space") || l.contains("enospc") {
+        "Not enough disk space"
+    } else if l.contains("permission") || l.contains("denied") {
+        "Can’t write to the download folder"
+    } else if l.contains("timed out")
+        || l.contains("timeout")
+        || l.contains("connect")
+        || l.contains("network")
+        || l.contains("dns")
+    {
+        "Connection problem. Retry when you’re online"
+    } else if l.contains("sign in") || l.contains("login") || l.contains("age") {
+        "Needs a signed-in account"
+    } else {
+        "Couldn’t download. Try again"
     }
 }
 
@@ -367,19 +385,6 @@ pub fn bytes(n: u64) -> String {
 
 pub fn view(app: &App, cx: &mut Cx<App>) -> El {
     let t = &app.theme;
-    let d = &app.downloads;
-    let tabs = widgets::segmented(
-        t,
-        "dl-tabs",
-        &["Transfers", "Library", "Offline playlists"],
-        d.tab as usize,
-        |s, i| {
-            s.downloads.tab = [DlTab::Transfers, DlTab::Library, DlTab::Playlists][i];
-            if i == 2 {
-                crate::ui::library::refresh_playlists(s);
-            }
-        },
-    );
     let dir = {
         let mut c = app.config.clone();
         app.be.paths.shared.fill_directories(&mut c);
@@ -390,12 +395,7 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
         .w_full()
         .gap(16.0)
         .center_y()
-        .flex_wrap()
-        .child(widgets::page_title(
-            t,
-            "Downloads",
-            Some("Save videos and music to this computer, and play them offline"),
-        ))
+        .child(widgets::page_title(t, "Downloads", None))
         .child(spacer())
         .child(
             button(t, "Open folder", Some(&ic::FOLDER), Kind::Ghost).on_press_tx(
@@ -403,13 +403,47 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
                     open_folder(tx, &open_dir);
                 },
             ),
-        )
-        .child(tabs);
-    let body = match d.tab {
-        DlTab::Transfers => transfers(app),
-        DlTab::Library => library(app, cx),
-        DlTab::Playlists => crate::ui::library::playlists_grid(app, cx),
-    };
+        );
+    let active = app
+        .downloads
+        .queue
+        .jobs
+        .iter()
+        .any(|j| j.state != JobState::Done);
+    let done = app
+        .downloads
+        .queue
+        .jobs
+        .iter()
+        .any(|j| j.state == JobState::Done);
+    let mut body = col().w_full().gap(28.0);
+    if !active && !done {
+        body = body.child(widgets::empty_state(
+            t,
+            &ic::DOWNLOAD,
+            "No downloads yet",
+            "Download a video or song from its ⋮ menu, or a whole playlist from its page.",
+        ));
+    } else {
+        if active {
+            body = body.child(
+                col()
+                    .w_full()
+                    .gap(12.0)
+                    .child(section(t, "In progress"))
+                    .child(transfers(app)),
+            );
+        }
+        if done {
+            body = body.child(
+                col()
+                    .w_full()
+                    .gap(12.0)
+                    .child(section(t, "On this computer"))
+                    .child(library(app, cx)),
+            );
+        }
+    }
     col()
         .key("downloads")
         .w_full()
@@ -424,10 +458,14 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
                 .px(sz::PAGE_PAD)
                 .pt(sz::TOPBAR + 24.0)
                 .pb(sz::DOCK_ROOM + 24.0)
-                .gap(20.0)
+                .gap(16.0)
                 .child(head)
                 .child(body),
         )
+}
+
+fn section(t: &crate::theme::Theme, title: &str) -> El {
+    text(title).font(ty::H2).color(t.text)
 }
 
 fn transfers(app: &App) -> El {
@@ -519,12 +557,16 @@ fn transfer_row(app: &App, j: &Job) -> El {
                     t.muted,
                 )),
         )
-        .child(
-            text(state_label(j))
+        .child({
+            let mut status = text(state_label(j))
                 .font(ty::SMALL)
                 .color(status_color)
-                .max_lines(2),
-        );
+                .max_lines(2);
+            if let (true, Some(raw)) = (failed, j.error.as_deref()) {
+                status = status.help(raw);
+            }
+            status
+        });
     if let Some(g) = &j.group_title {
         words = words.child(text(format!("From “{g}”")).font(ty::SMALL).color(t.faint));
     }
@@ -724,6 +766,21 @@ fn open_folder(tx: &mut Tx, dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failures_read_as_plain_language() {
+        assert_eq!(
+            friendly_error(Some(
+                "HTTP 403: the stream URL expired before the download finished"
+            )),
+            "Link expired. Retry to fetch a fresh one"
+        );
+        assert_eq!(friendly_error(None), "Couldn’t download. Try again");
+        assert_eq!(
+            friendly_error(Some("No space left on device")),
+            "Not enough disk space"
+        );
+    }
 
     #[test]
     fn byte_sizes_read_naturally() {

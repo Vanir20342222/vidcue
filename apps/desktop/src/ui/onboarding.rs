@@ -245,7 +245,7 @@ fn swatch(app: &App, name: &str, palette: Option<&vidcue_core::theme::Palette>) 
     let name_owned = name.to_owned();
     let face = match preview {
         Some(p) => el()
-            .size(72.0, 44.0)
+            .size(64.0, 40.0)
             .radius(12.0)
             .fill(p.bg)
             .border(1.0, t.border)
@@ -263,26 +263,32 @@ fn swatch(app: &App, name: &str, palette: Option<&vidcue_core::theme::Palette>) 
                     .fill(p.muted),
             )
             .child(
-                el().absolute(46.0, 26.0)
+                el().absolute(40.0, 23.0)
                     .size(16.0, 10.0)
                     .radius(5.0)
                     .fill(p.accent),
             ),
         None => el()
-            .size(72.0, 44.0)
+            .size(64.0, 40.0)
             .radius(12.0)
             .fill(t.raised)
             .border(1.0, t.border)
             .center()
             .child(icon(&ic::SPARKLES, 20.0).color(t.accent)),
     };
+    // The ring sits on the face only, so the selection is exactly the tile's size.
+    let ring = el()
+        .padding(3.0)
+        .radius(15.0)
+        .border(2.0, if on { t.accent } else { Color::TRANSPARENT })
+        .child(face);
     col()
         .key(format!("ob-theme-{name}"))
-        .gap(6.0)
+        .w(84.0)
+        .gap(4.0)
         .items_center()
-        .padding(6.0)
-        .radius(16.0)
-        .border(2.0, if on { t.accent } else { Color::TRANSPARENT })
+        .py(4.0)
+        .radius(14.0)
         .hover(t.hover)
         .press_scale(0.95)
         .motion(motion::SNAP)
@@ -294,19 +300,20 @@ fn swatch(app: &App, name: &str, palette: Option<&vidcue_core::theme::Palette>) 
             let n = name_owned.clone();
             s.edit_config(|c| c.theme = n);
         })
-        .child(face)
+        .child(ring)
         .child(
             text(crate::themes::label(name))
-                .font(ty::SMALL)
+                .font(if on { ty::SMALL_STRONG } else { ty::SMALL })
                 .color(if on { t.text } else { t.muted })
-                .max_w(80.0)
-                .truncate(),
+                .w(80.0)
+                .align(rune::Align::Center)
+                .wrap(),
         )
 }
 
 fn look(app: &App) -> El {
     let t = &app.theme;
-    let mut swatches = row().gap(4.0).wrap();
+    let mut swatches = row().w_full().gap(4.0).flex_wrap();
     for (name, palette) in crate::themes::pickable() {
         swatches = swatches.child(swatch(app, name, palette.as_ref()));
     }
@@ -324,16 +331,7 @@ fn look(app: &App) -> El {
                 "Pick a theme. You can change it any time in Settings.",
                 false,
             ))
-            .child(staged(
-                0,
-                3,
-                el().w_full()
-                    .h(150.0)
-                    .scroll(rune::ScrollSpec {
-                        stick_bottom: false,
-                    })
-                    .child(swatches),
-            ))
+            .child(staged(0, 3, swatches))
             .child(staged(
                 1,
                 3,

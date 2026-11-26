@@ -300,6 +300,79 @@ fn quick_picks(
     (strip, cols_visible * (col_w + 24.0))
 }
 
+/// A loading shelf shaped like the one that will replace it: a heading bar, then either a
+/// Quick picks grid of rows (`songs`) or a carousel of square cards, so the page doesn't jump
+/// when the feed arrives.
+pub fn skeleton_shelf(app: &App, index: usize, width: f32, songs: bool) -> El {
+    let t = &app.theme;
+    let inner = (width - sz::PAGE_PAD * 2.0).max(320.0);
+    let head = row()
+        .w_full()
+        .px(sz::PAGE_PAD)
+        .h(40.0)
+        .center_y()
+        .child(widgets::shimmer_block(
+            t,
+            160.0 + 40.0 * (index % 2) as f32,
+            18.0,
+            9.0,
+        ))
+        .child(spacer())
+        .child(widgets::shimmer_block(t, 34.0, 34.0, 17.0))
+        .child(el().w(6.0))
+        .child(widgets::shimmer_block(t, 34.0, 34.0, 17.0));
+    let strip = if songs {
+        let cols = if inner >= 1100.0 {
+            3.0
+        } else if inner >= 700.0 {
+            2.0
+        } else {
+            1.0
+        };
+        let col_w = ((inner - 24.0 * (cols - 1.0)) / (cols + 0.15)).floor();
+        let mut r = row().px(sz::PAGE_PAD).gap(24.0).items_start();
+        for c in 0..(cols as usize + 1) {
+            let mut column = col().w(col_w).gap(2.0);
+            for k in 0..PICK_ROWS {
+                let w1 = 120.0 + ((c * 7 + k * 3) % 5) as f32 * 22.0;
+                column = column.child(
+                    row()
+                        .w_full()
+                        .px(10.0)
+                        .py(8.0)
+                        .gap(14.0)
+                        .center_y()
+                        .child(widgets::shimmer_block(t, 52.0, 52.0, sz::R_SM))
+                        .child(
+                            col()
+                                .gap(8.0)
+                                .grow(1.0)
+                                .child(widgets::shimmer_block(t, w1, 12.0, 6.0))
+                                .child(widgets::shimmer_block(t, w1 * 0.6, 10.0, 5.0)),
+                        )
+                        .child(widgets::shimmer_block(t, 30.0, 10.0, 5.0)),
+                );
+            }
+            r = r.child(column);
+        }
+        r
+    } else {
+        let w = card_width(Tab::Music, &[], inner);
+        let n = ((inner + GAP) / (w + GAP)).ceil() as usize + 1;
+        row()
+            .px(sz::PAGE_PAD)
+            .gap(GAP)
+            .items_start()
+            .children((0..n).map(|i| widgets::skeleton_card(t, w, index * 8 + i, true)))
+    };
+    col().w_full().pb(30.0).gap(14.0).child(head).child(
+        el().w_full()
+            .scroll_x()
+            .scroll_edge_fade(sz::PAGE_PAD)
+            .child(strip),
+    )
+}
+
 /// The opened shelf's heading, with a way back to all shelves.
 pub fn open_heading(app: &App, route: &FeedRoute, title: &str) -> El {
     let t = &app.theme;

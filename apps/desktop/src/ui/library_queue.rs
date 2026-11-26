@@ -1,4 +1,4 @@
-//! The Queue tab: what is playing, the manual queue (reorder, remove) and the context tail.
+//! The Queue page: what is playing, the manual queue (reorder, remove) and the context tail.
 
 use rune::{El, col, el, row, text};
 use serde_json::json;
@@ -11,6 +11,13 @@ use crate::icons as ic;
 use crate::player::session::play_next_item;
 use crate::theme::{sz, ty};
 use crate::ui::widgets::{self, icon_button};
+
+/// Width of the reorder/remove slot. Every row reserves it, so durations share one column.
+const CONTROLS_W: f32 = 94.0;
+
+fn controls_slot() -> Option<El> {
+    Some(el().w(CONTROLS_W).h(30.0))
+}
 
 pub(super) fn body(app: &App) -> El {
     let t = &app.theme;
@@ -29,7 +36,12 @@ pub(super) fn body(app: &App) -> El {
         page = page.child(section_title(t, "Now playing", None)).child(
             el().w_full()
                 .px(sz::PAGE_PAD - 10.0)
-                .child(widgets::media_row(app, &now.media, "q-now", None)),
+                .child(widgets::media_row(
+                    app,
+                    &now.media,
+                    "q-now",
+                    controls_slot(),
+                )),
         );
     }
     page = page.child(section_title(
@@ -57,9 +69,9 @@ pub(super) fn body(app: &App) -> El {
         page = page.child(section_title(
             t,
             if related {
-                "Up next · related"
+                "Up next · Related"
             } else {
-                "Up next from context"
+                "Up next"
             },
             Some(plural(context.len(), "item")),
         ));
@@ -71,7 +83,7 @@ pub(super) fn body(app: &App) -> El {
                     .w_full()
                     .px(sz::PAGE_PAD - 10.0)
                     .child(
-                        widgets::media_row(app, m, &key, None)
+                        widgets::media_row(app, m, &key, controls_slot())
                             .on_press(move |s: &mut App| play_next_item(s, media.clone(), false))
                             .cursor(rune::Cursor::Pointer),
                     ),
@@ -101,9 +113,13 @@ fn queue_row(app: &App, m: &Media, i: usize, len: usize, dup: usize) -> El {
         icon_button(t, &ic::CLOSE, "Remove from queue", 30.0)
             .on_press(move |s: &mut App| remove_item(s, i, &u))
     };
+    // Reorder and remove appear on hover, in a fixed slot that never moves the duration.
     let controls = row()
+        .w(CONTROLS_W)
         .gap(2.0)
         .center_y()
+        .justify_end()
+        .group_opacity(0.0, 1.0)
         .child(slot(up))
         .child(slot(down))
         .child(remove);

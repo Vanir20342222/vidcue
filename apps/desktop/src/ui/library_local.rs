@@ -470,27 +470,29 @@ fn create_card(app: &App) -> El {
                     ),
             );
     } else {
-        c = c.child(
-            el().w(CARD_W)
-                .h(CARD_W)
-                .radius(sz::R_CARD)
-                .border(1.0, t.border)
-                .fill(t.raised)
-                .hover(t.overlay)
-                .center()
-                .role("button")
-                .label("New playlist")
-                .help("New playlist")
-                .focusable(true)
-                .cursor(rune::Cursor::Pointer)
-                .press_scale(0.975)
-                .on_press_tx(|s: &mut App, tx: &mut Tx| {
-                    s.library.local.creating = true;
-                    s.library.local.new_name.clear();
-                    tx.focus("lp-create-name", false);
-                })
-                .child(icon(&ic::PLUS, 30.0).color(t.text)),
-        );
+        c = c
+            .child(
+                el().w(CARD_W)
+                    .h(CARD_W)
+                    .radius(sz::R_CARD)
+                    .border(1.0, t.border)
+                    .fill(t.raised)
+                    .hover(t.overlay)
+                    .center()
+                    .role("button")
+                    .label("New playlist")
+                    .help("New playlist")
+                    .focusable(true)
+                    .cursor(rune::Cursor::Pointer)
+                    .press_scale(0.975)
+                    .on_press_tx(|s: &mut App, tx: &mut Tx| {
+                        s.library.local.creating = true;
+                        s.library.local.new_name.clear();
+                        tx.focus("lp-create-name", false);
+                    })
+                    .child(icon(&ic::PLUS, 30.0).color(t.text)),
+            )
+            .child(text("New playlist").font(ty::TITLE).color(t.muted));
     }
     c
 }
@@ -612,8 +614,9 @@ fn heading(t: &crate::theme::Theme, title: &str) -> El {
     text(title).font(ty::H2).color(t.text).pt(10.0)
 }
 
-/// The top of the Playlists tab: account lists, this library's playlists and followed channels.
-pub fn overview(app: &App) -> El {
+/// The Playlists page: account lists, then one grid holding the create card, this library's
+/// playlists and the offline playlists (marked with a download badge), then followed channels.
+pub fn overview(app: &App, _cx: &mut rune::Cx<App>) -> El {
     let t = &app.theme;
     let l = &app.library.local;
     let mut grid = row()
@@ -626,15 +629,20 @@ pub fn overview(app: &App) -> El {
     for p in &l.playlists {
         grid = grid.child(playlist_card(app, p));
     }
+    for p in &app.library.playlists {
+        grid = grid.child(crate::ui::library::offline_card(app, p, CARD_W));
+    }
     let mut c = col().w_full().gap(16.0);
     if app.account.connected {
         c = c.child(account_tiles(app));
     }
-    c = c.child(heading(t, "Your playlists")).child(grid);
+    c = c.child(grid);
     if !l.follows.is_empty() {
-        c = c.child(heading(t, "Following")).child(following_row(app));
+        c = c
+            .child(heading(t, "Following").pt(20.0))
+            .child(following_row(app));
     }
-    c.child(heading(t, "Offline playlists"))
+    c
 }
 
 pub fn enter_playlist(app: &mut App, id: &str) {

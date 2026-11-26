@@ -1,5 +1,5 @@
 //! Movies (alpha): a cinematic page over the Cinecat backend. A full-bleed hero for the featured
-//! title, rows of poster cards, an optional TMDB search, an "Open by TMDB id" panel, and a
+//! title, rows of poster cards, TMDB search results (from the top bar), a collapsed "Open by TMDB id" footer, and a
 //! frosted detail sheet with the season/episode picker and the provider check list.
 
 use rune::{Color, Cx, Cycle, El, ScrollSpec, SurfaceFit, Transition, col, el, icon, row, text};
@@ -30,7 +30,7 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
     if !app.prefs.alpha_notice_accepted {
         body = body.child(notice(app));
     } else {
-        body = body.child(hero(app, width)).child(finder(app));
+        body = body.child(hero(app, width));
         let keyed = !app.prefs.tmdb_key.trim().is_empty();
         if keyed {
             if m.searching || m.searched.is_some() || m.search_error.is_some() {
@@ -38,21 +38,22 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
             }
             body = body.child(trending_row(app));
         }
-        let sub = "Titles that resolved when the Cinecat pool was last checked. Availability can change at any time.";
-        body = body.child(poster_row(
-            app,
-            "shelf",
-            "Curated picks",
-            Some(sub),
-            &m.shelf,
-        ));
+        body = body.child(poster_row(app, "shelf", "Curated picks", None, &m.shelf));
         if !keyed {
             body = body.child(
-                row().px(sz::PAGE_PAD).gap(10.0).center_y()
+                row()
+                    .px(sz::PAGE_PAD)
+                    .gap(10.0)
+                    .center_y()
                     .child(icon(&ic::KEY, 16.0).color(app.theme.faint))
-                    .child(text("Add a TMDB API key in Settings → Alpha for posters, trending titles and search.").font(ty::SMALL).color(app.theme.muted)),
+                    .child(
+                        text("Add a TMDB key in Settings → Alpha for posters, trending and search")
+                            .font(ty::SMALL)
+                            .color(app.theme.muted),
+                    ),
             );
         }
+        body = body.child(finder(app)).child(footnote(app));
     }
     let scroller = col()
         .key("movies-scroll")
@@ -74,9 +75,28 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
 
 fn header(app: &App) -> El {
     let t = &app.theme;
-    col().px(sz::PAGE_PAD).gap(8.0)
-        .child(row().gap(12.0).center_y().child(text("Movies").font(ty::H1).color(t.text)).child(crate::ui::sidebar::alpha_badge_for(t)))
-        .child(text("Alpha: streams come from third-party providers through Cinecat. Titles may not play, and availability changes without notice.").font(ty::SMALL).color(t.muted).wrap())
+    row()
+        .px(sz::PAGE_PAD)
+        .gap(12.0)
+        .center_y()
+        .child(text("Movies").font(ty::H1).color(t.text))
+        .child(crate::ui::sidebar::alpha_badge_for(t))
+}
+
+/// The alpha disclaimer, once, quietly, at the foot of the page.
+fn footnote(app: &App) -> El {
+    let t = &app.theme;
+    row()
+        .px(sz::PAGE_PAD)
+        .gap(8.0)
+        .center_y()
+        .child(icon(&ic::INFO, 14.0).color(t.faint))
+        .child(
+            text("Streams come from third-party providers through Cinecat; titles may not play.")
+                .font(ty::SMALL)
+                .color(t.faint)
+                .wrap(),
+        )
 }
 
 fn notice(app: &App) -> El {
@@ -214,18 +234,19 @@ fn poster_card(app: &App, row_id: &str, i: usize, title: &Title) -> El {
                 .shadow(10.0, 24.0, t.shadow)
                 .child(art),
         )
-        .child(
-            col()
-                .gap(2.0)
-                .w_full()
-                .child(
+        .child({
+            // A generated poster already carries the title; the caption then only adds the year.
+            let mut caption = col().gap(2.0).w_full();
+            if img.is_some() {
+                caption = caption.child(
                     text(&title.title)
                         .font(ty::TITLE)
                         .color(t.text)
                         .max_lines(2),
-                )
-                .child(text(meta).font(ty::SMALL).color(t.muted).max_lines(1)),
-        )
+                );
+            }
+            caption.child(text(meta).font(ty::SMALL).color(t.muted).max_lines(1))
+        })
 }
 
 fn poster_row(app: &App, id: &str, title: &str, subtitle: Option<&str>, items: &[Title]) -> El {
@@ -480,41 +501,42 @@ fn hero(app: &App, width: f32) -> El {
 
 // ---- search and open by id ----
 
+/// "Open by TMDB id": a collapsed footer, for people who already know the id.
 fn finder(app: &App) -> El {
     let t = &app.theme;
     let m = &app.movies;
-    let keyed = !app.prefs.tmdb_key.trim().is_empty();
-    let mut r = row().px(sz::PAGE_PAD).gap(16.0).items_start().flex_wrap();
-    if keyed {
-        let field = widgets::field(
-            t,
-            &m.search,
-            "Search films and series on TMDB",
-            |s: &mut App| &mut s.movies.search,
+    let open = m.id_open;
+    let toggle = row()
+        .key("mv-id-toggle")
+        .gap(8.0)
+        .h(36.0)
+        .px(12.0)
+        .center_y()
+        .radius(sz::R_PILL)
+        .hover(t.hover)
+        .focusable(true)
+        .role("button")
+        .label(if open {
+            "Hide Open by TMDB id"
+        } else {
+            "Open by TMDB id"
+        })
+        .on_press(|s: &mut App| s.movies.id_open = !s.movies.id_open)
+        .child(icon(&ic::KEY, 15.0).color(t.muted))
+        .child(
+            text("Open by TMDB id")
+                .font(ty::SMALL_STRONG)
+                .color(t.muted),
         )
-        .key("movies-search")
-        .grow(1.0)
-        .label("Search TMDB")
-        .on_submit(|s: &mut App, tx: &mut rune::Tx| {
-            movies::search(s);
-            tx.blur();
-        });
-        r = r.child(
-            widgets::panel(t)
-                .w(420.0)
-                .padding(16.0)
-                .gap(10.0)
-                .child(text("Search").font(ty::H3).color(t.text))
-                .child(
-                    row().gap(8.0).child(field).child(
-                        button(t, "Search", Some(&ic::SEARCH), Kind::Secondary)
-                            .key("movies-search-go")
-                            .on_press(|s: &mut App| movies::search(s)),
-                    ),
-                ),
-        );
+        .child(icon(if open { &ic::UP } else { &ic::DOWN }, 15.0).color(t.muted));
+    let mut c = col()
+        .px(sz::PAGE_PAD - 12.0)
+        .gap(10.0)
+        .child(row().child(toggle));
+    if !open {
+        return c;
     }
-    let mut ids = row().gap(8.0).items_end().flex_wrap();
+    let mut ids = row().px(12.0).gap(8.0).items_end().flex_wrap();
     ids = ids
         .child(widgets::segmented(
             t,
@@ -559,17 +581,11 @@ fn finder(app: &App) -> El {
             .key("mv-id-open")
             .on_press(|s: &mut App| movies::open_by_id(s)),
     );
-    let mut panel = widgets::panel(t)
-        .grow(1.0)
-        .min_w(420.0)
-        .padding(16.0)
-        .gap(10.0)
-        .child(text("Open by TMDB id").font(ty::H3).color(t.text))
-        .child(ids);
+    c = c.child(ids.transition(rune::Transition::opacity()));
     if let Some(e) = &m.id_error {
-        panel = panel.child(text(e).font(ty::SMALL).color(t.error));
+        c = c.child(text(e).font(ty::SMALL).color(t.error).px(12.0));
     }
-    r.child(panel)
+    c
 }
 
 // ---- the detail sheet ----

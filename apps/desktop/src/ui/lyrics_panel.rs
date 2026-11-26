@@ -1,7 +1,7 @@
 //! The lyrics side panel: timed lines that follow playback (click one to seek), a per-song
 //! offset, candidate picker, LRCLIB search, LRC paste import and a local copy.
 
-use rune::{Cx, El, ScrollSpec, Spring, Tx, col, el, icon, row, text};
+use rune::{Color, Cx, El, ScrollSpec, Spring, Transition, Tx, col, el, icon, row, spacer, text};
 use vidcue_providers::lyrics::Track;
 
 use crate::app::App;
@@ -12,6 +12,8 @@ use crate::ui::widgets::{self, Kind};
 
 const SCROLL: &str = "lyrics-scroll";
 const CENTERED: &str = "lyrics-centered";
+/// Scratch key: the lyrics tools (source, offset, versions, search, paste) are showing.
+const TOOLS: &str = "lyrics-tools";
 
 /// Where a lyric source came from. Saved copies are local; otherwise tracks with a duration
 /// come from LRCLIB and those without from YouTube Music.
@@ -44,22 +46,17 @@ pub fn line_tone(i: usize, active: Option<usize>) -> (f32, bool) {
     }
 }
 
-/// The Lyrics tab of Now Playing: `w` × `h` of panel room, under the panel's tab row.
+/// The Lyrics tab of Now Playing: `w` × `h` of panel room, under the panel's tab row. Only the
+/// lyrics show by default; the source, offset, other versions, LRCLIB search and LRC paste sit
+/// behind the ⋯ button (and show on their own when there is nothing to read yet).
 pub fn view(app: &App, _cx: &mut Cx<App>, w: f32, h: f32) -> El {
     let t = &app.theme;
     let l = &app.player.lyrics;
     let Some(now) = &app.player.now else {
         return el();
     };
-
-    let mut header = row().w_full().gap(10.0).center_y();
-    if let Some(track) = l.track() {
-        header = header.child(widgets::badge(
-            source_label(l.local, track),
-            t.accent_soft,
-            t.accent,
-        ));
-    }
+    let has_track = l.track().is_some();
+    let open = app.scratch.contains_key(TOOLS) || (!has_track && !l.loading) || l.importing;
 
     let body: El = if l.loading && l.tracks.is_empty() {
         col()
@@ -79,15 +76,42 @@ pub fn view(app: &App, _cx: &mut Cx<App>, w: f32, h: f32) -> El {
         empty(app, l.error.as_deref())
     };
 
-    let mut card = col().key("lyrics-panel").w(w).h(h).gap(12.0).child(header);
-    if l.tracks.len() > 1 {
-        card = card.child(picker(app));
+    let mut card = col().key("lyrics-panel").w(w).h(h).gap(10.0);
+    if has_track {
+        let mut bar = row().w_full().gap(8.0).center_y();
+        if open && let Some(track) = l.track() {
+            bar = bar.child(widgets::badge(
+                source_label(l.local, track),
+                t.accent_soft,
+                t.accent,
+            ));
+        }
+        bar = bar.child(spacer()).child(
+            widgets::icon_button(t, &ic::MORE, "Lyrics options", 30.0)
+                .key("lyrics-more")
+                .role("switch")
+                .checked(open)
+                .fill(if open { t.hover } else { Color::TRANSPARENT })
+                .on_press(|s: &mut App| {
+                    if s.scratch.remove(TOOLS).is_none() {
+                        s.scratch.insert(TOOLS.into(), "1".into());
+                    }
+                }),
+        );
+        card = card.child(bar);
     }
-    card = card.child(body).child(toolbar(app, now));
-    if l.importing {
-        card = card.child(import_form(app));
+    if open {
+        let mut tools = col().key("lyrics-tools").w_full().gap(10.0);
+        if l.tracks.len() > 1 {
+            tools = tools.child(picker(app));
+        }
+        tools = tools.child(toolbar(app, now));
+        if l.importing {
+            tools = tools.child(import_form(app));
+        }
+        card = card.child(tools.transition(Transition::opacity()));
     }
-    card
+    card.child(body)
 }
 
 fn picker(app: &App) -> El {
@@ -132,7 +156,7 @@ fn empty(app: &App, error: Option<&str>) -> El {
                 .align(rune::Align::Center),
         )
         .child(
-            text("Search LRCLIB below, or paste LRC text.")
+            text("Search LRCLIB or paste LRC text above.")
                 .font(ty::SMALL)
                 .color(t.faint)
                 .wrap()

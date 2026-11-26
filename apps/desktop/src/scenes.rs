@@ -47,6 +47,18 @@ pub const SCENES: &[Scene] = &[
     ("song-vinyl", |a| song(a, "vinyl")),
     ("song-vu", |a| song(a, "vu")),
     ("song-orbit", |a| song(a, "orbit")),
+    ("song-panel-hidden", |a| {
+        song(a, "classic");
+        a.player.side_hidden = true;
+    }),
+    ("song-drawer", |a| {
+        song(a, "classic");
+        a.player.side_drawer = true;
+    }),
+    ("watch-panel-hidden", |a| {
+        watch(a);
+        a.player.side_hidden = true;
+    }),
     ("song-lyrics", |a| {
         song(a, "classic");
         a.prefs.show_lyrics = true;
@@ -56,6 +68,18 @@ pub const SCENES: &[Scene] = &[
         a.route = Route::Feed(FeedRoute::root(Tab::Home));
         home_items(a);
     }),
+    ("dock-more", |a| {
+        song(a, "vinyl");
+        a.route = Route::Feed(FeedRoute::root(Tab::Home));
+        home_items(a);
+        a.scratch.insert("dock-more".into(), String::new());
+    }),
+    ("dock-toast", |a| {
+        song(a, "vinyl");
+        a.route = Route::Feed(FeedRoute::root(Tab::Home));
+        home_items(a);
+        a.toast(crate::app::ToastKind::Success, "Saved “Midnight Drive”");
+    }),
     ("downloads", downloads),
     ("library-queue", |a| {
         watch(a);
@@ -63,6 +87,8 @@ pub const SCENES: &[Scene] = &[
     }),
     ("library-saved", |a| {
         a.library.saved = videos(8, 40);
+        let saved = a.library.saved.clone();
+        register(a, &saved, false);
         a.saved_urls = a.library.saved.iter().map(|m| m.url.clone()).collect();
         a.route = Route::Library(LibraryTab::Saved);
     }),
@@ -93,6 +119,20 @@ pub const SCENES: &[Scene] = &[
                 thumbnail: String::new(),
             })
             .collect();
+        let offline = songs(6, 520, MediaKind::Song);
+        register(a, &offline, true);
+        a.library.playlists = vec![
+            vidcue_core::offline::OfflinePlaylist {
+                id: "00000000-0000-4000-8000-0000000000a1".into(),
+                title: "Flight mix".into(),
+                items: offline.clone(),
+            },
+            vidcue_core::offline::OfflinePlaylist {
+                id: "00000000-0000-4000-8000-0000000000a2".into(),
+                title: "Train commute".into(),
+                items: offline[..1].to_vec(),
+            },
+        ];
         a.route = Route::Library(LibraryTab::Playlists);
     }),
     ("settings-feeds", |a| {
@@ -134,6 +174,17 @@ pub const SCENES: &[Scene] = &[
         a.route = Route::Settings(SettingsSection::Playback)
     }),
     ("account", |a| a.route = Route::Account),
+    ("account-more", |a| {
+        a.account.more = true;
+        a.account.profiles_loaded = true;
+        a.route = Route::Account
+    }),
+    ("movies-tmdb-id", |a| {
+        a.prefs.alpha_movies = true;
+        a.prefs.alpha_notice_accepted = true;
+        a.movies.id_open = true;
+        a.route = Route::Movies;
+    }),
     ("movies", |a| {
         a.prefs.alpha_movies = true;
         a.prefs.alpha_notice_accepted = true;

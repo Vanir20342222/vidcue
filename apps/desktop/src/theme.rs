@@ -22,13 +22,34 @@ fn lightness(c: Color) -> f32 {
     c.to_oklab()[0]
 }
 
+/// WCAG contrast ratio between two opaque colours.
+pub fn contrast(a: Color, b: Color) -> f32 {
+    let (x, y) = (a.luminance() + 0.05, b.luminance() + 0.05);
+    x.max(y) / x.min(y)
+}
+
+/// Moves `fg` away from every colour in `against` in OKLab lightness until it reaches `min`
+/// contrast with all of them (or runs out of range), keeping hue and chroma. Palettes author
+/// muted/hint colours by eye; this keeps them readable on the surfaces they actually sit on.
+pub fn with_contrast(fg: Color, against: &[Color], min: f32, dark: bool) -> Color {
+    let step = if dark { 0.01 } else { -0.01 };
+    let mut c = fg;
+    for _ in 0..80 {
+        if against.iter().all(|b| contrast(c, *b) >= min) {
+            return c;
+        }
+        let next = shift(c, step);
+        if (lightness(next) - lightness(c)).abs() < 1e-4 {
+            break;
+        }
+        c = next;
+    }
+    c
+}
+
 /// Black or white, whichever reads better on `c`.
 pub fn ink_on(c: Color) -> Color {
     let dark = Color::from_oklab([0.16, 0.0, 0.0, 1.0]);
-    let contrast = |a: Color, b: Color| {
-        let (x, y) = (a.luminance() + 0.05, b.luminance() + 0.05);
-        x.max(y) / x.min(y)
-    };
     if contrast(c, dark) >= contrast(c, Color::WHITE) {
         dark
     } else {
@@ -89,8 +110,12 @@ impl Theme {
         } else {
             shift(bg, -0.02)
         };
-        let faint = muted.mix(bg, 0.35);
         let panel = shift(bg, if dark { 0.03 } else { -0.025 });
+        // Secondary text must read on every surface it is drawn on (the page, chrome, floating
+        // panels and raised fields): 4.5:1 for muted text, 3:1 for hints and group labels.
+        let grounds = [bg, chrome, panel, surface, raised];
+        let muted = with_contrast(muted, &grounds, 4.5, dark);
+        let faint = with_contrast(muted.mix(bg, 0.35), &grounds, 3.0, dark);
         Self {
             dark,
             dot_matrix: p.dot_matrix(),
@@ -199,7 +224,12 @@ pub mod sz {
     pub const TOPBAR: f32 = 64.0;
     /// The floating capsule player, and the room pages keep free under it.
     pub const DOCK: f32 = 64.0;
+    /// The gap between the capsule and the window's lower edge.
+    pub const DOCK_GAP: f32 = 16.0;
     pub const DOCK_ROOM: f32 = DOCK + 28.0;
+    /// Space a scrolling page leaves after its last row while the capsule is up, so the last
+    /// row and its badges clear the capsule with a gap to spare.
+    pub const DOCK_INSET: f32 = DOCK + DOCK_GAP + 32.0;
     pub const PAGE_PAD: f32 = 32.0;
 }
 

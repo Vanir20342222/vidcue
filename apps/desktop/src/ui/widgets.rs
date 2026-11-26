@@ -691,20 +691,10 @@ pub fn media_card(app: &App, m: &Media, cx: &CardCtx) -> El {
                     .transition(Transition::opacity()),
             );
         } else {
-            art = art.child(
-                el().w_full()
-                    .h_full()
-                    .center()
-                    .child(icon(placeholder_icon(m.kind), 30.0).color(t.faint)),
-            );
+            art = art.child(art_fallback(t, m, 30.0));
         }
     } else {
-        art = art.child(
-            el().w_full()
-                .h_full()
-                .center()
-                .child(icon(placeholder_icon(m.kind), 30.0).color(t.faint)),
-        );
+        art = art.child(art_fallback(t, m, 30.0));
     }
     if let Some(p) = crate::player::preview::surface_for(app, &m.url) {
         art = art.child(
@@ -829,6 +819,30 @@ pub fn media_card(app: &App, m: &Media, cx: &CardCtx) -> El {
         .child(info)
 }
 
+/// Artwork for an item whose picture is missing (or switched off): a two-colour gradient
+/// seeded by the item's title, so every card stays distinct and colourful instead of a grey
+/// tile, with its kind's glyph faintly on top. It fills its parent.
+pub fn art_fallback(t: &Theme, m: &Media, glyph: f32) -> El {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let seed = if m.title.is_empty() { &m.url } else { &m.title };
+    seed.hash(&mut h);
+    let v = h.finish();
+    let hue = |n: u64| (n % 360) as f32 / 360.0 * std::f32::consts::TAU;
+    let (h1, h2) = (hue(v), hue(v >> 16) * 0.35 + hue(v) + 0.9);
+    let (l1, l2, c) = if t.dark {
+        (0.46, 0.30, 0.11)
+    } else {
+        (0.74, 0.58, 0.09)
+    };
+    let a = Color::from_oklab([l1, c * h1.cos(), c * h1.sin(), 1.0]);
+    let b = Color::from_oklab([l2, c * h2.cos(), c * h2.sin(), 1.0]);
+    el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .center()
+        .linear_gradient(0.7, [(0.0, a), (1.0, b)])
+        .child(icon(placeholder_icon(m.kind), glyph).color(Color::WHITE.alpha(0.55)))
+}
+
 fn placeholder_icon(k: MediaKind) -> &'static Icon {
     match k {
         MediaKind::Song | MediaKind::Album => &ic::MUSIC,
@@ -866,7 +880,7 @@ pub fn media_row(app: &App, m: &Media, key: &str, trailing: Option<El>) -> El {
                 .pixels_fit(img.pixels(), rune::SurfaceFit::Fill),
         );
     } else {
-        art = art.child(icon(placeholder_icon(m.kind), 20.0).color(t.faint));
+        art = art.child(art_fallback(t, m, 18.0));
     }
     let playing = app
         .player
@@ -923,6 +937,160 @@ pub fn media_row(app: &App, m: &Media, key: &str, trailing: Option<El>) -> El {
     )
 }
 
+/// A track in a numbered list (albums, playlists, song results), on fixed columns as YouTube
+/// Music's album pages: number (a play mark on hover) and art, title, the artist in its own
+/// column on wide pages, hover actions, then the duration right-aligned in a fixed column so
+/// every row's numbers line up. `width` is the list's inner width.
+pub fn track_row(app: &App, m: &Media, index: usize, key: &str, width: f32) -> El {
+    let t = &app.theme;
+    let wide = width >= 860.0;
+    let playing = app
+        .player
+        .now
+        .as_ref()
+        .is_some_and(|n| n.media.url == m.url);
+    let square = !matches!(m.kind, MediaKind::Video | MediaKind::Playlist);
+    let (aw, ah) = if square { (44.0, 44.0) } else { (78.0, 44.0) };
+    let size = if square { Size::SQUARE } else { Size::CARD };
+    let mut art = el()
+        .w(aw)
+        .h(ah)
+        .radius(6.0)
+        .clip_rounded(6.0)
+        .fill(t.raised);
+    match app
+        .images
+        .get(&thumb_url(m, size), size)
+        .filter(|_| app.config.thumbnails)
+    {
+        Some(img) => {
+            art = art.child(
+                el().w_full()
+                    .h_full()
+                    .pixels_fit(img.pixels(), rune::SurfaceFit::Fill),
+            )
+        }
+        None => art = art.child(art_fallback(t, m, 16.0)),
+    }
+    // The number, swapped for a play mark while the row is hovered (an equaliser-pink mark
+    // while it is the one playing).
+    let number = el()
+        .w(28.0)
+        .h(28.0)
+        .center()
+        .child(
+            el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .center()
+                .group_opacity(1.0, 0.0)
+                .child(if playing {
+                    icon(&ic::VOLUME, 15.0).color(t.accent)
+                } else {
+                    text(format!("{}", index + 1)).font(ty::NUM).color(t.muted)
+                }),
+        )
+        .child(
+            el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .center()
+                .group_opacity(0.0, 1.0)
+                .child(icon(&ic::PLAY, 15.0).color(t.text)),
+        );
+    let mut title = col().grow(1.0).shrink().min_w(0.0).gap(2.0).child(
+        text(&m.title)
+            .font(ty::BODY_STRONG)
+            .color(if playing { t.accent } else { t.text })
+            .max_lines(1),
+    );
+    let second = if m.creator.is_empty() {
+        meta_line(app, m)
+    } else {
+        m.creator.clone()
+    };
+    if !wide && !second.is_empty() {
+        title = title.child(text(&second).font(ty::SMALL).color(t.muted).max_lines(1));
+    }
+    let mut r = row()
+        .key(key.to_owned())
+        .label(m.title.as_str())
+        .w_full()
+        .h(60.0)
+        .px(10.0)
+        .gap(14.0)
+        .center_y()
+        .radius(sz::R_MD)
+        .hover(t.hover)
+        .hover_group()
+        .fill(if playing {
+            t.accent_soft
+        } else {
+            Color::TRANSPARENT
+        })
+        .child(number)
+        .child(art)
+        .child(title);
+    if wide {
+        let col_w = (width * 0.26).clamp(160.0, 300.0);
+        r = r.child(
+            text(second)
+                .font(ty::BODY)
+                .color(t.muted)
+                .max_lines(1)
+                .w(col_w),
+        );
+    }
+    let saved = app.saved_urls.contains(&m.url);
+    let save_media = m.clone();
+    let more_key = format!("{key}-more");
+    let menu_items = media_menu(app, m);
+    let actions = row()
+        .w(76.0)
+        .gap(4.0)
+        .center_y()
+        .justify_end()
+        .child(
+            el().key(format!("{key}-save"))
+                .size(34.0, 34.0)
+                .radius(17.0)
+                .center()
+                .group_opacity(if saved { 1.0 } else { 0.0 }, 1.0)
+                .hover(t.hover)
+                .role("button")
+                .label(if saved { "Remove from saved" } else { "Save" })
+                .cursor(rune::Cursor::Pointer)
+                .on_press(move |s: &mut App| s.toggle_saved(&save_media))
+                .child(
+                    icon(
+                        if saved {
+                            &ic::BOOKMARK_FILLED
+                        } else {
+                            &ic::BOOKMARK
+                        },
+                        16.0,
+                    )
+                    .color(if saved { t.accent } else { t.muted }),
+                ),
+        )
+        .child(
+            el().key(more_key.clone())
+                .size(34.0, 34.0)
+                .radius(17.0)
+                .center()
+                .group_opacity(0.0, 1.0)
+                .hover(t.hover)
+                .role("button")
+                .label("More actions")
+                .cursor(rune::Cursor::Pointer)
+                .on_press(move |s: &mut App| open_menu(s, more_key.clone(), menu_items.clone()))
+                .child(icon(&ic::MORE, 16.0).color(t.muted)),
+        );
+    r.child(actions).child(
+        el().w(52.0).items_end().child(
+            text(duration_text(m).unwrap_or_default())
+                .font(ty::NUM)
+                .color(t.muted),
+        ),
+    )
+}
+
 /// The open menu, anchored to its trigger; drawn in the root's overlay layer.
 pub fn menu_layer(app: &App) -> Option<El> {
     let m = app.menu.as_ref()?;
@@ -975,14 +1143,45 @@ pub fn menu_layer(app: &App) -> Option<El> {
     )
 }
 
-/// Toasts, bottom-centre, stacked.
+thread_local! {
+    /// Set when the capsule player drew this frame's toasts above itself, so the window layer
+    /// does not draw them a second time. The capsule is built before the window's toast layer.
+    pub static TOASTS_HOSTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The room a scrolling page leaves after its last row: enough to clear the capsule player
+/// while something is playing, a plain margin otherwise.
+pub fn dock_inset(app: &App) -> f32 {
+    if app.player.now.is_some() {
+        sz::DOCK_INSET
+    } else {
+        32.0
+    }
+}
+
+/// Toasts, bottom-centre, stacked. While the capsule player is up it draws them itself,
+/// stacked above it on its own centre line (the content area's), and this returns nothing.
 pub fn toasts(app: &App, bottom: f32) -> El {
+    if TOASTS_HOSTED.with(|c| c.replace(false)) {
+        return el().key("toasts");
+    }
+    match toast_stack(app) {
+        Some(stack) => col()
+            .key("toasts")
+            .pin(Some(0.0), None, Some(0.0), Some(bottom))
+            .items_center()
+            .child(stack),
+        None => el().key("toasts"),
+    }
+}
+
+/// The toasts as an unpositioned column, newest last; `None` when there are none.
+pub fn toast_stack(app: &App) -> Option<El> {
+    if app.toasts.is_empty() {
+        return None;
+    }
     let t = &app.theme;
-    let mut stack = col()
-        .key("toasts")
-        .pin(Some(0.0), None, Some(0.0), Some(bottom))
-        .items_center()
-        .gap(8.0);
+    let mut stack = col().key("toast-stack").items_center().gap(8.0);
     for toast in &app.toasts {
         let accent = match toast.kind {
             ToastKind::Info => t.accent,
@@ -1043,7 +1242,7 @@ pub fn toasts(app: &App, bottom: f32) -> El {
         }
         stack = stack.child(el().child(r));
     }
-    stack
+    Some(stack)
 }
 
 /// Kit text field bound to an `App` field.

@@ -174,20 +174,9 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
         );
     }
 
-    let mut right = row().gap(2.0).center_y();
-    if now.is_music() {
-        right = right.child(
-            icon_button(t, &ic::LYRICS, "Lyrics", 34.0).on_press(|s: &mut App| {
-                s.edit_prefs(|p| p.show_lyrics = true);
-                s.go(Route::Watch);
-                crate::lyrics::load(s, false);
-            }),
-        );
-    }
-    right = right.child(
-        icon_button(t, &ic::QUEUE, "Queue", 34.0)
-            .on_press(|s: &mut App| s.go_root(Route::Library(LibraryTab::Queue))),
-    );
+    // Right: volume, an overflow for the rarer actions (lyrics, queue, stop) and, always at the
+    // capsule's far end, the expand control that pairs with Now Playing's collapse control.
+    let mut right = row().gap(4.0).center_y();
     if roomy {
         right = right
             .child(
@@ -200,19 +189,35 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
                 .on_press(|s: &mut App| s.player.toggle_mute()),
             )
             .child(crate::ui::watch_controls::volume_slider(
-                app, "vol-dock", 72.0,
-            ));
+                app, "vol-dock", 84.0,
+            ))
+            .child(el().w(4.0));
     }
     right = right
         .child(
-            icon_button(t, &ic::UP, "Open Now Playing", 34.0)
-                .key("dock-open")
-                .on_press(|s: &mut App| s.go(Route::Watch)),
+            icon_button(t, &ic::MORE, "More player actions", 34.0)
+                .key(MORE_KEY)
+                .checked(more_open(app))
+                .on_press(|s: &mut App| {
+                    if s.scratch.remove(MORE_KEY).is_none() {
+                        s.scratch.insert(MORE_KEY.into(), String::new());
+                    }
+                }),
         )
         .child(
-            icon_button(t, &ic::CLOSE, "Stop", 34.0)
-                .key("dock-stop")
-                .on_press(|s: &mut App| session::stop(s)),
+            el().key("dock-open")
+                .size(38.0, 38.0)
+                .radius(19.0)
+                .center()
+                .fill(t.text.alpha(0.08))
+                .hover(t.text.alpha(0.16))
+                .press_scale(0.9)
+                .role("button")
+                .label("Open Now Playing")
+                .help("Open Now Playing")
+                .cursor(rune::Cursor::Pointer)
+                .on_press(|s: &mut App| s.go(Route::Watch))
+                .child(icon(&ic::UP, 18.0).color(t.text)),
         );
 
     let body = row()
@@ -272,8 +277,9 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
             )
     };
 
-    el().key("dock-wrap")
-        .pin(Some(((room - w) / 2.0).max(12.0)), None, None, Some(16.0))
+    let capsule = el()
+        .key("dock-wrap")
+        .pin(Some(((room - w) / 2.0).max(12.0)), None, None, Some(0.0))
         .w(w)
         .h(sz::DOCK)
         .radius(sz::DOCK / 2.0)
@@ -284,7 +290,100 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
         .shadow(14.0, 40.0, t.shadow)
         .transition(Transition::offset(0.0, 40.0).combined(Transition::opacity()))
         .child(body)
-        .child(progress)
+        .child(progress);
+
+    // The capsule, the toasts stacked above it on the same centre line, and the overflow.
+    let mut layer = el()
+        .key("dock-layer")
+        .pin(Some(0.0), None, Some(0.0), Some(sz::DOCK_GAP))
+        .h(sz::DOCK)
+        .child(capsule);
+    if let Some(stack) = crate::ui::widgets::toast_stack(app) {
+        crate::ui::widgets::TOASTS_HOSTED.with(|c| c.set(true));
+        layer = layer.child(
+            col()
+                .key("dock-toasts")
+                .pin(Some(0.0), None, Some(0.0), Some(sz::DOCK + 12.0))
+                .items_center()
+                .child(stack),
+        );
+    }
+    if more_open(app) {
+        layer = layer.child(more_menu(app, now));
+    }
+    layer
+}
+
+const MORE_KEY: &str = "dock-more";
+
+fn more_open(app: &App) -> bool {
+    app.scratch.contains_key(MORE_KEY)
+}
+
+/// The capsule's overflow: lyrics (music), the queue and stop.
+fn more_menu(app: &App, now: &session::Now) -> El {
+    let t = &app.theme;
+    let item = |key: &str, glyph: &'static rune::Icon, label: &str, danger: bool| {
+        row()
+            .key(format!("dock-more-{key}"))
+            .h(38.0)
+            .px(12.0)
+            .gap(12.0)
+            .center_y()
+            .radius(sz::R_SM)
+            .hover(t.hover)
+            .focus_highlight(t.hover)
+            .role("menuitem")
+            .cursor(rune::Cursor::Pointer)
+            .child(icon(glyph, 16.0).color(if danger { t.error } else { t.muted }))
+            .child(
+                text(label)
+                    .font(ty::BODY)
+                    .color(if danger { t.error } else { t.text })
+                    .grow(1.0),
+            )
+    };
+    let mut list = col()
+        .key("dock-more-menu")
+        .w(220.0)
+        .padding(6.0)
+        .gap(1.0)
+        .radius(sz::R_CARD)
+        .fill(t.overlay.alpha(0.94))
+        .backdrop_blur(24.0)
+        .border(1.0, t.border)
+        .shadow(18.0, 48.0, t.shadow)
+        .role("menu")
+        .focus_group();
+    if now.is_music() {
+        list = list.child(
+            item("lyrics", &ic::LYRICS, "Lyrics", false).on_press(|s: &mut App| {
+                s.scratch.remove(MORE_KEY);
+                s.edit_prefs(|p| p.show_lyrics = true);
+                s.go(Route::Watch);
+                crate::lyrics::load(s, false);
+            }),
+        );
+    }
+    list = list
+        .child(
+            item("queue", &ic::QUEUE, "Queue", false).on_press(|s: &mut App| {
+                s.scratch.remove(MORE_KEY);
+                s.go_root(Route::Library(LibraryTab::Queue));
+            }),
+        )
+        .child(el().h(1.0).mx(8.0).my(4.0).fill(t.hairline))
+        .child(
+            item("stop", &ic::CLOSE, "Stop playback", true).on_press(|s: &mut App| {
+                s.scratch.remove(MORE_KEY);
+                session::stop(s);
+            }),
+        );
+    list.anchored(MORE_KEY.to_owned(), rune::Side::Top, rune::Align::End, 10.0)
+        .transition(rune::Transition::scale(0.94).combined(rune::Transition::opacity()))
+        .modal(true, |s: &mut App| {
+            s.scratch.remove(MORE_KEY);
+        })
 }
 
 /// The small dot under a shuffle or repeat glyph that says it is on (pink is for state).

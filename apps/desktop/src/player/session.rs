@@ -166,6 +166,10 @@ pub struct Player {
     pub menu: Option<PlayerMenu>,
     pub theater: bool,
     pub fullscreen: bool,
+    /// Wide windows: the Now Playing side panel (Up next, Lyrics, Chapters) is collapsed.
+    pub side_hidden: bool,
+    /// Narrow windows: the side panel is open as a drawer over the stage.
+    pub side_drawer: bool,
     pub lyrics: crate::lyrics::Lyrics,
     handled_end: u64,
     last_saved: f64,
@@ -213,6 +217,8 @@ impl Player {
             menu: None,
             theater: false,
             fullscreen: false,
+            side_hidden: false,
+            side_drawer: false,
             lyrics: Default::default(),
             handled_end: 0,
             last_saved: 0.0,

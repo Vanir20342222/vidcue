@@ -30,6 +30,19 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
     let t = &app.theme;
     let width = cx.layout_size("window").map(|s| s[0]).unwrap_or(1440.0);
     let fullscreen_watch = app.route == Route::Watch && app.player.fullscreen;
+    // Music Now Playing is a full-window layer: no sidebar or top bar.
+    let immersive = app.route == Route::Watch
+        && app
+            .player
+            .now
+            .as_ref()
+            .is_some_and(crate::player::session::Now::is_music);
+    // While a video plays the sidebar folds to its icon rail, so the picture gets the room.
+    let nav_w = if app.route == Route::Watch {
+        width.min(1099.0)
+    } else {
+        width
+    };
 
     let page = match &app.route {
         Route::Feed(f) => browse::view(app, cx, f),
@@ -72,14 +85,14 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
         .h_full()
         .fill(t.bg)
         .hover_motion_within(rune::tok::motion::SNAP, rune::tok::motion::SETTLE);
-    if fullscreen_watch {
+    if fullscreen_watch || immersive {
         root = root.child(watch::view(app, cx));
     } else {
         root = root.child(
             row()
                 .w_full()
                 .h_full()
-                .child(sidebar::view(app, cx, width))
+                .child(sidebar::view(app, cx, nav_w))
                 .child(main),
         );
     }

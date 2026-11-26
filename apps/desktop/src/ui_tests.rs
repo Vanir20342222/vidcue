@@ -319,10 +319,15 @@ fn music_styles_switch_from_the_stage() {
         ("Orbit", "orbit"),
         ("Classic", "classic"),
     ] {
-        click_where(&mut rt, label, |e| {
-            e.text.as_deref() == Some(label) && e.rect[1] < 300.0
-        });
+        // The styles live in the palette menu at Now Playing's top right.
+        click(&mut rt, "np-style");
+        let item = format!("{label} player");
+        click_where(&mut rt, &item, |e| e.text.as_deref() == Some(item.as_str()));
         assert_eq!(rt.state.config.music_player_style, style);
+        assert!(
+            !text_present(&rt, &item),
+            "the style menu closes after a pick"
+        );
     }
 }
 
@@ -428,4 +433,33 @@ fn the_startup_offer_skips_closes_and_shows_install_progress() {
     });
     settle(&mut rt);
     assert!(rt.find("update-restart").is_some());
+}
+
+#[test]
+fn now_playing_panel_collapses_and_the_chevron_closes_the_player() {
+    let mut rt = runtime(Some("song"));
+    assert!(
+        rt.find("np-panel").is_some(),
+        "Up next shows beside the song"
+    );
+    click(&mut rt, "np-hide");
+    assert!(rt.state.player.side_hidden);
+    assert!(rt.find("np-panel").is_none(), "the panel folds away");
+    click(&mut rt, "np-upnext");
+    assert!(
+        !rt.state.player.side_hidden,
+        "the Up next toggle brings it back"
+    );
+    click(&mut rt, "np-close");
+    assert_ne!(rt.state.route, crate::app::Route::Watch);
+}
+
+#[test]
+fn video_up_next_column_collapses_to_give_the_video_the_width() {
+    let mut rt = runtime(Some("watch"));
+    click(&mut rt, "np-hide");
+    assert!(rt.state.player.side_hidden);
+    assert!(rt.find("np-panel").is_none());
+    click(&mut rt, "watch-show-side");
+    assert!(!rt.state.player.side_hidden);
 }

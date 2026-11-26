@@ -59,7 +59,7 @@ pub fn stage(app: &App, cx: &mut Cx<App>, w: f32, h: f32) -> El {
         Style::Orbit => visuals::orbit(app, now, s, playing),
     };
     let visual = el().key("music-visual").child(visual);
-    let info = info_block(app, now, info_w, full);
+    let info = info_block(app, now, info_w, full, None, lyrics_toggle(app));
     let content = if side_by_side {
         row().center_y().gap(pad * 1.6).child(visual).child(info)
     } else {
@@ -75,47 +75,7 @@ pub fn stage(app: &App, cx: &mut Cx<App>, w: f32, h: f32) -> El {
             .child(content),
     );
 
-    // Style switcher and full screen.
-    let mut chips = row().gap(6.0).center_y();
-    for st in Style::ALL {
-        let v = st.config_value(full_cfg);
-        chips = chips.child(
-            widgets::chip(&app.theme, st.label(), st == style)
-                .role("button")
-                .label(format!("{} player", st.label()))
-                .cursor(rune::Cursor::Pointer)
-                .on_press(move |s: &mut App| {
-                    let v = v.clone();
-                    s.edit_config(|c| c.music_player_style = v);
-                }),
-        );
-    }
-    if style != Style::Classic {
-        let next = style.config_value(!full_cfg);
-        chips = chips.child(
-            widgets::chip(&app.theme, "Full bleed", full_cfg)
-                .role("button")
-                .label("Full bleed")
-                .cursor(rune::Cursor::Pointer)
-                .on_press(move |s: &mut App| {
-                    let v = next.clone();
-                    s.edit_config(|c| c.music_player_style = v);
-                }),
-        );
-    }
-    let bar = el()
-        .key("music-styles")
-        .pin(Some(0.0), Some(14.0), Some(0.0), None)
-        .items_center()
-        .group_opacity(if p.fullscreen { 0.0 } else { 1.0 }, 1.0)
-        .child(
-            el().px(8.0)
-                .py(6.0)
-                .radius(999.0)
-                .fill(Color::BLACK.alpha(0.35))
-                .child(chips),
-        );
-    root = root.child(bar);
+    // Full screen.
     root = root.child(
         el().key("music-full")
             .pin(None, Some(14.0), Some(14.0), None)
@@ -144,7 +104,7 @@ pub fn stage(app: &App, cx: &mut Cx<App>, w: f32, h: f32) -> El {
 }
 
 /// Huge blurred artwork, palette mesh and grain, under a scrim that keeps white text legible.
-fn backdrop(app: &App, now: &Now, w: f32, h: f32) -> El {
+pub(crate) fn backdrop(app: &App, now: &Now, w: f32, h: f32) -> El {
     let mut b = el()
         .w(w)
         .h(h)
@@ -182,7 +142,7 @@ fn backdrop(app: &App, now: &Now, w: f32, h: f32) -> El {
 }
 
 /// Title, status, seek bar, transport and volume.
-fn info_block(app: &App, now: &Now, w: f32, full: bool) -> El {
+fn info_block(app: &App, now: &Now, w: f32, full: bool, actions: Option<El>, tail: El) -> El {
     let t = &app.theme;
     let p = &app.player;
     let radio = matches!(now.source, Source::Radio);
@@ -230,7 +190,18 @@ fn info_block(app: &App, now: &Now, w: f32, full: bool) -> El {
                 .child(text("Live").font(ty::BADGE).color(white)),
         );
     }
-    c = c.child(head);
+    c = match actions {
+        Some(a) => c.child(
+            row()
+                .w_full()
+                .gap(16.0)
+                .center_y()
+                .child(head.w((w - ACTIONS_W).max(160.0)))
+                .child(spacer())
+                .child(a),
+        ),
+        None => c.child(head),
+    };
 
     if let Some(err) = &now.error {
         return c.child(
@@ -371,7 +342,6 @@ fn info_block(app: &App, now: &Now, w: f32, full: bool) -> El {
     } else {
         &ic::VOLUME
     };
-    let lyrics_on = app.prefs.show_lyrics;
     c.child(
         row()
             .gap(10.0)
@@ -389,20 +359,72 @@ fn info_block(app: &App, now: &Now, w: f32, full: bool) -> El {
                 ),
             ))
             .child(spacer())
-            .child(
-                widgets::overlay_button(
-                    &ic::LYRICS,
-                    if lyrics_on {
-                        "Hide lyrics"
-                    } else {
-                        "Show lyrics"
-                    },
-                    38.0,
-                )
-                .opacity(if lyrics_on { 1.0 } else { 0.6 })
-                .on_press(|s: &mut App| s.edit_prefs(|p| p.show_lyrics = !p.show_lyrics)),
-            ),
+            .child(tail),
     )
+}
+
+/// The lyrics toggle under the full-screen stage.
+fn lyrics_toggle(app: &App) -> El {
+    let lyrics_on = app.prefs.show_lyrics;
+    widgets::overlay_button(
+        &ic::LYRICS,
+        if lyrics_on {
+            "Hide lyrics"
+        } else {
+            "Show lyrics"
+        },
+        38.0,
+    )
+    .opacity(if lyrics_on { 1.0 } else { 0.6 })
+    .on_press(|s: &mut App| s.edit_prefs(|p| p.show_lyrics = !p.show_lyrics))
+}
+
+/// Height of the block under the visual in [`immersive`]: title and actions, seek bar,
+/// transport and volume, with their gaps.
+const INFO_H: f32 = 262.0;
+const BLOCK_GAP: f32 = 30.0;
+/// Room kept beside the title for the icon actions (up to five 40 pt buttons).
+const ACTIONS_W: f32 = 236.0;
+
+/// Now Playing's main block: the chosen visual, with the title, `actions`, seek bar and
+/// transport under it as one unit, sized to fit `w` × `h`.
+pub fn immersive(app: &App, w: f32, h: f32, actions: El, tail: El) -> El {
+    let p = &app.player;
+    let Some(now) = &p.now else { return el() };
+    let (style, _) = parse_style(&app.config.music_player_style);
+    let playing = p.playing() && now.error.is_none() && !now.resolving;
+    let s = block_side(style, w, h);
+    let visual = match style {
+        Style::Classic => visuals::classic(app, now, s),
+        Style::Vinyl => visuals::vinyl(app, now, s, playing),
+        Style::Vu => visuals::vu(app, now, s, app.theme.dot_matrix),
+        Style::Orbit => visuals::orbit(app, now, s, playing),
+    };
+    let info_w = visual_width(style, s).max(460.0).min(w);
+    col()
+        .key("np-block")
+        .items_center()
+        .gap(BLOCK_GAP)
+        .child(el().key("music-visual").child(visual))
+        .child(info_block(app, now, info_w, false, Some(actions), tail))
+}
+
+/// The visual's side for a `w` × `h` room: as tall as the room allows under the info block,
+/// never wider than the room.
+fn block_side(style: Style, w: f32, h: f32) -> f32 {
+    (h - INFO_H - BLOCK_GAP)
+        .min(w / visual_width(style, 1.0))
+        .max(140.0)
+        .floor()
+}
+
+/// The visual styles, for Now Playing's style menu: (label, saved value, selected).
+pub fn styles(app: &App) -> Vec<(&'static str, String, bool)> {
+    let (current, full) = parse_style(&app.config.music_player_style);
+    Style::ALL
+        .into_iter()
+        .map(|st| (st.label(), st.config_value(full), st == current))
+        .collect()
 }
 
 /// The seek bar: the played part follows playback live; drag to seek.

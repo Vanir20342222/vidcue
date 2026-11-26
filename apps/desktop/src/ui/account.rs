@@ -7,9 +7,7 @@
 use std::path::PathBuf;
 
 use rune::tok::motion;
-use rune::{
-    Color, Cx, El, ScrollSpec, Stagger, TextEdit, Transition, Tx, col, el, icon, row, text,
-};
+use rune::{Cx, El, ScrollSpec, Stagger, TextEdit, Transition, Tx, col, el, icon, row, text};
 use serde_json::{Value, json};
 use vidcue_services::auth::BrowserProfile;
 
@@ -35,6 +33,8 @@ pub struct AccountUi {
     /// What is being imported right now, if anything.
     pub busy: Option<String>,
     pub confirm_disconnect: bool,
+    /// "Other ways to sign in" is expanded.
+    pub more: bool,
 }
 
 impl Default for AccountUi {
@@ -47,6 +47,7 @@ impl Default for AccountUi {
             header: TextEdit::new("").secure(),
             busy: None,
             confirm_disconnect: false,
+            more: false,
         }
     }
 }
@@ -328,94 +329,88 @@ pub fn view(app: &App, _cx: &mut Cx<App>) -> El {
     let a = &app.account;
     let busy = a.busy.is_some();
 
-    // Without an importable browser, signing in on Google's page is the obvious way in.
-    let no_browser = a.profiles_loaded && a.profiles.is_empty();
-    let mut cards: Vec<El> = vec![
-        browser_card(app, busy),
-        file_card(t, busy),
-        header_card(app, busy),
-        terminal_card(t, busy),
-        session_card(app, busy),
-    ];
-    cards.insert(usize::from(!no_browser), google_card(t, busy, no_browser));
-    let n = cards.len();
+    let mut blocks: Vec<El> = vec![header(app)];
+    if a.connected {
+        blocks.push(session_block(app, busy));
+    } else {
+        blocks.push(google_block(t, busy));
+    }
+    blocks.push(other_ways(app, busy));
+    blocks.push(sync_row(app));
+    let n = blocks.len();
     let stagger = Stagger::new(0.05);
-    let cards = cards.into_iter().enumerate().map(|(i, c)| {
-        c.transition(Transition::offset(0.0, 18.0).combined(Transition::opacity()))
+    let blocks = blocks.into_iter().enumerate().map(|(i, c)| {
+        c.transition(Transition::offset(0.0, 14.0).combined(Transition::opacity()))
             .enter_delay(stagger.delay(i, n))
     });
 
-    col().key("account-page").w_full().h_full().scroll(ScrollSpec { stick_bottom: false }).on_scroll_offset(crate::ui::topbar::track(app)).child(
-        col()
-            .w_full()
-            .max_w(920.0)
-            .px(sz::PAGE_PAD)
-            .pt(sz::TOPBAR + 24.0)
-            .pb(sz::DOCK_ROOM + 24.0)
-            .gap(16.0)
-            .child(hero(app))
-            .child(
-                text("Signing in is optional. Without it you can still search, watch and listen; with it you get your own Home, Subscriptions and playlists.")
-                    .font(ty::BODY)
-                    .color(t.muted)
-                    .wrap(),
-            )
-            .children(cards),
-    )
+    col()
+        .key("account-page")
+        .w_full()
+        .h_full()
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .on_scroll_offset(crate::ui::topbar::track(app))
+        .child(
+            col()
+                .w_full()
+                .items_center()
+                .px(sz::PAGE_PAD)
+                .pt(sz::TOPBAR + 56.0)
+                .pb(sz::DOCK_ROOM + 24.0)
+                .child(
+                    col()
+                        .w_full()
+                        .max_w(640.0)
+                        .pt(0.0)
+                        .gap(16.0)
+                        .children(blocks),
+                ),
+        )
 }
 
-fn hero(app: &App) -> El {
+/// Avatar, status and one line: who Vidcue is signed in to YouTube as.
+fn header(app: &App) -> El {
     let t = &app.theme;
     let a = &app.account;
     let connected = a.connected;
-    let r = 24.0;
-
     let avatar = el()
         .key("acct-avatar")
-        .size(72.0, 72.0)
-        .radius(36.0)
-        .fill(if connected {
-            t.accent
-        } else {
-            Color::WHITE.alpha(0.16)
-        })
+        .size(64.0, 64.0)
+        .radius(32.0)
+        .fill(if connected { t.accent } else { t.raised })
         .center()
         .motion(motion::POP)
         .child(if connected { fx_glow() } else { el() })
         .child(
-            icon(if connected { &ic::CHECK } else { &ic::USER }, 34.0).color(if connected {
+            icon(if connected { &ic::CHECK } else { &ic::USER }, 30.0).color(if connected {
                 t.on_accent
             } else {
-                Color::WHITE
+                t.muted
             }),
         );
-
     let (title, sub) = if connected {
         (
-            "You're signed in".to_owned(),
+            "YouTube connected",
             a.notice
                 .clone()
-                .unwrap_or_else(|| "Your YouTube account is connected on this computer.".into()),
+                .unwrap_or_else(|| "Your Home, Subscriptions and playlists".into()),
         )
     } else {
         (
-            "Not signed in".to_owned(),
-            a.notice.clone().unwrap_or_else(|| {
-                "Browsing anonymously. Connect an account to see your own feeds.".into()
-            }),
+            "Not signed in",
+            a.notice
+                .clone()
+                .unwrap_or_else(|| "Search, watch and listen work without an account".into()),
         )
     };
     let mut words = col()
         .grow(1.0)
         .shrink()
         .gap(4.0)
-        .child(text(title).font(ty::H1).color(Color::WHITE))
-        .child(
-            text(sub)
-                .font(ty::BODY)
-                .color(Color::WHITE.alpha(0.78))
-                .wrap(),
-        );
+        .child(text(title).font(ty::H1).color(t.text))
+        .child(text(sub).font(ty::BODY).color(t.muted).wrap());
     if let Some(b) = &a.busy {
         words = words.child(
             row()
@@ -425,22 +420,18 @@ fn hero(app: &App) -> El {
                 .child(
                     el().size(8.0, 8.0)
                         .radius(4.0)
-                        .fill(Color::WHITE)
+                        .fill(t.accent)
                         .cycle(crate::ui::widgets::PULSE),
                 )
-                .child(text(b).font(ty::SMALL_STRONG).color(Color::WHITE)),
+                .child(text(b).font(ty::SMALL_STRONG).color(t.text)),
         );
     }
-
-    let status = row()
+    row()
         .key(if connected { "acct-on" } else { "acct-off" })
+        .w_full()
         .gap(20.0)
-        .padding(22.0)
+        .pb(8.0)
         .center_y()
-        .radius(sz::R_PANEL)
-        .fill(Color::BLACK.alpha(0.30))
-        .border(1.0, Color::WHITE.alpha(0.18))
-        .transition(Transition::scale(0.96).combined(Transition::opacity()))
         .role("status")
         .label(if connected {
             "Signed in"
@@ -448,36 +439,16 @@ fn hero(app: &App) -> El {
             "Not signed in"
         })
         .child(avatar)
-        .child(words);
-
-    el().key("acct-hero")
-        .w_full()
-        .h(220.0)
-        .radius(r)
-        .clip_rounded(r)
-        .child(
-            crate::fx::mesh(if connected { 5 } else { 2 }, 0.0)
-                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .radius(r),
-        )
-        .child(
-            col()
-                .w_full()
-                .h_full()
-                .padding(28.0)
-                .justify_end()
-                .child(status),
-        )
+        .child(words)
 }
 
 fn fx_glow() -> El {
     crate::fx::glow(1, 0, 0.9, 16.0)
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .radius(36.0)
+        .radius(32.0)
 }
 
-/// A method card: glyph, title, explanation, then its controls.
-fn method(t: &Theme, key: &str, glyph: &'static rune::Icon, title: &str, body: &str) -> El {
+fn panel(t: &Theme, key: &str) -> El {
     col()
         .key(key.to_owned())
         .w_full()
@@ -486,28 +457,6 @@ fn method(t: &Theme, key: &str, glyph: &'static rune::Icon, title: &str, body: &
         .radius(sz::R_PANEL)
         .fill(t.surface)
         .border(1.0, t.hairline)
-        .hover(t.surface.mix(t.hover, 0.5))
-        .motion(motion::SNAP)
-        .child(
-            row()
-                .gap(14.0)
-                .center_y()
-                .child(
-                    el().size(40.0, 40.0)
-                        .radius(12.0)
-                        .fill(t.accent_soft)
-                        .center()
-                        .child(icon(glyph, 20.0).color(t.accent)),
-                )
-                .child(
-                    col()
-                        .grow(1.0)
-                        .shrink()
-                        .gap(3.0)
-                        .child(text(title).font(ty::H3).color(t.text))
-                        .child(text(body).font(ty::SMALL).color(t.muted).wrap()),
-                ),
-        )
 }
 
 fn dim(el: El, disabled: bool) -> El {
@@ -518,103 +467,195 @@ fn dim(el: El, disabled: bool) -> El {
     }
 }
 
-fn browser_card(app: &App, busy: bool) -> El {
+/// The one way in most people need: Google's own page in a Vidcue window.
+fn google_block(t: &Theme, busy: bool) -> El {
+    panel(t, "m-google")
+        .gap(12.0)
+        .child(
+            row().child(dim(
+                button(t, "Sign in with Google", Some(&ic::USER), Kind::Primary)
+                    .key("sign-in-google")
+                    .h(48.0)
+                    .px(28.0)
+                    .on_press(sign_in_with_google),
+                busy,
+            )),
+        )
+        .child(
+            text("Opens Google in a Vidcue window. Only the YouTube session is kept.")
+                .font(ty::SMALL)
+                .color(t.muted)
+                .wrap(),
+        )
+}
+
+/// Collapsed by default: browser import, cookie file, pasted header, terminal session.
+fn other_ways(app: &App, busy: bool) -> El {
     let t = &app.theme;
-    let mut c = method(
-        t,
-        "m-browser",
-        &ic::GLOBE,
-        "Import from a browser",
-        "Reads that browser's YouTube and Google cookies once, locally, only when you press Use. Nothing is read in the background and nothing leaves this computer except to YouTube.",
-    );
-    if app.account.profiles.is_empty() {
-        let msg = if app.account.profiles_loaded {
-            "No supported browser profiles were found on this computer. Use Sign in with Google above instead."
+    let open = app.account.more;
+    let toggle = row()
+        .key("acct-more")
+        .w_full()
+        .h(48.0)
+        .px(20.0)
+        .gap(12.0)
+        .center_y()
+        .radius(sz::R_PANEL)
+        .hover(t.hover)
+        .motion(motion::SNAP)
+        .focusable(true)
+        .role("button")
+        .label(if open {
+            "Hide other ways to sign in"
         } else {
-            "Looking for browser profiles…"
-        };
-        c = c.child(text(msg).font(ty::SMALL).color(t.faint));
-    }
-    for (i, p) in app.account.profiles.iter().enumerate() {
-        let profile = p.clone();
-        let name = browser_label(&p.browser);
-        let detail = profile_name(&p.path);
-        let btn = dim(
-            button(t, "Use", None, Kind::Secondary)
-                .key(format!("use-profile-{i}"))
-                .label(format!("Use {name} {detail}"))
-                .on_press(move |s: &mut App| import_browser(s, profile.clone())),
-            busy,
-        );
-        c = c.child(
-            row()
-                .key(format!("profile-{i}"))
-                .h(52.0)
-                .px(14.0)
-                .gap(12.0)
-                .center_y()
-                .radius(sz::R_MD)
-                .fill(t.raised)
-                .child(icon(&ic::GLOBE, 18.0).color(t.muted))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .shrink()
-                        .child(text(name).font(ty::BODY_STRONG).color(t.text))
-                        .child(text(detail).font(ty::SMALL).color(t.muted).truncate()),
-                )
-                .child(btn),
-        );
+            "Other ways to sign in"
+        })
+        .on_press(|s: &mut App| s.account.more = !s.account.more)
+        .child(icon(&ic::KEY, 18.0).color(t.muted))
+        .child(
+            text(if app.account.connected {
+                "Switch or re-import the session"
+            } else {
+                "Other ways to sign in"
+            })
+            .font(ty::BODY_STRONG)
+            .color(t.text)
+            .grow(1.0),
+        )
+        .child(icon(if open { &ic::UP } else { &ic::DOWN }, 18.0).color(t.muted));
+    let mut c = col()
+        .key("acct-other")
+        .w_full()
+        .radius(sz::R_PANEL)
+        .fill(t.surface)
+        .border(1.0, t.hairline)
+        .child(toggle);
+    if open {
+        let mut body = col().w_full().px(20.0).pb(20.0).gap(8.0);
+        if app.account.connected {
+            body = body.child(google_row(t, busy));
+        }
+        body = body
+            .children(browser_rows(app, busy))
+            .child(file_row(t, busy))
+            .child(header_row(app, busy))
+            .child(terminal_row(t, busy));
+        c = c.child(body.transition(Transition::opacity()));
     }
     c
 }
 
-fn google_card(t: &Theme, busy: bool, primary: bool) -> El {
-    method(
+/// One sign-in method: glyph, title, a short detail and its control on the right.
+fn method_row(
+    t: &Theme,
+    key: String,
+    glyph: &'static rune::Icon,
+    title: &str,
+    detail: &str,
+    control: El,
+) -> El {
+    row()
+        .key(key)
+        .w_full()
+        .min_h(56.0)
+        .px(14.0)
+        .py(8.0)
+        .gap(14.0)
+        .center_y()
+        .radius(sz::R_MD)
+        .fill(t.raised)
+        .child(icon(glyph, 18.0).color(t.muted))
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .child(text(title).font(ty::BODY_STRONG).color(t.text))
+                .child(text(detail).font(ty::SMALL).color(t.muted).truncate()),
+        )
+        .child(control)
+}
+
+fn google_row(t: &Theme, busy: bool) -> El {
+    method_row(
         t,
-        "m-google",
+        "m-google".into(),
         &ic::USER,
-        "Sign in with Google",
-        "Opens Google's sign-in page in a separate Vidcue window. Sign in as usual; the window closes by itself and Vidcue keeps only the YouTube session.",
-    )
-    .child(
-        row().child(dim(
-            button(
-                t,
-                "Sign in with Google…",
-                Some(&ic::USER),
-                if primary { Kind::Primary } else { Kind::Secondary },
-            )
-            .key("sign-in-google")
-            .on_press(sign_in_with_google),
+        "Google",
+        "Sign in again in a Vidcue window",
+        dim(
+            button(t, "Sign in", None, Kind::Secondary)
+                .key("sign-in-google")
+                .on_press(sign_in_with_google),
             busy,
-        )),
+        ),
     )
 }
 
-fn file_card(t: &Theme, busy: bool) -> El {
-    method(
+fn browser_rows(app: &App, busy: bool) -> Vec<El> {
+    let t = &app.theme;
+    if app.account.profiles.is_empty() {
+        let msg = if app.account.profiles_loaded {
+            "No browser profiles found"
+        } else {
+            "Looking for browser profiles…"
+        };
+        return vec![method_row(
+            t,
+            "m-browser".into(),
+            &ic::GLOBE,
+            "Import from a browser",
+            msg,
+            el(),
+        )];
+    }
+    app.account
+        .profiles
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let profile = p.clone();
+            let name = browser_label(&p.browser);
+            let detail = profile_name(&p.path);
+            let btn = dim(
+                button(t, "Import", None, Kind::Secondary)
+                    .key(format!("use-profile-{i}"))
+                    .label(format!("Import cookies from {name} {detail}"))
+                    .on_press(move |s: &mut App| import_browser(s, profile.clone())),
+                busy,
+            );
+            method_row(
+                t,
+                format!("profile-{i}"),
+                &ic::GLOBE,
+                &name,
+                &format!("{detail} · read once, when you press Import"),
+                btn,
+            )
+        })
+        .collect()
+}
+
+fn file_row(t: &Theme, busy: bool) -> El {
+    method_row(
         t,
-        "m-file",
+        "m-file".into(),
         &ic::FOLDER,
         "Cookie file",
-        "Choose a Netscape-format cookies.txt exported from your browser (up to 2 MiB). It is read once and not kept.",
-    )
-    .child(
-        row().child(dim(
-            button(t, "Choose cookies.txt…", Some(&ic::FOLDER), Kind::Secondary)
+        "A Netscape cookies.txt, up to 2 MiB",
+        dim(
+            button(t, "Choose…", None, Kind::Secondary)
                 .key("pick-cookie-file")
                 .on_press_tx(|_s: &mut App, tx: &mut Tx| pick_cookie_file(tx)),
             busy,
-        )),
+        ),
     )
 }
 
-fn header_card(app: &App, busy: bool) -> El {
+fn header_row(app: &App, busy: bool) -> El {
     let t = &app.theme;
     let input = rune::text_input(&app.account.header, ty::BODY)
         .single_line()
-        .placeholder("SID=…; HSID=…; SAPISID=…", t.faint)
+        .placeholder("Paste a Cookie header: SID=…; HSID=…", t.faint)
         .on_edit(|s: &mut App| &mut s.account.header)
         .on_submit(|s: &mut App, _tx: &mut Tx| use_pasted_header(s))
         .label("Cookie header")
@@ -623,20 +664,97 @@ fn header_card(app: &App, busy: bool) -> El {
         .px(14.0)
         .grow(1.0)
         .radius(sz::R_MD)
-        .fill(t.raised)
+        .fill(t.surface)
         .border(1.0, t.border);
-    method(t, "m-header", &ic::KEY, "Paste a Cookie header", "Copy the Cookie request header of a signed-in youtube.com request from your browser's developer tools. The field hides its content and is cleared once used.").child(
-        row().gap(10.0).center_y().child(input).child(dim(button(t, "Sign in", None, Kind::Primary).key("use-header").on_press(|s: &mut App| use_pasted_header(s)), busy)),
+    row()
+        .key("m-header")
+        .w_full()
+        .min_h(56.0)
+        .px(14.0)
+        .py(8.0)
+        .gap(14.0)
+        .center_y()
+        .radius(sz::R_MD)
+        .fill(t.raised)
+        .child(icon(&ic::KEY, 18.0).color(t.muted))
+        .child(input)
+        .child(dim(
+            button(t, "Use", None, Kind::Secondary)
+                .key("use-header")
+                .label("Sign in with the pasted header")
+                .on_press(|s: &mut App| use_pasted_header(s)),
+            busy,
+        ))
+}
+
+fn terminal_row(t: &Theme, busy: bool) -> El {
+    method_row(
+        t,
+        "m-terminal".into(),
+        &ic::LINK,
+        "Terminal app",
+        "Bring over the Vidcue or ytui terminal session",
+        dim(
+            button(t, "Use", None, Kind::Secondary)
+                .key("use-terminal")
+                .label("Use terminal session")
+                .on_press(|s: &mut App| use_terminal_session(s)),
+            busy,
+        ),
     )
 }
 
-fn terminal_card(t: &Theme, busy: bool) -> El {
-    method(t, "m-terminal", &ic::LINK, "Use the terminal app's session", "If you already signed in with the Vidcue or ytui terminal app, bring that session over. It is read from its own store once, when you press the button.").child(
-        row().child(dim(button(t, "Use terminal session", None, Kind::Secondary).key("use-terminal").on_press(|s: &mut App| use_terminal_session(s)), busy)),
-    )
+/// Vidcue Sync is a separate account (the user's own server); this row says which is which.
+fn sync_row(app: &App) -> El {
+    let t = &app.theme;
+    let signed_in = app.sync.signed_in();
+    let detail = if signed_in {
+        match app.sync.status["username"].as_str() {
+            Some(u) if !u.is_empty() => format!("Signed in as {u}"),
+            _ => "Signed in".into(),
+        }
+    } else {
+        "Not set up".into()
+    };
+    row()
+        .key("acct-sync")
+        .w_full()
+        .h(64.0)
+        .px(20.0)
+        .gap(14.0)
+        .center_y()
+        .radius(sz::R_PANEL)
+        .fill(t.surface)
+        .border(1.0, t.hairline)
+        .hover(t.surface.mix(t.hover, 0.6))
+        .motion(motion::SNAP)
+        .focusable(true)
+        .role("button")
+        .label(format!("Vidcue Sync: {detail}"))
+        .on_press(|s: &mut App| {
+            s.go(crate::app::Route::Settings(
+                crate::app::SettingsSection::Sync,
+            ))
+        })
+        .child(
+            el().size(36.0, 36.0)
+                .radius(18.0)
+                .fill(if signed_in { t.accent_soft } else { t.raised })
+                .center()
+                .child(icon(&ic::REFRESH, 18.0).color(if signed_in { t.accent } else { t.muted })),
+        )
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .child(text("Vidcue Sync").font(ty::BODY_STRONG).color(t.text))
+                .child(text(detail).font(ty::SMALL).color(t.muted)),
+        )
+        .child(icon(&ic::FORWARD, 18.0).color(t.muted))
 }
 
-fn session_card(app: &App, busy: bool) -> El {
+/// Signed in: reload, account slot and a confirmed disconnect.
+fn session_block(app: &App, busy: bool) -> El {
     let t = &app.theme;
     let idx = app.config.account_index;
     let step = |key: &str, glyph: &'static rune::Icon, label: &str, to: u32, enabled: bool| {
@@ -708,7 +826,7 @@ fn session_card(app: &App, busy: bool) -> El {
                     .key("acct-disconnect-no")
                     .on_press(|s: &mut App| s.account.confirm_disconnect = false),
             );
-    } else if app.account.connected {
+    } else {
         actions = actions.child(
             button(t, "Disconnect", Some(&ic::LOGOUT), Kind::Danger)
                 .key("acct-disconnect")
@@ -717,17 +835,32 @@ fn session_card(app: &App, busy: bool) -> El {
     }
 
     let root = app.be.paths.root.display().to_string();
-    method(t, "m-session", &ic::SETTINGS, "Session", "Reload re-reads the saved session. Disconnect removes it from this computer; saved media and downloads are kept.")
+    panel(t, "m-session")
         .child(
-            row().gap(14.0).center_y().child(col().grow(1.0).gap(2.0).child(text("Google account slot").font(ty::BODY_STRONG).color(t.text)).child(
-                text("Which signed-in Google account to use when your browser had several. 0 is the first.").font(ty::SMALL).color(t.muted).wrap(),
-            )).child(stepper),
+            row()
+                .gap(14.0)
+                .center_y()
+                .child(
+                    col()
+                        .grow(1.0)
+                        .gap(2.0)
+                        .child(text("Google account").font(ty::BODY_STRONG).color(t.text))
+                        .child(
+                            text("When your browser had several, 0 is the first")
+                                .font(ty::SMALL)
+                                .color(t.muted),
+                        ),
+                )
+                .child(stepper),
         )
         .child(actions)
         .child(
-            col().gap(4.0).padding(14.0).radius(sz::R_MD).fill(t.raised)
-                .child(text("Where your session is kept").font(ty::SMALL_STRONG).color(t.text))
-                .child(text(format!("The session is saved in a private file, account.json, inside {root} (a folder only your user can open). It is not put in the system keyring, and the signed-in cookies are only ever sent to YouTube.")).font(ty::SMALL).color(t.muted).wrap()),
+            text(format!(
+                "Saved privately in {root}/account.json; cookies only go to YouTube."
+            ))
+            .font(ty::SMALL)
+            .color(t.faint)
+            .wrap(),
         )
 }
 

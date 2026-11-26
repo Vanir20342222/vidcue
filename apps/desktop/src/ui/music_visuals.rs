@@ -64,7 +64,12 @@ pub fn parse_style(value: &str) -> (Style, bool) {
 
 /// Width of a style's visual for a square side `s`.
 pub fn visual_width(style: Style, s: f32) -> f32 {
-    if style == Style::Vu { s * 1.3 } else { s }
+    match style {
+        Style::Vu => s * 1.3,
+        // The tonearm's base sits just past the record's edge.
+        Style::Vinyl => s * 1.04,
+        _ => s,
+    }
 }
 
 /// Top-left of a `dot`-wide dot sitting on a ring of box size `ring`, `angle` radians clockwise
@@ -77,9 +82,10 @@ pub fn ring_dot(ring: f32, dot: f32, angle: f32) -> (f32, f32) {
     )
 }
 
-/// Tonearm rotation: over the record while playing, parked off it otherwise.
+/// Tonearm rotation: over the record's exposed grooves while playing (clear of the sleeve),
+/// parked off the record otherwise.
 pub fn tonearm_angle(playing: bool) -> f32 {
-    if playing { 0.44 } else { -0.2 }
+    if playing { 0.22 } else { -0.12 }
 }
 
 /// The cover, or a tinted placeholder while it loads.
@@ -194,8 +200,8 @@ pub fn vinyl(app: &App, now: &Now, s: f32, playing: bool) -> El {
         .radius(s * 0.03)
         .child(art(app, now, sleeve, s * 0.03, true));
     // Tonearm: pivots from its top; its tip crosses the grooves when rotated in.
-    let (arm_w, arm_len) = (s * 0.045, s * 0.6);
-    let pivot = (s * 0.9, s * 0.06);
+    let (arm_w, arm_len) = (s * 0.04, s * 0.56);
+    let pivot = (s * 0.97, s * 0.04);
     let arm = el()
         .key("tonearm")
         .absolute(pivot.0 - arm_w / 2.0, pivot.1)
@@ -219,7 +225,7 @@ pub fn vinyl(app: &App, now: &Now, s: f32, playing: bool) -> El {
         .absolute(pivot.0 - s * 0.06, pivot.1 - s * 0.05)
         .fill(Color::WHITE.alpha(0.16))
         .border(1.0, Color::WHITE.alpha(0.25));
-    el().size(s, s)
+    el().size(visual_width(Style::Vinyl, s), s)
         .child(record)
         .child(sleeve_el)
         .child(base)

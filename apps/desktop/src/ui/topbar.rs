@@ -2,8 +2,7 @@
 //! searches, and status shortcuts. Pages scroll underneath it, blurred.
 
 use rune::{
-    Align, Color, Cx, El, ScrollPos, Side, Transition, Tx, col, el, icon, row, spacer, text,
-    text_input,
+    Align, Cx, El, ScrollPos, Side, Transition, Tx, col, el, icon, row, spacer, text, text_input,
 };
 
 use crate::app::{App, Route, SearchScope, Tab};
@@ -34,7 +33,7 @@ pub fn view(app: &App, _cx: &mut Cx<App>) -> El {
     };
     let field = text_input(&app.search, ty::BODY)
         .single_line()
-        .placeholder(placeholder, t.faint)
+        .placeholder(placeholder, t.muted)
         .on_edit(|s: &mut App| &mut s.search)
         .on_submit(|s: &mut App, tx: &mut Tx| {
             let q = s.search.text.clone();
@@ -54,17 +53,22 @@ pub fn view(app: &App, _cx: &mut Cx<App>) -> El {
         .gap(10.0)
         .center_y()
         .radius(sz::R_PILL)
+        // A frosted, near-opaque field: it sits over artwork washes, so a faint tint of the
+        // text colour is not enough to keep the hint readable on light palettes.
+        .backdrop_blur(18.0)
         .fill(if app.search.focused {
             t.overlay
+        } else if t.dark {
+            t.raised.alpha(0.72)
         } else {
-            t.text.alpha(if t.dark { 0.09 } else { 0.07 })
+            t.bg.alpha(0.82)
         })
         .border(
             1.0,
             if app.search.focused {
                 t.text.alpha(0.28)
             } else {
-                Color::TRANSPARENT
+                t.border
             },
         )
         .motion(rune::tok::motion::SNAP)

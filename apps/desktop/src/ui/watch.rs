@@ -1,20 +1,38 @@
 //! The watch page: the stage (video, or the music stage for audio), details, and up next.
 
 use rune::{
-    Color, Cx, El, Link, ScrollSpec, Span, Transition, Tx, col, el, icon, row, spacer, text,
+    Align, Color, Cx, El, Icon, Link, ScrollSpec, Side, Span, Transition, Tx, col, el, icon, row,
+    spacer, text,
 };
 use vidcue_core::{Media, MediaKind};
 
 use crate::app::{App, Route, Tab};
 use crate::icons as ic;
-use crate::images::Size;
+use crate::images::{Size, thumb_url};
 use crate::player::session::{self, Source};
 use crate::theme::{sz, ty};
 use crate::ui::watch_controls;
 use crate::ui::widgets::{self, Kind, button};
 
 /// The side panel beside a video, as YouTube's up-next column.
-const VIDEO_SIDE_W: f32 = 400.0;
+const VIDEO_SIDE_W: f32 = 380.0;
+
+/// Collapse Now Playing back to the page it came from.
+static CHEVRON_DOWN: Icon = Icon {
+    name: "vc-np-chevron-down",
+    view: 24.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></g>"#,
+};
+
+/// Show or hide the side panel.
+static PANEL_RIGHT: Icon = Icon {
+    name: "vc-np-panel",
+    view: 24.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></g>"#,
+};
+
+/// Scratch key: the Now Playing style menu is open.
+const STYLE_MENU: &str = "np-style-menu";
 
 /// What the Now Playing side panel shows.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -85,53 +103,53 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
             .child(stage);
     }
 
-    let music = now.is_music();
-    // Wide windows: the stage on the left, a floating tabbed panel on the right (YouTube
-    // Music's Now Playing, YouTube's up-next column). Narrow windows stack them.
+    if now.is_music() {
+        return immersive(app, cx, now, win_w, win_h);
+    }
+
+    // Wide windows: the video on the left and YouTube's up-next column on the right, which
+    // the viewer can collapse to give the video the full width. Narrow windows and theatre
+    // mode stack them.
     let split = win_w >= 1000.0 && !p.theater;
+    let show_side = split && !p.side_hidden;
     let inset = sz::PANEL_INSET;
-    let side_w = if music {
-        (win_w * 0.36).clamp(340.0, 480.0)
-    } else {
-        VIDEO_SIDE_W
-    };
-    let left_w = if split {
+    let side_w = VIDEO_SIDE_W;
+    let left_w = if show_side {
         win_w - side_w - inset - sz::PAGE_PAD - 24.0
     } else {
         win_w - sz::PAGE_PAD * 2.0
     };
     let room_h = win_h - sz::TOPBAR - inset;
 
-    let mut left = col().w(left_w).gap(18.0);
-    if music {
-        let stage_h = if split {
-            (room_h - 72.0).max(360.0)
-        } else {
-            (left_w * 0.62).clamp(380.0, 620.0)
-        };
-        left = left
-            .child(crate::ui::music::stage(app, cx, left_w, stage_h))
-            .child(music_actions(app, now));
+    let max_stage_h = if p.theater {
+        win_h - sz::TOPBAR - 40.0
     } else {
-        let max_stage_h = if p.theater {
-            win_h - sz::TOPBAR - 40.0
-        } else {
-            (win_h - sz::TOPBAR - 160.0).max(320.0)
-        };
-        let (sw, sh) = fit_16_9(left_w, max_stage_h);
-        left = left
-            .child(
-                el().w_full()
-                    .items_center()
-                    .child(watch_controls::stage(app, cx, sw, sh)),
-            )
-            .child(details(app, now));
-    }
+        (win_h - sz::TOPBAR - 150.0).max(320.0)
+    };
+    let (sw, sh) = fit_16_9(left_w, max_stage_h);
+    let left = col()
+        .w(left_w)
+        .gap(18.0)
+        .child(
+            el().w_full()
+                .items_center()
+                .child(watch_controls::stage(app, cx, sw, sh)),
+        )
+        .child(details(app, now, split && p.side_hidden));
 
     let which = panel(app, now);
-    if split {
+    if show_side {
         let body_h = room_h - inset - 56.0;
-        let side = side_panel(app, cx, now, which, side_w, room_h - inset, body_h);
+        let side = side_panel(
+            app,
+            cx,
+            now,
+            which,
+            side_w,
+            room_h - inset,
+            body_h,
+            Some(false),
+        );
         let left_scroll = col()
             .key("watch-left")
             .grow(1.0)
@@ -146,7 +164,7 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
                     .w_full()
                     .pl(sz::PAGE_PAD)
                     .pt(sz::TOPBAR + 4.0)
-                    .pb(if music { 12.0 } else { 80.0 })
+                    .pb(80.0)
                     .child(left),
             );
         return el().key("watch-page").w_full().h_full().child(
@@ -159,7 +177,16 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
             ),
         );
     }
-    let side = side_panel(app, cx, now, which, left_w, 640.0, 560.0);
+    let mut page = col()
+        .w_full()
+        .px(sz::PAGE_PAD)
+        .pt(sz::TOPBAR + 4.0)
+        .pb(80.0)
+        .gap(28.0)
+        .child(left);
+    if !split {
+        page = page.child(side_panel(app, cx, now, which, left_w, 640.0, 560.0, None));
+    }
     col()
         .key("watch-page")
         .w_full()
@@ -168,19 +195,244 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
             stick_bottom: false,
         })
         .on_scroll_offset(crate::ui::topbar::track(app))
-        .child(
-            col()
-                .w_full()
-                .px(sz::PAGE_PAD)
-                .pt(sz::TOPBAR + 4.0)
-                .pb(80.0)
-                .gap(28.0)
-                .child(left)
-                .child(side),
-        )
+        .child(page)
 }
 
-/// The floating Now Playing panel: tabs, then the chosen list.
+/// Shows or hides the side panel: a column on wide windows, a drawer on narrow ones.
+fn toggle_side(s: &mut App, narrow: bool) {
+    if narrow {
+        s.player.side_drawer = !s.player.side_drawer;
+    } else {
+        s.player.side_hidden = !s.player.side_hidden;
+    }
+}
+
+/// Music Now Playing: a full-window layer over the artwork's blurred wash. The visual sits
+/// above the title, actions and transport as one block; Up next and Lyrics float on the right
+/// (a drawer on narrow windows). The chevron, or Escape, collapses back to the capsule.
+fn immersive(app: &App, cx: &mut Cx<App>, now: &session::Now, w: f32, h: f32) -> El {
+    let t = &app.theme;
+    let p = &app.player;
+    let narrow = w < 1100.0;
+    let side_w = (w * 0.3).clamp(360.0, 440.0);
+    let show_side = !narrow && !p.side_hidden;
+    let drawer = narrow && p.side_drawer;
+    let (pad, top) = (32.0, 68.0);
+    let drawer_w = (w * 0.42).clamp(320.0, 400.0);
+    // The drawer sits beside the block rather than over it, so the transport stays in reach.
+    let left_w = if show_side {
+        w - side_w - pad * 3.0
+    } else if drawer {
+        w - drawer_w - 12.0 - pad * 2.0
+    } else {
+        w - pad * 2.0
+    };
+    let room_h = h - top - pad;
+    let which = panel(app, now);
+    let panel_open = show_side || drawer;
+    let fill_all = |e: El| e.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+
+    let lyrics_on = panel_open && which == Panel::Lyrics;
+    let upnext_on = panel_open && which != Panel::Lyrics;
+    let toggle = |glyph: &'static Icon, label: &str, on: bool| {
+        widgets::overlay_button(glyph, label, 38.0)
+            .role("switch")
+            .checked(on)
+            .opacity(if on { 1.0 } else { 0.62 })
+            .fill(if on {
+                Color::WHITE.alpha(0.16)
+            } else {
+                Color::TRANSPARENT
+            })
+    };
+    let tail = row()
+        .gap(6.0)
+        .center_y()
+        .child(
+            toggle(&ic::LYRICS, "Lyrics", lyrics_on)
+                .key("np-lyrics")
+                .on_press(move |s: &mut App| {
+                    if lyrics_on {
+                        toggle_side(s, narrow);
+                    } else {
+                        set_panel(s, Panel::Lyrics);
+                        reveal_side(s, narrow);
+                    }
+                }),
+        )
+        .child(
+            toggle(&ic::QUEUE, "Up next", upnext_on)
+                .key("np-upnext")
+                .on_press(move |s: &mut App| {
+                    if upnext_on {
+                        toggle_side(s, narrow);
+                    } else {
+                        set_panel(s, Panel::UpNext);
+                        reveal_side(s, narrow);
+                    }
+                }),
+        );
+    let block = crate::ui::music::immersive(app, left_w, room_h, music_actions(app, now), tail);
+
+    let top_bar = row()
+        .key("np-top")
+        .pin(
+            Some(0.0),
+            Some(0.0),
+            Some(if drawer { drawer_w + 12.0 } else { 0.0 }),
+            None,
+        )
+        .h(top)
+        .px(20.0)
+        .gap(6.0)
+        .center_y()
+        .child(
+            widgets::overlay_button(&CHEVRON_DOWN, "Close Now Playing (Esc)", 42.0)
+                .key("np-close")
+                .on_press(|s: &mut App| {
+                    s.player.side_drawer = false;
+                    s.go_back();
+                }),
+        )
+        .child(spacer())
+        .child(
+            widgets::overlay_button(&ic::PALETTE, "Player style", 40.0)
+                .key("np-style")
+                .on_press(|s: &mut App| {
+                    if s.scratch.remove(STYLE_MENU).is_none() {
+                        s.scratch.insert(STYLE_MENU.into(), "1".into());
+                    }
+                }),
+        )
+        .child(
+            widgets::overlay_button(&ic::FULLSCREEN, "Full screen (f)", 40.0).on_press_tx(
+                |s: &mut App, tx: &mut Tx| {
+                    s.player.fullscreen = true;
+                    tx.toggle_full_screen();
+                },
+            ),
+        );
+
+    let mut body = row()
+        .key("np-body")
+        .pin(Some(pad), Some(top), Some(pad), Some(pad))
+        .gap(pad)
+        .justify_start()
+        .child(el().w(left_w).h_full().center().child(block));
+    if show_side {
+        body = body.child(side_panel(
+            app,
+            cx,
+            now,
+            which,
+            side_w,
+            room_h,
+            room_h - 57.0,
+            Some(false),
+        ));
+    }
+
+    let mut root = el()
+        .key("watch-page")
+        .w_full()
+        .h_full()
+        .fill(Color::BLACK)
+        .child(fill_all(crate::ui::music::backdrop(app, now, w, h)))
+        .child(body)
+        .child(top_bar);
+    if drawer {
+        let dh = h - 24.0;
+        root = root.child(
+            el().key("np-drawer")
+                .pin(None, Some(12.0), Some(12.0), Some(12.0))
+                .shadow(18.0, 48.0, Color::BLACK.alpha(0.5))
+                .radius(sz::R_SIDEBAR)
+                .transition(Transition::offset(40.0, 0.0).combined(Transition::opacity()))
+                .child(side_panel(
+                    app,
+                    cx,
+                    now,
+                    which,
+                    drawer_w,
+                    dh,
+                    dh - 57.0,
+                    Some(true),
+                )),
+        );
+    }
+    if app.scratch.contains_key(STYLE_MENU) {
+        root = root.child(style_menu(app));
+    }
+    let _ = t;
+    root
+}
+
+/// Opens the side panel if it is closed.
+fn reveal_side(s: &mut App, narrow: bool) {
+    if narrow {
+        s.player.side_drawer = true;
+    } else {
+        s.player.side_hidden = false;
+    }
+}
+
+/// The visual styles, anchored under the palette button.
+fn style_menu(app: &App) -> El {
+    let t = &app.theme;
+    let mut list = col()
+        .key("np-style-list")
+        .w(220.0)
+        .padding(6.0)
+        .gap(1.0)
+        .radius(sz::R_CARD)
+        .fill(t.overlay.alpha(0.92))
+        .backdrop_blur(24.0)
+        .border(1.0, t.border)
+        .shadow(18.0, 48.0, t.shadow)
+        .role("menu")
+        .focus_group();
+    for (label, value, on) in crate::ui::music::styles(app) {
+        list = list.child(
+            row()
+                .key(format!("np-style-{label}"))
+                .h(36.0)
+                .px(10.0)
+                .gap(12.0)
+                .center_y()
+                .radius(sz::R_SM)
+                .hover(t.hover)
+                .focus_highlight(t.hover)
+                .role("menuitemradio")
+                .checked(on)
+                .cursor(rune::Cursor::Pointer)
+                .child(
+                    text(format!("{label} player"))
+                        .font(ty::BODY)
+                        .color(t.text)
+                        .grow(1.0),
+                )
+                .child(if on {
+                    icon(&ic::CHECK, 15.0).color(t.accent)
+                } else {
+                    el()
+                })
+                .on_press(move |s: &mut App| {
+                    let v = value.clone();
+                    s.edit_config(|c| c.music_player_style = v);
+                    s.scratch.remove(STYLE_MENU);
+                }),
+        );
+    }
+    list.anchored("np-style", Side::Bottom, Align::End, 6.0)
+        .transition(Transition::scale(0.94).combined(Transition::opacity()))
+        .modal(true, |s: &mut App| {
+            s.scratch.remove(STYLE_MENU);
+        })
+}
+
+/// The floating Now Playing panel: tabs, then the chosen list. `closable` adds the hide button
+/// (`Some(narrow)`: a drawer on narrow windows, a column otherwise).
+#[allow(clippy::too_many_arguments)]
 fn side_panel(
     app: &App,
     cx: &mut Cx<App>,
@@ -189,6 +441,7 @@ fn side_panel(
     w: f32,
     h: f32,
     body_h: f32,
+    closable: Option<bool>,
 ) -> El {
     let t = &app.theme;
     let mut tabs = row()
@@ -232,7 +485,15 @@ fn side_panel(
                 ),
         );
     }
+    if let Some(narrow) = closable {
+        tabs = tabs.child(spacer()).child(
+            widgets::icon_button(t, &PANEL_RIGHT, "Hide panel", 34.0)
+                .key("np-hide")
+                .on_press(move |s: &mut App| toggle_side(s, narrow)),
+        );
+    }
     let inner_w = w - 24.0;
+    let music = now.is_music();
     let body: El = match which {
         Panel::Lyrics => el().w_full().grow(1.0).min_h(0.0).px(16.0).pb(12.0).child(
             crate::ui::lyrics_panel::view(app, cx, inner_w - 8.0, body_h - 12.0),
@@ -240,13 +501,16 @@ fn side_panel(
         Panel::Chapters => scroll_body(chapters(app, &now.media, inner_w)),
         Panel::UpNext => scroll_body(up_next(app, inner_w)),
     };
+    // Over the artwork wash the panel is frosted, so the colour carries through.
+    let fill = if music { t.panel.alpha(0.78) } else { t.panel };
     col()
         .key("np-panel")
         .w(w)
         .h(h)
         .radius(sz::R_SIDEBAR)
         .clip_rounded(sz::R_SIDEBAR)
-        .fill(t.panel)
+        .fill(fill)
+        .backdrop_blur(if music { 30.0 } else { 0.0 })
         .border(1.0, t.hairline)
         .child(tabs)
         .child(el().h(1.0).w_full().fill(t.hairline))
@@ -272,7 +536,7 @@ fn music_actions(app: &App, now: &session::Now) -> El {
     let m = &now.media;
     let saved = app.saved_urls.contains(&m.url);
     let (save_m, q_m, dl_m, link) = (m.clone(), m.clone(), m.clone(), m.url.clone());
-    let mut r = row().w_full().gap(6.0).justify_center().center_y();
+    let mut r = row().gap(4.0).center_y();
     let mut save = widgets::icon_button(
         t,
         if saved {
@@ -373,7 +637,7 @@ fn fit_16_9(w: f32, h: f32) -> (f32, f32) {
     (sw.floor(), sh.floor())
 }
 
-fn details(app: &App, now: &session::Now) -> El {
+fn details(app: &App, now: &session::Now, panel_hidden: bool) -> El {
     let t = &app.theme;
     let m = &now.media;
     let mut c = col().gap(14.0).w_full();
@@ -506,6 +770,13 @@ fn details(app: &App, now: &session::Now) -> El {
             },
         ),
     );
+    if panel_hidden {
+        actions = actions.child(
+            button(t, "Up next", Some(&PANEL_RIGHT), Kind::Secondary)
+                .key("watch-show-side")
+                .on_press(|s: &mut App| s.player.side_hidden = false),
+        );
+    }
     c = c.child(
         row()
             .w_full()
@@ -642,35 +913,44 @@ fn up_next(app: &App, w: f32) -> El {
     let p = &app.player;
     let mut c = col().key("up-next").w(w).gap(4.0);
     let autoplay = app.config.autoplay_related;
+    let music = p.now.as_ref().is_some_and(|n| n.is_music());
+    let mut head = row().w_full().pb(8.0).gap(6.0).center_y();
+    // Songs have shuffle and repeat in their transport; videos get them here.
+    if !music {
+        let shuffle = p.shuffle;
+        let (rglyph, rlabel, next) = match p.repeat {
+            session::Repeat::Off => (&ic::REPEAT, "Repeat off", session::Repeat::All),
+            session::Repeat::All => (&ic::REPEAT, "Repeat all", session::Repeat::One),
+            session::Repeat::One => (&ic::REPEAT_ONE, "Repeat one", session::Repeat::Off),
+        };
+        let flag = |glyph: &'static Icon, label: &str, on: bool| {
+            widgets::icon_button(t, glyph, label, 34.0)
+                .role("switch")
+                .checked(on)
+                .fill(if on {
+                    t.accent_soft
+                } else {
+                    Color::TRANSPARENT
+                })
+        };
+        head = head
+            .child(
+                flag(&ic::SHUFFLE, "Shuffle", shuffle)
+                    .on_press(move |s: &mut App| s.player.shuffle = !shuffle),
+            )
+            .child(
+                flag(rglyph, rlabel, p.repeat != session::Repeat::Off)
+                    .on_press(move |s: &mut App| s.player.repeat = next),
+            );
+    }
     c = c.child(
-        row()
-            .w_full()
-            .pb(8.0)
-            .gap(10.0)
-            .center_y()
+        head.child(spacer())
             .child(text("Autoplay").font(ty::SMALL).color(t.muted))
-            .child(spacer())
             .child(
                 widgets::switch(t, "autoplay", autoplay)
                     .on_press(move |s: &mut App| s.edit_config(|c| c.autoplay_related = !autoplay)),
             ),
     );
-    let mut controls = row().gap(6.0).pb(6.0);
-    let shuffle = p.shuffle;
-    controls = controls.child(
-        widgets::chip(t, "Shuffle", shuffle)
-            .on_press(move |s: &mut App| s.player.shuffle = !shuffle),
-    );
-    let (label, next) = match p.repeat {
-        session::Repeat::Off => ("Repeat off", session::Repeat::All),
-        session::Repeat::All => ("Repeat all", session::Repeat::One),
-        session::Repeat::One => ("Repeat one", session::Repeat::Off),
-    };
-    controls = controls.child(
-        widgets::chip(t, label, p.repeat != session::Repeat::Off)
-            .on_press(move |s: &mut App| s.player.repeat = next),
-    );
-    c = c.child(controls);
     if !p.queue.is_empty() {
         c = c.child(
             text(format!("Your queue · {}", p.queue.len()))
@@ -711,10 +991,99 @@ fn up_next(app: &App, w: f32) -> El {
     )
 }
 
+/// An Up next row: artwork (16:9 for videos, square for music), a title on up to two lines
+/// and the creator; the duration sits on a video's thumbnail and beside a song.
 fn next_row(app: &App, m: &Media, key: &str, queued: bool) -> El {
+    let t = &app.theme;
+    let square = matches!(
+        m.kind,
+        MediaKind::Song | MediaKind::Album | MediaKind::Station | MediaKind::Artist
+    );
+    let (aw, ah) = if square { (56.0, 56.0) } else { (112.0, 63.0) };
+    let size = if square { Size::SQUARE } else { Size::CARD };
+    let mut art = el()
+        .w(aw)
+        .h(ah)
+        .radius(sz::R_SM)
+        .clip_rounded(sz::R_SM)
+        .fill(t.raised);
+    if let Some(img) = app
+        .images
+        .get(&thumb_url(m, size), size)
+        .filter(|_| app.config.thumbnails)
+    {
+        art = art.child(
+            el().w_full()
+                .h_full()
+                .pixels_fit(img.pixels(), rune::SurfaceFit::Fill),
+        );
+    }
+    let duration = widgets::duration_text(m);
+    if !square && let Some(d) = &duration {
+        art = art.child(
+            el().pin(None, None, Some(4.0), Some(4.0))
+                .px(4.0)
+                .py(1.0)
+                .radius(4.0)
+                .fill(Color::BLACK.alpha(0.78))
+                .child(text(d).font(ty::BADGE).color(Color::WHITE)),
+        );
+    }
+    let playing = app
+        .player
+        .now
+        .as_ref()
+        .is_some_and(|n| n.media.url == m.url);
+    let mut words = col().grow(1.0).shrink().min_w(0.0).gap(3.0).child(
+        text(&m.title)
+            .font(ty::BODY_STRONG)
+            .color(if playing { t.accent } else { t.text })
+            .wrap()
+            .max_lines(2),
+    );
+    if !m.creator.is_empty() {
+        words = words.child(text(&m.creator).font(ty::SMALL).color(t.muted).max_lines(1));
+    }
+    let more_key = format!("{key}-more");
+    let menu_items = widgets::media_menu(app, m);
+    let mut r = row()
+        .key(key.to_owned())
+        .label(m.title.as_str())
+        .w_full()
+        .px(8.0)
+        .py(6.0)
+        .gap(12.0)
+        .center_y()
+        .radius(sz::R_MD)
+        .hover(t.hover)
+        .hover_group()
+        .fill(if playing {
+            t.accent_soft
+        } else {
+            Color::TRANSPARENT
+        })
+        .child(art)
+        .child(words);
+    if square && let Some(d) = duration {
+        r = r.child(text(d).font(ty::NUM).color(t.muted));
+    }
+    let r = r.child(
+        el().key(more_key.clone())
+            .size(30.0, 30.0)
+            .radius(15.0)
+            .center()
+            .group_opacity(0.0, 1.0)
+            .hover(t.hover)
+            .role("button")
+            .label("More actions")
+            .on_press(move |s: &mut App| {
+                widgets::open_menu(s, more_key.clone(), menu_items.clone())
+            })
+            .child(icon(&ic::MORE, 16.0).color(t.muted)),
+    );
     let media = m.clone();
-    let row_ = widgets::media_row(app, m, key, None).cursor(rune::Cursor::Pointer);
-    row_.on_press(move |s: &mut App| session::play_next_item(s, media.clone(), queued))
+    r.cursor(rune::Cursor::Pointer)
+        .on_press(move |s: &mut App| session::play_next_item(s, media.clone(), queued))
         .transition(Transition::offset(12.0, 0.0).combined(Transition::opacity()))
 }
 

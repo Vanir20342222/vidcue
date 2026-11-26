@@ -90,6 +90,8 @@ pub struct Movies {
     pub id_season: TextEdit,
     pub id_episode: TextEdit,
     pub id_tv: bool,
+    /// The "Open by TMDB id" footer is expanded.
+    pub id_open: bool,
     pub selected: Option<Title>,
     pub seasons: Vec<Season>,
     pub episodes: Vec<Episode>,
@@ -121,6 +123,7 @@ impl Default for Movies {
             id_season: TextEdit::new("1"),
             id_episode: TextEdit::new("1"),
             id_tv: false,
+            id_open: false,
             selected: None,
             seasons: Vec::new(),
             episodes: Vec::new(),

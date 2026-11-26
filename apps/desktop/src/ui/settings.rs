@@ -872,10 +872,14 @@ fn playback(app: &App) -> El {
                 stacked(
                     t,
                     "Default quality",
-                    "Used when a video starts and for new downloads. The player falls back to the best available.",
-                    chips(t, "st-quality", &opts(&QUALITIES), &c.download.quality, |s, v| {
-                        s.edit_config(|c| c.download.quality = v)
-                    })
+                    "For playback and new downloads; falls back to the best available.",
+                    chips(
+                        t,
+                        "st-quality",
+                        &opts(&QUALITIES),
+                        &c.download.quality,
+                        |s, v| s.edit_config(|c| c.download.quality = v),
+                    )
                     .justify_start(),
                 ),
                 toggle(
@@ -941,10 +945,17 @@ fn playback(app: &App) -> El {
                     "While playing",
                     "Skip segments, mark them on the seek bar, or leave playback alone.",
                     widgets::segmented(t, "st-sb", &["Skip", "Mark", "Off"], mode, |s, i| {
-                        s.edit_config(|c| c.playback_sponsorblock = ["skip", "mark", "off"][i].into())
+                        s.edit_config(|c| {
+                            c.playback_sponsorblock = ["skip", "mark", "off"][i].into()
+                        })
                     }),
                 ),
-                stacked(t, "Categories", "Which kinds of segments SponsorBlock acts on.", cats),
+                stacked(
+                    t,
+                    "Categories",
+                    "Which kinds of segments SponsorBlock acts on.",
+                    cats,
+                ),
             ],
         ))
         .child(group(

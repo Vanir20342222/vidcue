@@ -82,6 +82,9 @@ pub fn view(app: &App, cx: &mut Cx<App>, route: &FeedRoute) -> El {
     let layout = layout_for(&items, width, app.prefs.grid_dense, square_hint);
     let loading_first =
         state.items.is_empty() && (state.loading || !state.loaded()) && state.error.is_none();
+    let shelf_skeleton = route.tab == Tab::Music
+        && route.request == FeedRoute::root(Tab::Music).request
+        && open.is_none();
     // Rows before the grid: the opened shelf's heading.
     let lead = usize::from(open.is_some());
     let shelf_rows = grouped.filter(|_| open.is_none()).map(Rc::new);
@@ -101,7 +104,7 @@ pub fn view(app: &App, cx: &mut Cx<App>, route: &FeedRoute) -> El {
     } else {
         match layout {
             Layout::Grid { card_w, .. } => card_w * 9.0 / 16.0 + 96.0,
-            Layout::List => 68.0,
+            Layout::List => 60.0,
         }
     };
     let open_title = open.as_ref().map(|s| s.title.clone());
@@ -121,6 +124,9 @@ pub fn view(app: &App, cx: &mut Cx<App>, route: &FeedRoute) -> El {
                     header(s, &r, state, width)
                 } else if i == total - 1 {
                     footer(s, &r, state)
+                } else if loading_first && shelf_skeleton {
+                    // Music's front page arrives as Quick picks then carousels; so does its skeleton.
+                    shelves::skeleton_shelf(s, i - 1, width, i == 1)
                 } else if loading_first {
                     skeleton_row(s, layout, i - 1, square_hint)
                 } else if let Some(list) = &shelf_rows {
@@ -130,7 +136,7 @@ pub fn view(app: &App, cx: &mut Cx<App>, route: &FeedRoute) -> El {
                 } else if lead == 1 && i == 1 {
                     shelves::open_heading(s, &r, open_title.as_deref().unwrap_or_default())
                 } else {
-                    body_row(s, &r, layout, i - 1 - lead, &items)
+                    body_row(s, &r, layout, i - 1 - lead, &items, width)
                 }
             },
         )
@@ -189,6 +195,7 @@ fn body_row(
     layout: Layout,
     i: usize,
     siblings: &Rc<Vec<Media>>,
+    width: f32,
 ) -> El {
     let items: &[Media] = siblings;
     match layout {
@@ -216,22 +223,16 @@ fn body_row(
             let Some(m) = items.get(i) else {
                 return el();
             };
-            let index = text(format!("{}", i + 1))
-                .font(ty::NUM)
-                .color(app.theme.faint)
-                .w(28.0);
             let media = m.clone();
             let tab = route.tab;
             let sib = siblings.clone();
+            let inner = (width - sz::PAGE_PAD * 2.0).max(320.0);
             el().w_full().px(sz::PAGE_PAD - 10.0).child(
-                row().w_full().center_y().child(index).child(
-                    widgets::media_row(app, m, &format!("row-{i}-{}", short_hash(&m.url)), None)
-                        .on_press(move |s: &mut App| {
-                            crate::player::actions::open_item(s, tab, &media, &sib)
-                        })
-                        .cursor(rune::Cursor::Pointer)
-                        .grow(1.0),
-                ),
+                widgets::track_row(app, m, i, &format!("row-{i}-{}", short_hash(&m.url)), inner)
+                    .on_press(move |s: &mut App| {
+                        crate::player::actions::open_item(s, tab, &media, &sib)
+                    })
+                    .cursor(rune::Cursor::Pointer),
             )
         }
     }
@@ -250,8 +251,8 @@ fn footer(app: &App, route: &FeedRoute, state: &FeedState) -> El {
     let r = route.clone();
     let mut f = col()
         .w_full()
-        .py(28.0)
-        .pb(sz::DOCK_ROOM + 16.0)
+        .pt(28.0)
+        .pb(widgets::dock_inset(app))
         .items_center();
     if state.loading_more {
         f = f.child(
@@ -592,8 +593,15 @@ fn collection_header(app: &App, route: &FeedRoute, state: &FeedState, width: f32
     let t = &app.theme;
     let first = state.items.first();
     let square = route.tab == Tab::Music || first.is_some_and(|m| m.kind == MediaKind::Song);
-    let art_w = if square { 220.0 } else { 300.0 };
-    let art_h = if square { 220.0 } else { 169.0 };
+    // YouTube Music's album pages lead with big artwork; it scales down on narrow windows.
+    let big = width >= 1100.0;
+    let art_w = match (square, big) {
+        (true, true) => 264.0,
+        (true, false) => 220.0,
+        (false, true) => 360.0,
+        (false, false) => 300.0,
+    };
+    let art_h = if square { art_w } else { art_w * 9.0 / 16.0 };
     let size = if square { Size::SQUARE } else { Size::CARD };
     let mut art = el()
         .w(art_w)
@@ -610,6 +618,8 @@ fn collection_header(app: &App, route: &FeedRoute, state: &FeedState, width: f32
                 .h_full()
                 .pixels_fit(i.pixels(), rune::SurfaceFit::Fill),
         );
+    } else if let Some(m) = first {
+        art = art.child(widgets::art_fallback(t, m, 40.0));
     } else {
         art = art.child(icon(&ic::QUEUE, 40.0).color(t.faint));
     }

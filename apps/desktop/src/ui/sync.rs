@@ -520,7 +520,7 @@ fn confirm_card(app: &App) -> El {
                 .wrap(),
         )
         .child(
-            text("Playlists, history, saved items and settings will sync with this computer.")
+            text("Playlists, history, saved items and settings sync with this computer.")
                 .font(ty::BODY)
                 .color(t.muted)
                 .wrap(),
@@ -571,7 +571,7 @@ fn sign_in_card(app: &App) -> El {
     }
     card(t, "Vidcue account")
         .child(
-            text("Sync playlists, history, saved items and settings with your phone through your own Vidcue server.")
+            text("Playlists, history, saved items and settings, shared with your phone through your own Vidcue server.")
                 .font(ty::BODY)
                 .color(t.muted)
                 .wrap(),

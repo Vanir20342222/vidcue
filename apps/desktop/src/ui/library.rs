@@ -1,7 +1,7 @@
 //! Library: saved items, history, offline playlists and the queue.
 //!
-//! One page with four tabs. A fixed header (title, tabs and a per-tab toolbar) sits above a
-//! scrolling body; Saved and History are virtual lists so a large library stays cheap.
+//! Each sidebar item (Queue, Recently played, Saved, Playlists) is its own page: a fixed header
+//! (title and that page's actions) above a scrolling body; Saved and History are virtual lists so a large library stays cheap.
 //! Playlists live in `library_playlists.rs` and the queue in `library_queue.rs`.
 
 use std::rc::Rc;
@@ -22,15 +22,9 @@ mod playlists;
 #[path = "library_queue.rs"]
 mod queue;
 
-pub use playlists::{playlist_view, playlists_grid};
+pub use playlists::{offline_card, playlist_view};
 
 const GAP: f32 = 20.0;
-const TABS: [(LibraryTab, &str); 4] = [
-    (LibraryTab::Saved, "Saved"),
-    (LibraryTab::History, "History"),
-    (LibraryTab::Playlists, "Playlists"),
-    (LibraryTab::Queue, "Queue"),
-];
 
 #[derive(Default)]
 pub struct LibraryUi {
@@ -39,9 +33,6 @@ pub struct LibraryUi {
     pub playlists: Vec<OfflinePlaylist>,
     /// The Saved tab's search field.
     pub filter: rune::TextEdit,
-    /// The "new playlist" card's name field, and whether it is open.
-    pub new_name: rune::TextEdit,
-    pub creating: bool,
     /// The playlist page's inline rename: the id being renamed, and its field.
     pub renaming: Option<String>,
     pub rename: rune::TextEdit,
@@ -54,7 +45,7 @@ pub struct LibraryUi {
 pub fn enter(app: &mut App, tab: LibraryTab) {
     app.library.confirm_clear = false;
     app.library.confirm_delete = false;
-    app.library.creating = false;
+    app.library.local.creating = false;
     app.library.renaming = None;
     refresh_playlists(app);
     match tab {
@@ -326,51 +317,37 @@ fn banner(t: &crate::theme::Theme, message: &str, action: Option<El>) -> El {
 // ---------------------------------------------------------------------------------------------
 // Page
 
-fn pick_tab(s: &mut App, i: usize) {
-    let tab = TABS[i.min(TABS.len() - 1)].0;
-    if s.route != Route::Library(tab) {
-        s.topbar_k.set(0.0);
-        s.route = Route::Library(tab);
-        s.menu = None;
-        enter(s, tab);
+/// The page's own name: each Library item in the sidebar is its own page.
+pub fn title(tab: LibraryTab) -> &'static str {
+    match tab {
+        LibraryTab::Saved => "Saved",
+        LibraryTab::History => "Recently played",
+        LibraryTab::Playlists => "Playlists",
+        LibraryTab::Queue => "Queue",
     }
 }
 
 pub fn view(app: &App, cx: &mut Cx<App>, tab: LibraryTab) -> El {
     let t = &app.theme;
-    let labels: Vec<&str> = TABS.iter().map(|(_, l)| *l).collect();
-    let selected = TABS.iter().position(|(x, _)| *x == tab).unwrap_or(0);
-    let header = col()
+    let header = row()
         .w_full()
         .px(sz::PAGE_PAD)
         .pt(sz::TOPBAR + 24.0)
         .pb(12.0)
-        .gap(14.0)
-        .child(widgets::page_title(
-            t,
-            "Library",
-            Some("Everything you kept, played and queued"),
-        ))
-        .child(
-            row()
-                .gap(16.0)
-                .center_y()
-                .child(widgets::segmented(
-                    t, "lib-tabs", &labels, selected, pick_tab,
-                ))
-                .child(toolbar(app, tab)),
-        );
+        .gap(16.0)
+        .center_y()
+        .child(widgets::page_title(t, title(tab), None))
+        .child(toolbar(app, tab));
     let body = match tab {
         LibraryTab::Saved => saved_body(app, cx),
         LibraryTab::History => history_body(app, cx),
         LibraryTab::Playlists => scroll_page(app)
             .child(
-                crate::ui::library_local::overview(app)
+                crate::ui::library_local::overview(app, cx)
                     .px(sz::PAGE_PAD)
-                    .pt(8.0)
+                    .pt(4.0)
                     .pb(16.0),
             )
-            .child(playlists::playlists_grid(app, cx).px(sz::PAGE_PAD).pt(8.0))
             .child(bottom_pad()),
         LibraryTab::Queue => scroll_page(app).child(queue::body(app)).child(bottom_pad()),
     };
@@ -413,7 +390,7 @@ fn toolbar(app: &App, tab: LibraryTab) -> El {
             if app.library.confirm_clear {
                 bar = bar
                     .child(
-                        text("Clear all history?")
+                        text("Clear everything you played?")
                             .font(ty::BODY_STRONG)
                             .color(t.text),
                     )
@@ -426,7 +403,7 @@ fn toolbar(app: &App, tab: LibraryTab) -> El {
                     );
             } else if !app.library.history.is_empty() {
                 bar = bar.child(
-                    button(t, "Clear history", Some(&ic::TRASH), Kind::Secondary)
+                    button(t, "Clear", Some(&ic::TRASH), Kind::Secondary)
                         .on_press(|s: &mut App| s.library.confirm_clear = true),
                 );
             }
@@ -561,7 +538,7 @@ fn history_body(app: &App, _cx: &mut Cx<App>) -> El {
         return page.child(widgets::empty_state(
             t,
             &ic::HISTORY,
-            "No history yet",
+            "Nothing played yet",
             "Videos and songs you play will show up here.",
         ));
     }
@@ -583,11 +560,7 @@ fn history_body(app: &App, _cx: &mut Cx<App>) -> El {
                     Some(msg) => banner(t, msg, Some(open_privacy(t))).pb(8.0),
                     None => el().h(0.0),
                 },
-                1 => section_title(
-                    t,
-                    "Recently played",
-                    Some(plural(s.library.history.len(), "item")),
-                ),
+                1 => el().h(4.0),
                 i if i == total - 1 => bottom_pad(),
                 i => {
                     let Some(m) = s.library.history.get(i - 2) else {

@@ -294,25 +294,47 @@ fn foot(app: &App, selected: &str, compact: bool) -> El {
     let t = &app.theme;
     let account_on = selected == "account";
     let settings_on = selected == "settings";
-    let label = if app.account.connected {
-        "Account"
-    } else {
-        "Sign in"
+    // One place for both identities: the Vidcue Sync account and the YouTube session.
+    let sync_name = app
+        .sync
+        .signed_in()
+        .then(|| {
+            app.sync.status["username"]
+                .as_str()
+                .unwrap_or("")
+                .trim()
+                .to_owned()
+        })
+        .filter(|n| !n.is_empty());
+    let youtube = app.account.connected;
+    let signed_in = sync_name.is_some() || youtube;
+    let label = match &sync_name {
+        Some(n) => n.clone(),
+        None if youtube => "YouTube".to_owned(),
+        None => "Sign in".to_owned(),
     };
-    let avatar = el()
+    let detail = match (sync_name.is_some(), youtube) {
+        (true, true) => Some("Sync · YouTube"),
+        (true, false) => Some("Vidcue Sync"),
+        (false, true) => Some("Connected"),
+        (false, false) => None,
+    };
+    let initial = sync_name
+        .as_deref()
+        .and_then(|n| n.chars().next())
+        .map(|c| c.to_uppercase().to_string());
+    let mut avatar = el()
         .size(28.0, 28.0)
         .radius(14.0)
         .center()
-        .fill(if app.account.connected {
-            t.accent_soft
-        } else {
-            t.raised
-        })
-        .child(icon(&ic::USER, 15.0).color(if app.account.connected {
-            t.accent
-        } else {
-            t.muted
-        }));
+        .fill(if signed_in { t.accent } else { t.raised });
+    avatar = match &initial {
+        Some(c) => avatar.child(text(c.as_str()).font(ty::BODY_STRONG).color(t.on_accent)),
+        None => {
+            avatar.child(icon(&ic::USER, 15.0).color(if signed_in { t.on_accent } else { t.muted }))
+        }
+    };
+    let label = label.as_str();
     let mut account = row()
         .key("nav-account")
         .h(44.0)
@@ -357,12 +379,26 @@ fn foot(app: &App, selected: &str, compact: bool) -> El {
         account = account.w_full().justify_center().help(label);
         col().gap(2.0).items_center().child(account).child(settings)
     } else {
-        account = account.grow(1.0).px(8.0).child(
+        let mut words = col().grow(1.0).shrink().gap(1.0).child(
             text(label)
-                .font(ty::BODY)
-                .color(if account_on { t.text } else { t.muted })
+                .font(if signed_in { ty::BODY_STRONG } else { ty::BODY })
+                .color(if account_on || signed_in {
+                    t.text
+                } else {
+                    t.muted
+                })
                 .truncate(),
         );
+        if let Some(d) = detail {
+            words = words.child(text(d).font(ty::SMALL).color(t.muted).truncate());
+        }
+        account = account
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .px(8.0)
+            .h(if detail.is_some() { 48.0 } else { 44.0 })
+            .child(words);
         row()
             .w_full()
             .gap(4.0)

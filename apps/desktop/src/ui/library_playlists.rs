@@ -1,4 +1,4 @@
-//! Offline playlists: the card grid (also shown on the Downloads page) and a playlist's page.
+//! Offline playlists: their card in the Playlists grid and a playlist's page.
 
 use std::hash::{Hash, Hasher};
 
@@ -8,8 +8,8 @@ use vidcue_core::offline::OfflinePlaylist;
 use vidcue_core::{BrowseRequest, Media};
 
 use super::{
-    bottom_pad, create_playlist, mosaic_cells, mosaic_items, mostly_songs, move_target, moved,
-    plural, presence, scroll_page, short_hash, update_playlist, virtual_page, without,
+    bottom_pad, mosaic_cells, mosaic_items, mostly_songs, move_target, moved, plural, presence,
+    scroll_page, short_hash, update_playlist, virtual_page, without,
 };
 use crate::app::{App, Route, Tab, ToastKind};
 use crate::backend::op;
@@ -17,8 +17,6 @@ use crate::icons as ic;
 use crate::images::{Size, thumb_url};
 use crate::theme::{Theme, sz, ty};
 use crate::ui::widgets::{self, Kind, button, icon_button};
-
-const CARD_W: f32 = 200.0;
 
 /// A square of up to four thumbnails (one when there is a single item).
 fn mosaic(app: &App, items: &[Media], side: f32, radius: f32) -> El {
@@ -77,16 +75,26 @@ fn mosaic(app: &App, items: &[Media], side: f32, radius: f32) -> El {
         .child(body)
 }
 
-fn playlist_card(app: &App, p: &OfflinePlaylist) -> El {
+/// An offline playlist's card for the Playlists grid, marked with a download badge so it sits
+/// beside the synced playlists without a second section.
+pub fn offline_card(app: &App, p: &OfflinePlaylist, side: f32) -> El {
     let t = &app.theme;
     let id = p.id.clone();
-    let art = mosaic(app, &p.items, CARD_W, sz::R_CARD)
+    let art = mosaic(app, &p.items, side, sz::R_CARD)
         .key(format!("pl-art-{}", p.id))
         .matched(format!("pl-{}", p.id));
+    let badge = el()
+        .pin(None, None, Some(8.0), Some(8.0))
+        .size(26.0, 26.0)
+        .radius(13.0)
+        .fill(Color::BLACK.alpha(0.62))
+        .center()
+        .help("Downloaded")
+        .child(icon(&ic::DOWNLOAD, 14.0).color(Color::WHITE));
     presence(
         col()
             .key(format!("pl-card-{}", p.id))
-            .w(CARD_W)
+            .w(side)
             .gap(10.0)
             .hover_group()
             .role("listitem")
@@ -96,131 +104,24 @@ fn playlist_card(app: &App, p: &OfflinePlaylist) -> El {
             .press_scale(0.975)
             .on_press(move |s: &mut App| s.go(Route::OfflinePlaylist(id.clone())))
             .child(
-                el().w(CARD_W)
-                    .h(CARD_W)
+                el().w(side)
+                    .h(side)
                     .radius(sz::R_CARD)
                     .shadow(0.0, 0.0, t.shadow)
-                    .child(art),
+                    .child(art)
+                    .child(badge),
             )
             .child(
                 col()
                     .gap(3.0)
                     .child(text(&p.title).font(ty::TITLE).color(t.text).max_lines(2))
                     .child(
-                        text(plural(p.items.len(), "item"))
+                        text(format!("{} · Offline", plural(p.items.len(), "item")))
                             .font(ty::SMALL)
                             .color(t.muted),
                     ),
             ),
     )
-}
-
-fn create_card(app: &App) -> El {
-    let t = &app.theme;
-    let open = app.library.creating;
-    let tile = el()
-        .w(CARD_W)
-        .h(CARD_W)
-        .radius(sz::R_CARD)
-        .border(1.0, t.border)
-        .fill(if open { t.surface } else { t.raised })
-        .hover(t.overlay)
-        .center()
-        .child(
-            col()
-                .gap(8.0)
-                .center()
-                .child(icon(&ic::PLUS, 30.0).color(t.accent))
-                .child(text("New playlist").font(ty::BODY_STRONG).color(t.text)),
-        );
-    let mut c = col().key("pl-create").w(CARD_W).gap(10.0);
-    if open {
-        c = c
-            .child(
-                widgets::field(t, &app.library.new_name, "Playlist name", |s: &mut App| {
-                    &mut s.library.new_name
-                })
-                .key("pl-create-name")
-                .label("Playlist name")
-                .on_submit(|s: &mut App, tx: &mut Tx| {
-                    submit_create(s);
-                    tx.blur();
-                }),
-            )
-            .child(
-                row()
-                    .gap(8.0)
-                    .child(
-                        button(t, "Create", Some(&ic::CHECK), Kind::Primary)
-                            .on_press(submit_create),
-                    )
-                    .child(
-                        button(t, "Cancel", None, Kind::Ghost)
-                            .on_press(|s: &mut App| s.library.creating = false),
-                    ),
-            );
-    } else {
-        c = c
-            .child(
-                tile.role("button")
-                    .label("Create playlist")
-                    .focusable(true)
-                    .cursor(rune::Cursor::Pointer)
-                    .press_scale(0.975)
-                    .on_press_tx(|s: &mut App, tx: &mut Tx| {
-                        s.library.creating = true;
-                        s.library.new_name.clear();
-                        tx.focus("pl-create-name", false);
-                    }),
-            )
-            .child(
-                text("Offline playlists keep saved items together")
-                    .font(ty::SMALL)
-                    .color(t.faint)
-                    .wrap(),
-            );
-    }
-    c
-}
-
-fn submit_create(app: &mut App) {
-    let typed = app.library.new_name.text.trim().to_owned();
-    let name = if typed.is_empty() {
-        "New playlist".to_owned()
-    } else {
-        typed
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(120)
-            .collect()
-    };
-    app.library.creating = false;
-    app.library.new_name.clear();
-    create_playlist(app, name, Vec::new());
-}
-
-/// The create card and one card per playlist. No page padding: the caller supplies it.
-pub fn playlists_grid(app: &App, _cx: &mut Cx<App>) -> El {
-    let mut grid = row()
-        .key("playlists-grid")
-        .w_full()
-        .gap(20.0)
-        .flex_wrap()
-        .items_start()
-        .child(create_card(app));
-    for (n, p) in app.library.playlists.iter().enumerate() {
-        grid = grid.child(playlist_card(app, p).enter_delay(n as f32 * 0.03));
-    }
-    if app.library.playlists.is_empty() {
-        return col().w_full().gap(8.0).child(grid).child(
-            el().pt(16.0).child(
-                text("Create a playlist here, or add saved items to one from their ⋮ menu.")
-                    .font(ty::BODY)
-                    .color(app.theme.muted),
-            ),
-        );
-    }
-    grid
 }
 
 fn signature(p: &OfflinePlaylist, app: &App) -> u64 {
