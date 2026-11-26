@@ -31,6 +31,13 @@ static PANEL_RIGHT: Icon = Icon {
     body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></g>"#,
 };
 
+/// Add this song to the queue: a list with a plus, unlike the queue's own list glyph.
+static QUEUE_ADD: Icon = Icon {
+    name: "vc-np-queue-add",
+    view: 24.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h12M3 12h12M3 18h8M18 15v6M15 18h6"/></g>"#,
+};
+
 /// Scratch key: the Now Playing style menu is open.
 const STYLE_MENU: &str = "np-style-menu";
 
@@ -113,8 +120,10 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
     let split = win_w >= 1000.0 && !p.theater;
     let show_side = split && !p.side_hidden;
     let inset = sz::PANEL_INSET;
-    let side_w = VIDEO_SIDE_W;
-    let left_w = if show_side {
+    // Collapsed, the column leaves a slim rail whose toggle sits exactly where the column's
+    // hide button was.
+    let side_w = if show_side { VIDEO_SIDE_W } else { RAIL_W };
+    let left_w = if split {
         win_w - side_w - inset - sz::PAGE_PAD - 24.0
     } else {
         win_w - sz::PAGE_PAD * 2.0
@@ -135,21 +144,15 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
                 .items_center()
                 .child(watch_controls::stage(app, cx, sw, sh)),
         )
-        .child(details(app, now, split && p.side_hidden));
+        .child(details(app, now));
 
     let which = panel(app, now);
-    if show_side {
-        let body_h = room_h - inset - 56.0;
-        let side = side_panel(
-            app,
-            cx,
-            now,
-            which,
-            side_w,
-            room_h - inset,
-            body_h,
-            Some(false),
-        );
+    if split {
+        let side = if show_side {
+            side_panel(app, cx, now, which, side_w, room_h - inset, Some(false))
+        } else {
+            side_rail(app, side_w)
+        };
         let left_scroll = col()
             .key("watch-left")
             .grow(1.0)
@@ -167,7 +170,7 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
                     .pb(80.0)
                     .child(left),
             );
-        return el().key("watch-page").w_full().h_full().child(
+        let mut root = el().key("watch-page").w_full().h_full().child(
             row().w_full().h_full().gap(24.0).child(left_scroll).child(
                 el().key("watch-side")
                     .pt(sz::TOPBAR)
@@ -176,6 +179,10 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
                     .child(side),
             ),
         );
+        if let Some(m) = queue_menu(app) {
+            root = root.child(m);
+        }
+        return root;
     }
     let mut page = col()
         .w_full()
@@ -185,17 +192,46 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
         .gap(28.0)
         .child(left);
     if !split {
-        page = page.child(side_panel(app, cx, now, which, left_w, 640.0, 560.0, None));
+        page = page.child(side_panel(app, cx, now, which, left_w, 640.0, None));
     }
+    let mut root = el().key("watch-page").w_full().h_full().child(
+        col()
+            .key("watch-scroll")
+            .w_full()
+            .h_full()
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .on_scroll_offset(crate::ui::topbar::track(app))
+            .child(page),
+    );
+    if let Some(m) = queue_menu(app) {
+        root = root.child(m);
+    }
+    root
+}
+
+/// Width of the collapsed video column: the toggle (34 pt) at the column's tabs padding.
+const RAIL_W: f32 = 20.0 + 34.0 + 20.0;
+
+/// The collapsed video column: the Up next toggle where the column's hide button sits, with
+/// its name under it.
+fn side_rail(app: &App, w: f32) -> El {
+    let t = &app.theme;
     col()
-        .key("watch-page")
-        .w_full()
-        .h_full()
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        })
-        .on_scroll_offset(crate::ui::topbar::track(app))
-        .child(page)
+        .key("watch-side-rail")
+        .w(w)
+        .pt(11.0)
+        .gap(4.0)
+        .items_center()
+        .child(
+            widgets::icon_button(t, &PANEL_RIGHT, "Show Up next", 34.0)
+                .key("watch-show-side")
+                .role("switch")
+                .checked(false)
+                .on_press(|s: &mut App| s.player.side_hidden = false),
+        )
+        .child(text("Up next").font(ty::BADGE).color(t.muted))
 }
 
 /// Shows or hides the side panel: a column on wide windows, a drawer on narrow ones.
@@ -209,79 +245,55 @@ fn toggle_side(s: &mut App, narrow: bool) {
 
 /// Music Now Playing: a full-window layer over the artwork's blurred wash. The visual sits
 /// above the title, actions and transport as one block; Up next and Lyrics float on the right
-/// (a drawer on narrow windows). The chevron, or Escape, collapses back to the capsule.
+/// (a drawer over the page on narrow windows). The chevron, or Escape, collapses back to the
+/// capsule. The block is sized the same whatever the style or panel state, so its controls
+/// never move when those change.
 fn immersive(app: &App, cx: &mut Cx<App>, now: &session::Now, w: f32, h: f32) -> El {
-    let t = &app.theme;
     let p = &app.player;
-    let narrow = w < 1100.0;
+    let (pad, top) = (32.0, 68.0);
     let side_w = (w * 0.3).clamp(360.0, 440.0);
+    // A column whenever it fits beside a full-width info block; a drawer below that.
+    let narrow = w < side_w + 480.0 + pad * 3.0;
     let show_side = !narrow && !p.side_hidden;
     let drawer = narrow && p.side_drawer;
-    let (pad, top) = (32.0, 68.0);
-    let drawer_w = (w * 0.42).clamp(320.0, 400.0);
-    // The drawer sits beside the block rather than over it, so the transport stays in reach.
-    let left_w = if show_side {
-        w - side_w - pad * 3.0
-    } else if drawer {
-        w - drawer_w - 12.0 - pad * 2.0
-    } else {
+    let drawer_w = (w * 0.46).clamp(320.0, 420.0);
+    // The block is sized for the room left of the panel whether or not the panel shows, so
+    // hiding it only recentres the block. On narrow windows the drawer floats over the page.
+    let size_w = if narrow {
         w - pad * 2.0
+    } else {
+        w - side_w - pad * 3.0
     };
+    let left_w = if show_side { size_w } else { w - pad * 2.0 };
     let room_h = h - top - pad;
     let which = panel(app, now);
     let panel_open = show_side || drawer;
     let fill_all = |e: El| e.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
 
-    let lyrics_on = panel_open && which == Panel::Lyrics;
-    let upnext_on = panel_open && which != Panel::Lyrics;
-    let toggle = |glyph: &'static Icon, label: &str, on: bool| {
-        widgets::overlay_button(glyph, label, 38.0)
-            .role("switch")
-            .checked(on)
-            .opacity(if on { 1.0 } else { 0.62 })
-            .fill(if on {
-                Color::WHITE.alpha(0.16)
-            } else {
-                Color::TRANSPARENT
-            })
-    };
-    let tail = row()
-        .gap(6.0)
-        .center_y()
-        .child(
-            toggle(&ic::LYRICS, "Lyrics", lyrics_on)
-                .key("np-lyrics")
-                .on_press(move |s: &mut App| {
-                    if lyrics_on {
-                        toggle_side(s, narrow);
-                    } else {
-                        set_panel(s, Panel::Lyrics);
-                        reveal_side(s, narrow);
-                    }
-                }),
-        )
-        .child(
-            toggle(&ic::QUEUE, "Up next", upnext_on)
-                .key("np-upnext")
-                .on_press(move |s: &mut App| {
-                    if upnext_on {
-                        toggle_side(s, narrow);
-                    } else {
-                        set_panel(s, Panel::UpNext);
-                        reveal_side(s, narrow);
-                    }
-                }),
-        );
-    let block = crate::ui::music::immersive(app, left_w, room_h, music_actions(app, now), tail);
+    let block = crate::ui::music::immersive(app, size_w, room_h, music_actions(app, now));
 
+    // One control shows and hides the panel, always at the top right.
+    let panel_toggle = widgets::overlay_button(
+        &PANEL_RIGHT,
+        if panel_open {
+            "Hide Up next"
+        } else {
+            "Show Up next"
+        },
+        40.0,
+    )
+    .key("np-side-toggle")
+    .role("switch")
+    .checked(panel_open)
+    .fill(if panel_open {
+        Color::WHITE.alpha(0.16)
+    } else {
+        Color::TRANSPARENT
+    })
+    .on_press(move |s: &mut App| toggle_side(s, narrow));
     let top_bar = row()
         .key("np-top")
-        .pin(
-            Some(0.0),
-            Some(0.0),
-            Some(if drawer { drawer_w + 12.0 } else { 0.0 }),
-            None,
-        )
+        .pin(Some(0.0), Some(0.0), Some(0.0), None)
         .h(top)
         .px(20.0)
         .gap(6.0)
@@ -311,7 +323,9 @@ fn immersive(app: &App, cx: &mut Cx<App>, now: &session::Now, w: f32, h: f32) ->
                     tx.toggle_full_screen();
                 },
             ),
-        );
+        )
+        .child(el().w(1.0).h(22.0).mx(6.0).fill(Color::WHITE.alpha(0.18)))
+        .child(panel_toggle);
 
     let mut body = row()
         .key("np-body")
@@ -320,16 +334,7 @@ fn immersive(app: &App, cx: &mut Cx<App>, now: &session::Now, w: f32, h: f32) ->
         .justify_start()
         .child(el().w(left_w).h_full().center().child(block));
     if show_side {
-        body = body.child(side_panel(
-            app,
-            cx,
-            now,
-            which,
-            side_w,
-            room_h,
-            room_h - 57.0,
-            Some(false),
-        ));
+        body = body.child(side_panel(app, cx, now, which, side_w, room_h, None));
     }
 
     let mut root = el()
@@ -341,39 +346,40 @@ fn immersive(app: &App, cx: &mut Cx<App>, now: &session::Now, w: f32, h: f32) ->
         .child(body)
         .child(top_bar);
     if drawer {
-        let dh = h - 24.0;
-        root = root.child(
-            el().key("np-drawer")
-                .pin(None, Some(12.0), Some(12.0), Some(12.0))
-                .shadow(18.0, 48.0, Color::BLACK.alpha(0.5))
-                .radius(sz::R_SIDEBAR)
-                .transition(Transition::offset(40.0, 0.0).combined(Transition::opacity()))
-                .child(side_panel(
-                    app,
-                    cx,
-                    now,
-                    which,
-                    drawer_w,
-                    dh,
-                    dh - 57.0,
-                    Some(true),
-                )),
-        );
+        // Over the visual, under the top bar, with a scrim on the rest. It stops above the
+        // title, so the block and its transport stay in place and in reach, and the top bar's
+        // toggle still closes it.
+        let slot = crate::ui::music::slot_side(size_w, room_h);
+        let block_top = top + ((room_h - crate::ui::music::block_h(slot)) / 2.0).max(0.0);
+        let dh = (block_top + slot - top).max(240.0);
+        root = root
+            .child(
+                // Only over the visual: the transport under it stays live.
+                el().pin(Some(0.0), Some(top), Some(0.0), None)
+                    .h(dh)
+                    .radius(sz::R_SIDEBAR)
+                    .key("np-scrim")
+                    .fill(Color::BLACK.alpha(0.35))
+                    .transition(Transition::opacity())
+                    .on_press(|s: &mut App| s.player.side_drawer = false),
+            )
+            .child(
+                el().key("np-drawer")
+                    .pin(None, Some(top), Some(12.0), None)
+                    .h(dh)
+                    .shadow(18.0, 48.0, Color::BLACK.alpha(0.5))
+                    .radius(sz::R_SIDEBAR)
+                    .transition(Transition::offset(40.0, 0.0).combined(Transition::opacity()))
+                    .child(side_panel(app, cx, now, which, drawer_w, dh, None)),
+            );
     }
     if app.scratch.contains_key(STYLE_MENU) {
         root = root.child(style_menu(app));
     }
-    let _ = t;
-    root
-}
-
-/// Opens the side panel if it is closed.
-fn reveal_side(s: &mut App, narrow: bool) {
-    if narrow {
-        s.player.side_drawer = true;
-    } else {
-        s.player.side_hidden = false;
+    if let Some(m) = queue_menu(app) {
+        root = root.child(m);
     }
+    root
 }
 
 /// The visual styles, anchored under the palette button.
@@ -430,9 +436,9 @@ fn style_menu(app: &App) -> El {
         })
 }
 
-/// The floating Now Playing panel: tabs, then the chosen list. `closable` adds the hide button
-/// (`Some(narrow)`: a drawer on narrow windows, a column otherwise).
-#[allow(clippy::too_many_arguments)]
+/// The Now Playing panel: tabs, then the chosen list filling the rest, with "Open queue" as
+/// its footer. `closable` adds a hide button (`Some(narrow)`), used beside a video; music has
+/// its toggle in the top bar. Over the artwork wash it is frosted glass, not a card.
 fn side_panel(
     app: &App,
     cx: &mut Cx<App>,
@@ -440,20 +446,20 @@ fn side_panel(
     which: Panel,
     w: f32,
     h: f32,
-    body_h: f32,
     closable: Option<bool>,
 ) -> El {
     let t = &app.theme;
+    let music = now.is_music();
     let mut tabs = row()
         .key("np-tabs")
         .w_full()
-        .h(56.0)
+        .h(TABS_H)
         .px(20.0)
         .gap(22.0)
         .center_y()
         .role("tablist");
     let mut options = vec![(Panel::UpNext, "Up next")];
-    if now.is_music() {
+    if music {
         options.push((Panel::Lyrics, "Lyrics"));
     }
     if !now.media.chapters.is_empty() {
@@ -487,13 +493,14 @@ fn side_panel(
     }
     if let Some(narrow) = closable {
         tabs = tabs.child(spacer()).child(
-            widgets::icon_button(t, &PANEL_RIGHT, "Hide panel", 34.0)
+            widgets::icon_button(t, &PANEL_RIGHT, "Hide Up next", 34.0)
                 .key("np-hide")
                 .on_press(move |s: &mut App| toggle_side(s, narrow)),
         );
     }
     let inner_w = w - 24.0;
-    let music = now.is_music();
+    let footer = which == Panel::UpNext;
+    let body_h = h - TABS_H - 1.0 - if footer { FOOTER_H } else { 0.0 };
     let body: El = match which {
         Panel::Lyrics => el().w_full().grow(1.0).min_h(0.0).px(16.0).pb(12.0).child(
             crate::ui::lyrics_panel::view(app, cx, inner_w - 8.0, body_h - 12.0),
@@ -501,21 +508,44 @@ fn side_panel(
         Panel::Chapters => scroll_body(chapters(app, &now.media, inner_w)),
         Panel::UpNext => scroll_body(up_next(app, inner_w)),
     };
-    // Over the artwork wash the panel is frosted, so the colour carries through.
-    let fill = if music { t.panel.alpha(0.78) } else { t.panel };
-    col()
+    let (fill, line) = if music {
+        (t.panel.alpha(0.42), Color::WHITE.alpha(0.10))
+    } else {
+        (t.panel, t.hairline)
+    };
+    let mut c = col()
         .key("np-panel")
         .w(w)
         .h(h)
         .radius(sz::R_SIDEBAR)
         .clip_rounded(sz::R_SIDEBAR)
         .fill(fill)
-        .backdrop_blur(if music { 30.0 } else { 0.0 })
-        .border(1.0, t.hairline)
+        .backdrop_blur(if music { 40.0 } else { 0.0 })
+        .border(1.0, line)
         .child(tabs)
-        .child(el().h(1.0).w_full().fill(t.hairline))
-        .child(body)
+        .child(el().h(1.0).w_full().fill(line))
+        .child(body);
+    if footer {
+        c = c.child(
+            row()
+                .key("np-footer")
+                .w_full()
+                .h(FOOTER_H)
+                .px(14.0)
+                .center_y()
+                .border_sides([1.0, 0.0, 0.0, 0.0], line)
+                .child(
+                    button(t, "Open queue", Some(&ic::QUEUE), Kind::Ghost).on_press(
+                        |s: &mut App| s.go_root(Route::Library(crate::app::LibraryTab::Queue)),
+                    ),
+                ),
+        );
+    }
+    c
 }
+
+const TABS_H: f32 = 56.0;
+const FOOTER_H: f32 = 52.0;
 
 fn scroll_body(content: El) -> El {
     col()
@@ -568,7 +598,7 @@ fn music_actions(app: &App, now: &session::Now) -> El {
     }
     r = r
         .child(
-            widgets::icon_button(t, &ic::QUEUE, "Add to queue", 40.0)
+            widgets::icon_button(t, &QUEUE_ADD, "Add to queue", 40.0)
                 .on_press(move |s: &mut App| s.enqueue(&q_m)),
         )
         .child(
@@ -637,7 +667,7 @@ fn fit_16_9(w: f32, h: f32) -> (f32, f32) {
     (sw.floor(), sh.floor())
 }
 
-fn details(app: &App, now: &session::Now, panel_hidden: bool) -> El {
+fn details(app: &App, now: &session::Now) -> El {
     let t = &app.theme;
     let m = &now.media;
     let mut c = col().gap(14.0).w_full();
@@ -693,19 +723,52 @@ fn details(app: &App, now: &session::Now, panel_hidden: bool) -> El {
     if let Some(s) = subs {
         who = who.child(text(s).font(ty::SMALL).color(t.muted));
     }
-    channel = channel.child(avatar).child(who);
+    // The avatar and name open the channel; Follow is the primary action beside them.
+    let mut ident = row()
+        .key("watch-channel")
+        .gap(12.0)
+        .center_y()
+        .child(avatar)
+        .child(who);
     if !m.channel_id.is_empty() {
         let media = m.clone();
-        channel = channel.child(button(t, "Channel", None, Kind::Secondary).on_press(
-            move |s: &mut App| {
+        ident = ident
+            .role("button")
+            .label(format!("Open {}", m.creator))
+            .cursor(rune::Cursor::Pointer)
+            .on_press(move |s: &mut App| {
                 let tab = if media.kind == MediaKind::Song {
                     Tab::Music
                 } else {
                     Tab::Home
                 };
                 s.open_channel(tab, &media)
-            },
-        ));
+            });
+    }
+    channel = channel.child(ident);
+    if !m.channel_id.is_empty() {
+        let following = app.library.local.following(&m.channel_id);
+        let (id, name, thumb) = (
+            m.channel_id.clone(),
+            m.creator.clone(),
+            m.channel_thumbnail.clone(),
+        );
+        channel = channel.child(el().w(4.0)).child(
+            button(
+                t,
+                if following { "Following" } else { "Follow" },
+                Some(if following { &ic::CHECK } else { &ic::PLUS }),
+                if following {
+                    Kind::Secondary
+                } else {
+                    Kind::Primary
+                },
+            )
+            .key("watch-follow")
+            .on_press(move |s: &mut App| {
+                crate::ui::library_local::toggle_follow(s, &id, &name, &thumb)
+            }),
+        );
     }
 
     let saved = app.saved_urls.contains(&m.url);
@@ -770,13 +833,6 @@ fn details(app: &App, now: &session::Now, panel_hidden: bool) -> El {
             },
         ),
     );
-    if panel_hidden {
-        actions = actions.child(
-            button(t, "Up next", Some(&PANEL_RIGHT), Kind::Secondary)
-                .key("watch-show-side")
-                .on_press(|s: &mut App| s.player.side_hidden = false),
-        );
-    }
     c = c.child(
         row()
             .w_full()
@@ -911,10 +967,9 @@ fn parse_timestamp(w: &str) -> f64 {
 fn up_next(app: &App, w: f32) -> El {
     let t = &app.theme;
     let p = &app.player;
-    let mut c = col().key("up-next").w(w).gap(4.0);
+    let mut c = col().key("up-next").w(w).gap(2.0);
     let autoplay = app.config.autoplay_related;
     let music = p.now.as_ref().is_some_and(|n| n.is_music());
-    let mut head = row().w_full().pb(8.0).gap(6.0).center_y();
     // Songs have shuffle and repeat in their transport; videos get them here.
     if !music {
         let shuffle = p.shuffle;
@@ -933,73 +988,103 @@ fn up_next(app: &App, w: f32) -> El {
                     Color::TRANSPARENT
                 })
         };
-        head = head
-            .child(
-                flag(&ic::SHUFFLE, "Shuffle", shuffle)
-                    .on_press(move |s: &mut App| s.player.shuffle = !shuffle),
-            )
-            .child(
-                flag(rglyph, rlabel, p.repeat != session::Repeat::Off)
-                    .on_press(move |s: &mut App| s.player.repeat = next),
-            );
+        c = c.child(
+            row()
+                .w_full()
+                .pb(6.0)
+                .gap(6.0)
+                .center_y()
+                .child(
+                    flag(&ic::SHUFFLE, "Shuffle", shuffle)
+                        .on_press(move |s: &mut App| s.player.shuffle = !shuffle),
+                )
+                .child(
+                    flag(rglyph, rlabel, p.repeat != session::Repeat::Off)
+                        .on_press(move |s: &mut App| s.player.repeat = next),
+                ),
+        );
     }
-    c = c.child(
-        head.child(spacer())
-            .child(text("Autoplay").font(ty::SMALL).color(t.muted))
+    let section = |label: String| {
+        text(label)
+            .font(ty::LABEL)
+            .color(t.muted)
+            .pt(8.0)
+            .pb(4.0)
+            .px(8.0)
+    };
+    let len = p.queue.len();
+    if len > 0 {
+        c = c.child(section(format!("Your queue · {len}")));
+        for (i, m) in p.queue.iter().enumerate().take(30) {
+            c = c.child(next_row(app, m, &format!("q-{i}"), Some((i, len))));
+        }
+    }
+    // Autoplay picks are set apart under their own divider, with the switch on it.
+    let divider = || {
+        row()
+            .key("np-autoplay")
+            .w_full()
+            .pt(14.0)
+            .pb(6.0)
+            .px(8.0)
+            .gap(10.0)
+            .center_y()
+            .child(icon(&ic::SPARKLES, 14.0).color(if autoplay { t.accent } else { t.muted }))
+            .child(text("Autoplay").font(ty::LABEL).color(t.muted))
+            .child(el().h(1.0).grow(1.0).fill(t.hairline))
             .child(
                 widgets::switch(t, "autoplay", autoplay)
                     .on_press(move |s: &mut App| s.edit_config(|c| c.autoplay_related = !autoplay)),
-            ),
-    );
-    if !p.queue.is_empty() {
-        c = c.child(
-            text(format!("Your queue · {}", p.queue.len()))
-                .font(ty::LABEL)
-                .color(t.muted)
-                .py(6.0),
-        );
-        for (i, m) in p.queue.iter().enumerate().take(30) {
-            c = c.child(next_row(app, m, &format!("q-{i}"), true));
-        }
-    }
+            )
+    };
     let ctx = p.context_items();
+    let related = p.context["related"].as_bool().unwrap_or(false);
     if !ctx.is_empty() {
-        let label = if p.context["related"].as_bool().unwrap_or(false) {
-            "Related"
+        if related {
+            c = c.child(divider());
         } else {
-            "From this list"
-        };
-        c = c.child(text(label).font(ty::LABEL).color(t.muted).py(6.0));
-        for (i, m) in ctx.iter().enumerate().take(40) {
-            c = c.child(next_row(app, m, &format!("ctx-{i}"), false));
+            c = c.child(section("From this list".into()));
         }
-    } else if p.queue.is_empty() {
-        c = c.child(
+        for (i, m) in ctx.iter().enumerate().take(40) {
+            let row_ = next_row(app, m, &format!("ctx-{i}"), None);
+            c = c.child(if related && !autoplay {
+                row_.opacity(0.5)
+            } else {
+                row_
+            });
+        }
+        if !related {
+            c = c.child(divider());
+        }
+    } else {
+        c = c.child(divider()).child(
             text(if autoplay {
-                "Related videos will appear here."
+                "Related picks will appear here."
             } else {
                 "Turn on Autoplay, or add items to your queue."
             })
             .font(ty::SMALL)
             .color(t.muted)
+            .px(8.0)
             .py(10.0),
         );
     }
-    c.child(
-        button(t, "Open queue", Some(&ic::QUEUE), Kind::Ghost)
-            .on_press(|s: &mut App| s.go_root(Route::Library(crate::app::LibraryTab::Queue))),
-    )
+    c
 }
 
+/// Scratch key: the queue row whose menu is open (its index).
+const QUEUE_MENU: &str = "np-queue-menu";
+
 /// An Up next row: artwork (16:9 for videos, square for music), a title on up to two lines
-/// and the creator; the duration sits on a video's thumbnail and beside a song.
-fn next_row(app: &App, m: &Media, key: &str, queued: bool) -> El {
+/// and the creator; the duration sits on a video's thumbnail and beside a song. Rows from the
+/// manual queue (`queued: Some((index, len))`) carry visible move buttons and a menu.
+fn next_row(app: &App, m: &Media, key: &str, queued: Option<(usize, usize)>) -> El {
     let t = &app.theme;
     let square = matches!(
         m.kind,
         MediaKind::Song | MediaKind::Album | MediaKind::Station | MediaKind::Artist
     );
-    let (aw, ah) = if square { (56.0, 56.0) } else { (112.0, 63.0) };
+    let (aw, ah) = if square { (52.0, 52.0) } else { (112.0, 63.0) };
     let size = if square { Size::SQUARE } else { Size::CARD };
     let mut art = el()
         .w(aw)
@@ -1045,14 +1130,14 @@ fn next_row(app: &App, m: &Media, key: &str, queued: bool) -> El {
         words = words.child(text(&m.creator).font(ty::SMALL).color(t.muted).max_lines(1));
     }
     let more_key = format!("{key}-more");
-    let menu_items = widgets::media_menu(app, m);
     let mut r = row()
         .key(key.to_owned())
         .label(m.title.as_str())
         .w_full()
-        .px(8.0)
+        .pl(if queued.is_some() { 2.0 } else { 8.0 })
+        .pr(4.0)
         .py(6.0)
-        .gap(12.0)
+        .gap(10.0)
         .center_y()
         .radius(sz::R_MD)
         .hover(t.hover)
@@ -1061,30 +1146,179 @@ fn next_row(app: &App, m: &Media, key: &str, queued: bool) -> El {
             t.accent_soft
         } else {
             Color::TRANSPARENT
-        })
-        .child(art)
-        .child(words);
+        });
+    if let Some((i, len)) = queued {
+        // Reorder, always visible: the queue is the one list people edit here.
+        let mv = |glyph: &'static Icon, label: &str, to: Option<usize>, k: String| {
+            let b = el()
+                .key(k)
+                .size(22.0, 20.0)
+                .radius(6.0)
+                .center()
+                .role("button")
+                .label(label)
+                .child(icon(glyph, 13.0).color(t.muted));
+            match to {
+                Some(to) => b
+                    .hover(t.hover)
+                    .cursor(rune::Cursor::Pointer)
+                    .on_press(move |s: &mut App| session::queue_move(s, i, to)),
+                None => b.opacity(0.25),
+            }
+        };
+        r = r.child(
+            col()
+                .gap(2.0)
+                .child(mv(
+                    &ic::UP,
+                    "Move up",
+                    i.checked_sub(1),
+                    format!("{key}-up"),
+                ))
+                .child(mv(
+                    &ic::DOWN,
+                    "Move down",
+                    (i + 1 < len).then_some(i + 1),
+                    format!("{key}-down"),
+                )),
+        );
+    }
+    r = r.child(art).child(words);
     if square && let Some(d) = duration {
         r = r.child(text(d).font(ty::NUM).color(t.muted));
     }
-    let r = r.child(
-        el().key(more_key.clone())
-            .size(30.0, 30.0)
-            .radius(15.0)
-            .center()
-            .group_opacity(0.0, 1.0)
-            .hover(t.hover)
-            .role("button")
-            .label("More actions")
-            .on_press(move |s: &mut App| {
+    let more = el()
+        .key(more_key.clone())
+        .size(30.0, 30.0)
+        .radius(15.0)
+        .center()
+        .hover(t.hover)
+        .role("button")
+        .label("More actions")
+        .focusable(true)
+        .cursor(rune::Cursor::Pointer)
+        .child(icon(&ic::MORE, 16.0).color(t.muted));
+    let r = r.child(match queued {
+        Some((i, _)) => more.on_press(move |s: &mut App| {
+            s.scratch.insert(QUEUE_MENU.into(), i.to_string());
+        }),
+        None => {
+            let menu_items = widgets::media_menu(app, m);
+            more.group_opacity(0.0, 1.0).on_press(move |s: &mut App| {
                 widgets::open_menu(s, more_key.clone(), menu_items.clone())
             })
-            .child(icon(&ic::MORE, 16.0).color(t.muted)),
-    );
+        }
+    });
     let media = m.clone();
+    let from_queue = queued.is_some();
     r.cursor(rune::Cursor::Pointer)
-        .on_press(move |s: &mut App| session::play_next_item(s, media.clone(), queued))
+        .on_press(move |s: &mut App| session::play_next_item(s, media.clone(), from_queue))
         .transition(Transition::offset(12.0, 0.0).combined(Transition::opacity()))
+}
+
+/// The open queue row's menu: play, reorder, remove (with Undo) and the channel.
+fn queue_menu(app: &App) -> Option<El> {
+    let t = &app.theme;
+    let i: usize = app.scratch.get(QUEUE_MENU)?.parse().ok()?;
+    let m = app.player.queue.get(i)?.clone();
+    let len = app.player.queue.len();
+    let close = |s: &mut App| {
+        s.scratch.remove(QUEUE_MENU);
+    };
+    let item = |label: &str, glyph: &'static Icon, danger: bool| {
+        row()
+            .key(format!("np-qmenu-{label}"))
+            .h(36.0)
+            .px(10.0)
+            .gap(12.0)
+            .center_y()
+            .radius(sz::R_SM)
+            .hover(t.hover)
+            .focus_highlight(t.hover)
+            .role("menuitem")
+            .focusable(true)
+            .cursor(rune::Cursor::Pointer)
+            .child(icon(glyph, 16.0).color(if danger { t.error } else { t.muted }))
+            .child(text(label.to_owned()).font(ty::BODY).color(if danger {
+                t.error
+            } else {
+                t.text
+            }))
+    };
+    let mut list = col()
+        .key("np-qmenu")
+        .w(230.0)
+        .padding(6.0)
+        .gap(1.0)
+        .radius(sz::R_CARD)
+        .fill(t.overlay.alpha(0.96))
+        .backdrop_blur(24.0)
+        .border(1.0, t.border)
+        .shadow(18.0, 48.0, t.shadow)
+        .role("menu")
+        .focus_group();
+    let play_m = m.clone();
+    list = list.child(
+        item("Play now", &ic::PLAY, false).on_press(move |s: &mut App| {
+            s.scratch.remove(QUEUE_MENU);
+            session::play_next_item(s, play_m.clone(), true)
+        }),
+    );
+    if i > 0 {
+        list = list
+            .child(
+                item("Play next", &ic::NEXT, false).on_press(move |s: &mut App| {
+                    s.scratch.remove(QUEUE_MENU);
+                    session::queue_move(s, i, 0)
+                }),
+            )
+            .child(
+                item("Move up", &ic::UP, false).on_press(move |s: &mut App| {
+                    s.scratch.remove(QUEUE_MENU);
+                    session::queue_move(s, i, i - 1)
+                }),
+            );
+    }
+    if i + 1 < len {
+        list = list.child(
+            item("Move down", &ic::DOWN, false).on_press(move |s: &mut App| {
+                s.scratch.remove(QUEUE_MENU);
+                session::queue_move(s, i, i + 1)
+            }),
+        );
+    }
+    if !m.channel_id.is_empty() {
+        let music = m.kind == MediaKind::Song;
+        let cm = m.clone();
+        list = list.child(
+            item(
+                if music {
+                    "Go to artist"
+                } else {
+                    "Go to channel"
+                },
+                &ic::USER,
+                false,
+            )
+            .on_press(move |s: &mut App| {
+                s.scratch.remove(QUEUE_MENU);
+                s.open_channel(if music { Tab::Music } else { Tab::Home }, &cm)
+            }),
+        );
+    }
+    list = list
+        .child(el().h(1.0).w_full().my(4.0).fill(t.hairline))
+        .child(
+            item("Remove from queue", &ic::TRASH, true).on_press(move |s: &mut App| {
+                s.scratch.remove(QUEUE_MENU);
+                session::queue_remove(s, i)
+            }),
+        );
+    Some(
+        list.anchored(format!("q-{i}-more"), Side::Bottom, Align::End, 6.0)
+            .transition(Transition::scale(0.94).combined(Transition::opacity()))
+            .modal(true, close),
+    )
 }
 
 #[cfg(test)]

@@ -166,7 +166,7 @@ pub fn playlist_view(app: &App, _cx: &mut Cx<App>, id: &str) -> El {
             return header(s, p);
         }
         if i == total - 1 {
-            return bottom_pad();
+            return bottom_pad(s);
         }
         item_row(s, p, i - 1)
     })

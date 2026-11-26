@@ -104,8 +104,8 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
     let words = col()
         .key("dock-words")
         .gap(2.0)
-        .w(if roomy { 240.0 } else { 160.0 })
-        .shrink()
+        .grow(1.0)
+        .min_w(0.0)
         .role("button")
         .label("Open Now Playing")
         .cursor(rune::Cursor::Pointer)
@@ -220,23 +220,49 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
                 .child(icon(&ic::UP, 18.0).color(t.text)),
         );
 
-    let body = row()
+    // Three fixed zones. The transport is centred on the capsule itself (the play button's
+    // centre is the capsule's), whatever the title's length; the metadata takes the room to its
+    // left and the volume, overflow and expand controls sit at the right end.
+    let transport_w = if roomy {
+        34.0 * 2.0 + 36.0 * 2.0 + 40.0 + 6.0 * 4.0
+    } else {
+        36.0 * 2.0 + 40.0 + 6.0 * 2.0
+    };
+    let side = ((w - transport_w) / 2.0 - 12.0).max(0.0);
+    let body = el()
         .key("dock")
         .w_full()
         .h(sz::DOCK)
-        .pl(10.0)
-        .pr(12.0)
-        .gap(12.0)
-        .center_y()
-        .child(art)
-        .child(words)
-        .child(spacer())
-        .child(buttons)
-        .child(spacer())
-        .child(right);
+        .child(
+            row()
+                .key("dock-meta")
+                .pin(Some(10.0), Some(0.0), None, Some(0.0))
+                .w(side - 10.0)
+                .gap(12.0)
+                .center_y()
+                .child(art)
+                .child(words),
+        )
+        .child(
+            row()
+                .key("dock-transport")
+                .pin(Some((w - transport_w) / 2.0), Some(0.0), None, Some(0.0))
+                .w(transport_w)
+                .center_y()
+                .child(buttons),
+        )
+        .child(
+            row()
+                .key("dock-end")
+                .pin(None, Some(0.0), Some(12.0), Some(0.0))
+                .w(side - 12.0)
+                .center_y()
+                .child(spacer())
+                .child(right),
+        );
 
     // Progress along the lower edge, inside the capsule's curve. A taller strip takes drags.
-    let bar_w = w - 64.0;
+    let bar_w = w - 2.0 * BAR_INSET;
     p.lives.bars[BAR_DOCK].set_width(
         bar_w,
         p.snap.duration.map_or(0.0, |d| (p.snap.time / d) as f32),
@@ -245,8 +271,8 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
         el()
     } else {
         el().key("dock-seek")
-            .pin(Some(32.0), None, Some(32.0), Some(0.0))
-            .h(10.0)
+            .pin(Some(BAR_INSET), None, Some(BAR_INSET), Some(0.0))
+            .h(12.0)
             .cursor(rune::Cursor::Pointer)
             .label("Seek")
             .on_drag(|s: &mut App, d: &mut rune::Drag, tx: &mut rune::Tx| {
@@ -285,7 +311,8 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
         .radius(sz::DOCK / 2.0)
         .clip_rounded(sz::DOCK / 2.0)
         .backdrop_blur(28.0)
-        .fill(t.overlay.alpha(if t.dark { 0.78 } else { 0.86 }))
+        // Near-opaque: the page must not read through the controls, only tint them.
+        .fill(t.overlay.alpha(if t.dark { 0.93 } else { 0.96 }))
         .border(1.0, t.border)
         .shadow(14.0, 40.0, t.shadow)
         .transition(Transition::offset(0.0, 40.0).combined(Transition::opacity()))
@@ -293,11 +320,54 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
         .child(progress);
 
     // The capsule, the toasts stacked above it on the same centre line, and the overflow.
+    let left = ((room - w) / 2.0).max(12.0);
     let mut layer = el()
         .key("dock-layer")
         .pin(Some(0.0), None, Some(0.0), Some(sz::DOCK_GAP))
         .h(sz::DOCK)
+        .hover_group()
         .child(capsule);
+    // Elapsed and total time over the ends of the progress edge, while the pointer is on the
+    // capsule (YouTube Music's mini player shows them the same way).
+    if !now.live
+        && let Some(d) = p.snap.duration
+    {
+        let pill = |e: El| {
+            e.px(8.0)
+                .py(2.0)
+                .radius(sz::R_PILL)
+                .fill(t.overlay.alpha(0.94))
+                .border(1.0, t.border)
+                .group_opacity(0.0, 1.0)
+        };
+        layer = layer
+            .child(
+                pill(
+                    el().key("dock-elapsed").child(
+                        text("00:00:00")
+                            .live_text(&p.lives.time)
+                            .font(ty::NUM)
+                            .color(t.muted),
+                    ),
+                )
+                .pin(Some(left + BAR_INSET), None, None, Some(sz::DOCK + 6.0)),
+            )
+            .child(
+                pill(
+                    el().key("dock-total").child(
+                        text(crate::player::mpv::clock(d))
+                            .font(ty::NUM)
+                            .color(t.muted),
+                    ),
+                )
+                .pin(
+                    None,
+                    None,
+                    Some((room - left - w).max(0.0) + BAR_INSET),
+                    Some(sz::DOCK + 6.0),
+                ),
+            );
+    }
     if let Some(stack) = crate::ui::widgets::toast_stack(app) {
         crate::ui::widgets::TOASTS_HOSTED.with(|c| c.set(true));
         layer = layer.child(
@@ -315,6 +385,8 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
 }
 
 const MORE_KEY: &str = "dock-more";
+/// The progress edge runs the capsule's full width, stopping only where its curve begins.
+const BAR_INSET: f32 = 22.0;
 
 fn more_open(app: &App) -> bool {
     app.scratch.contains_key(MORE_KEY)

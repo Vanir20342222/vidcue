@@ -492,9 +492,65 @@ pub fn settings(app: &App) -> El {
             .child(recs_card(app))
             .child(collections_card(app));
     } else {
-        c = c.child(sign_in_card(app)).child(link_card(app));
+        c = c.child(set_up_card(app)).child(link_card(app));
     }
     c
+}
+
+/// Settings → Sync while signed out: sign-in lives on the Accounts page.
+fn set_up_card(app: &App) -> El {
+    let t = &app.theme;
+    card(t, "Vidcue Sync is off")
+        .key("sync-set-up")
+        .child(
+            text("Sign in to your Vidcue server on the Accounts page. Devices and what syncs appear here afterwards.")
+                .font(ty::BODY)
+                .color(t.muted)
+                .wrap(),
+        )
+        .child(
+            row().pt(4.0).child(
+                button(t, "Open Accounts", Some(&ic::USER), Kind::Primary)
+                    .key("sync-open-accounts")
+                    .on_press(|a: &mut App| a.go(crate::app::Route::Account)),
+            ),
+        )
+}
+
+/// The Vidcue Sync part of the Accounts page: the inline sign-in form, a pending join, or
+/// who is signed in with Sync now and Sign out.
+pub fn account_section(app: &App) -> El {
+    let t = &app.theme;
+    let s = &app.sync;
+    let mut c = col().w_full().gap(14.0);
+    if let Some(e) = &s.error {
+        c = c.child(
+            row()
+                .w_full()
+                .px(14.0)
+                .py(10.0)
+                .gap(10.0)
+                .center_y()
+                .radius(sz::R_MD)
+                .fill(t.error.alpha(0.14))
+                .child(icon(&ic::WARNING, 16.0).color(t.error))
+                .child(
+                    text(e)
+                        .font(ty::SMALL)
+                        .color(t.text)
+                        .grow(1.0)
+                        .shrink()
+                        .wrap(),
+                ),
+        );
+    }
+    if s.signed_in() && s.status["awaiting_confirmation"].as_bool() == Some(true) {
+        c.child(confirm_card(app))
+    } else if s.signed_in() {
+        c.child(account_body(app))
+    } else {
+        c.child(sign_in_form(app))
+    }
 }
 
 fn card(t: &crate::theme::Theme, title: &str) -> El {
@@ -547,15 +603,30 @@ fn confirm_card(app: &App) -> El {
         )
 }
 
-fn sign_in_card(app: &App) -> El {
+/// A text field with its name kept above it, so the label stays once the field is filled.
+fn labelled(
+    t: &crate::theme::Theme,
+    label: &str,
+    edit: &TextEdit,
+    hint: &str,
+    key: &str,
+    access: fn(&mut App) -> &mut TextEdit,
+) -> El {
+    col()
+        .w_full()
+        .gap(6.0)
+        .child(text(label.to_owned()).font(ty::SMALL_STRONG).color(t.muted))
+        .child(
+            widgets::field(t, edit, hint, access)
+                .key(key.to_owned())
+                .label(label)
+                .w_full(),
+        )
+}
+
+fn sign_in_form(app: &App) -> El {
     let t = &app.theme;
     let s = &app.sync;
-    let f = |edit: &TextEdit, hint: &str, key: &str, access: fn(&mut App) -> &mut TextEdit| {
-        widgets::field(t, edit, hint, access)
-            .key(key.to_owned())
-            .label(hint)
-            .w_full()
-    };
     let ready = can_sign_in(s);
     let mut submit = button(
         t,
@@ -569,30 +640,73 @@ fn sign_in_card(app: &App) -> El {
     } else {
         submit = submit.dim(0.5);
     }
-    card(t, "Vidcue account")
+    let pair = |a: &mut App| {
+        a.go(crate::app::Route::Settings(
+            crate::app::SettingsSection::Sync,
+        ))
+    };
+    col()
+        .key("sync-form")
+        .w_full()
+        .gap(12.0)
+        .child(labelled(
+            t,
+            "Server",
+            &s.server,
+            "https://vidcue.example.org",
+            "sync-server",
+            |a| &mut a.sync.server,
+        ))
         .child(
-            text("Playlists, history, saved items and settings, shared with your phone through your own Vidcue server.")
-                .font(ty::BODY)
-                .color(t.muted)
-                .wrap(),
+            row()
+                .w_full()
+                .gap(12.0)
+                .child(
+                    labelled(t, "Username", &s.username, "", "sync-username", |a| {
+                        &mut a.sync.username
+                    })
+                    .grow(1.0)
+                    .min_w(0.0),
+                )
+                .child(
+                    labelled(t, "Password", &s.password, "", "sync-password", |a| {
+                        &mut a.sync.password
+                    })
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .on_submit(|a: &mut App, tx: &mut Tx| {
+                        sign_in(a);
+                        tx.blur();
+                    }),
+                ),
         )
-        .child(f(&s.server, "Server address", "sync-server", |a| &mut a.sync.server))
-        .child(f(&s.username, "Username", "sync-username", |a| &mut a.sync.username))
-        .child(
-            f(&s.password, "Password", "sync-password", |a| &mut a.sync.password).on_submit(
-                |a: &mut App, tx: &mut Tx| {
-                    sign_in(a);
-                    tx.blur();
-                },
-            ),
-        )
-        .child(f(
+        .child(labelled(
+            t,
+            "Authenticator code",
             &s.code,
-            "Authenticator code (if you set one up)",
+            "Only if you set one up",
             "sync-code",
             |a| &mut a.sync.code,
         ))
-        .child(row().pt(4.0).child(submit))
+        .child(
+            row()
+                .w_full()
+                .pt(4.0)
+                .gap(12.0)
+                .center_y()
+                .flex_wrap()
+                .child(submit)
+                .child(
+                    button(
+                        t,
+                        "Pair from your phone instead",
+                        Some(&ic::LINK),
+                        Kind::Ghost,
+                    )
+                    .key("sync-pair-instead")
+                    .on_press(pair),
+                ),
+        )
 }
 
 fn link_card(app: &App) -> El {
@@ -658,6 +772,10 @@ fn link_card(app: &App) -> El {
 }
 
 fn account_card(app: &App) -> El {
+    card(&app.theme, "Vidcue account").child(account_body(app))
+}
+
+fn account_body(app: &App) -> El {
     let t = &app.theme;
     let s = &app.sync;
     let st = &s.status;
@@ -700,7 +818,9 @@ fn account_card(app: &App) -> El {
                 .on_press(|a: &mut App| a.sync.confirm_sign_out = true),
         );
     }
-    card(t, "Vidcue account")
+    col()
+        .w_full()
+        .gap(12.0)
         .child(
             row()
                 .gap(14.0)

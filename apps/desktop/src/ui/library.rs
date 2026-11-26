@@ -24,8 +24,6 @@ mod queue;
 
 pub use playlists::{offline_card, playlist_view};
 
-const GAP: f32 = 20.0;
-
 #[derive(Default)]
 pub struct LibraryUi {
     pub saved: Vec<Media>,
@@ -243,15 +241,20 @@ pub(super) fn filter_media(items: &[Media], query: &str) -> Vec<Media> {
         .collect()
 }
 
-/// Columns and card width that fill `width` with cards of at least `min`.
+/// The shared grid rule (matches `widgets::grid_cols`): gutter 16, at least `min` per tile,
+/// tiles stretch so the row fills `width` exactly. `width` is the page width; the page
+/// padding comes off first.
 pub(super) fn grid_columns(width: f32, min: f32) -> (usize, f32) {
-    let inner = (width - sz::PAGE_PAD * 2.0).max(min);
-    let cols = ((inner + GAP) / (min + GAP)).floor().clamp(1.0, 8.0) as usize;
-    (
-        cols,
-        ((inner - GAP * (cols as f32 - 1.0)) / cols as f32).floor(),
-    )
+    grid_fit((width - sz::PAGE_PAD * 2.0).max(1.0), min)
 }
+
+pub(crate) use crate::ui::widgets::grid_fit;
+
+/// Gutter between grid tiles (the shared grid rule's).
+pub(crate) const GRID_GAP: f32 = crate::ui::widgets::GRID_GAP;
+/// Minimum tile widths: 16:9 video cards and 1:1 music/playlist covers.
+pub(crate) const MIN_WIDE: f32 = crate::ui::widgets::Aspect::Wide.min_width();
+pub(crate) const MIN_SQUARE: f32 = crate::ui::widgets::Aspect::Square.min_width();
 
 pub(super) fn mostly_songs(items: &[Media]) -> bool {
     !items.is_empty()
@@ -286,8 +289,9 @@ pub(super) fn section_title(t: &crate::theme::Theme, title: &str, detail: Option
     r
 }
 
-pub(super) fn bottom_pad() -> El {
-    el().w_full().h(sz::DOCK_ROOM + 24.0)
+/// The room after a page's last row: clears the capsule player while something plays.
+pub(super) fn bottom_pad(app: &App) -> El {
+    el().w_full().h(widgets::dock_inset(app))
 }
 
 fn banner(t: &crate::theme::Theme, message: &str, action: Option<El>) -> El {
@@ -348,8 +352,10 @@ pub fn view(app: &App, cx: &mut Cx<App>, tab: LibraryTab) -> El {
                     .pt(4.0)
                     .pb(16.0),
             )
-            .child(bottom_pad()),
-        LibraryTab::Queue => scroll_page(app).child(queue::body(app)).child(bottom_pad()),
+            .child(bottom_pad(app)),
+        LibraryTab::Queue => scroll_page(app)
+            .child(queue::body(app))
+            .child(bottom_pad(app)),
     };
     col().w_full().h_full().min_h(0.0).child(header).child(body)
 }
@@ -371,20 +377,12 @@ fn toolbar(app: &App, tab: LibraryTab) -> El {
     let mut bar = row().grow(1.0).gap(10.0).center_y().justify_end();
     match tab {
         LibraryTab::Saved => {
-            bar = bar
-                .child(
-                    text(plural(app.library.saved.len(), "item"))
-                        .font(ty::SMALL)
-                        .color(t.muted),
-                )
-                .child(
-                    widgets::field(t, &app.library.filter, "Search saved", |s: &mut App| {
-                        &mut s.library.filter
-                    })
-                    .key("lib-filter")
-                    .w(260.0)
-                    .label("Search saved"),
-                );
+            // The top bar's search field filters this page (its scope chip reads "Saved").
+            bar = bar.child(
+                text(plural(app.library.saved.len(), "item"))
+                    .font(ty::SMALL)
+                    .color(t.muted),
+            );
         }
         LibraryTab::History => {
             if app.library.confirm_clear {
@@ -486,7 +484,7 @@ fn saved_body(app: &App, cx: &mut Cx<App>) -> El {
         ));
     }
     let width = cx.layout_size("lib-scroll").map(|s| s[0]).unwrap_or(1180.0);
-    let (cols, card_w) = grid_columns(width, 260.0);
+    let (cols, card_w) = grid_columns(width, MIN_WIDE);
     let rows = items.len().div_ceil(cols);
     let list = items.clone();
     virtual_page(
@@ -501,14 +499,14 @@ fn saved_body(app: &App, cx: &mut Cx<App>) -> El {
         ),
         move |s: &App, i| {
             if i == rows {
-                return bottom_pad();
+                return bottom_pad(s);
             }
             let (start, end) = (i * cols, ((i + 1) * cols).min(list.len()));
             let mut r = row()
                 .w_full()
                 .px(sz::PAGE_PAD)
                 .pb(28.0)
-                .gap(GAP)
+                .gap(GRID_GAP)
                 .items_start();
             for (n, m) in list[start.min(end)..end].iter().enumerate() {
                 let cx = CardCtx {
@@ -561,7 +559,7 @@ fn history_body(app: &App, _cx: &mut Cx<App>) -> El {
                     None => el().h(0.0),
                 },
                 1 => el().h(4.0),
-                i if i == total - 1 => bottom_pad(),
+                i if i == total - 1 => bottom_pad(s),
                 i => {
                     let Some(m) = s.library.history.get(i - 2) else {
                         return el();
@@ -666,8 +664,11 @@ mod tests {
     fn grid_columns_fill_the_width() {
         let (cols, w) = grid_columns(1180.0, 260.0);
         assert_eq!(cols, 4);
-        assert!(w * 4.0 + GAP * 3.0 <= 1180.0 - sz::PAGE_PAD * 2.0 + 0.5);
+        // Tiles fill the row exactly: no ragged right edge.
+        assert!((w * 4.0 + GRID_GAP * 3.0 - (1180.0 - sz::PAGE_PAD * 2.0)).abs() < 0.01);
         assert_eq!(grid_columns(200.0, 260.0).0, 1);
+        assert_eq!(grid_fit(1000.0, MIN_SQUARE).0, 5);
+        assert_eq!(grid_fit(1000.0, MIN_WIDE).0, 3);
     }
 
     #[test]

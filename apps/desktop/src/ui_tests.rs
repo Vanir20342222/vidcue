@@ -442,13 +442,19 @@ fn now_playing_panel_collapses_and_the_chevron_closes_the_player() {
         rt.find("np-panel").is_some(),
         "Up next shows beside the song"
     );
-    click(&mut rt, "np-hide");
+    let toggle = rt.find("np-side-toggle").expect("the panel toggle");
+    click(&mut rt, "np-side-toggle");
     assert!(rt.state.player.side_hidden);
     assert!(rt.find("np-panel").is_none(), "the panel folds away");
-    click(&mut rt, "np-upnext");
+    assert_eq!(
+        rt.find("np-side-toggle"),
+        Some(toggle),
+        "the toggle stays put when the panel hides"
+    );
+    click(&mut rt, "np-side-toggle");
     assert!(
         !rt.state.player.side_hidden,
-        "the Up next toggle brings it back"
+        "the same toggle brings it back"
     );
     click(&mut rt, "np-close");
     assert_ne!(rt.state.route, crate::app::Route::Watch);
@@ -457,9 +463,109 @@ fn now_playing_panel_collapses_and_the_chevron_closes_the_player() {
 #[test]
 fn video_up_next_column_collapses_to_give_the_video_the_width() {
     let mut rt = runtime(Some("watch"));
+    let hide = rt.find("np-hide").expect("the column's hide button");
     click(&mut rt, "np-hide");
     assert!(rt.state.player.side_hidden);
     assert!(rt.find("np-panel").is_none());
+    assert_eq!(
+        rt.find("watch-show-side"),
+        Some(hide),
+        "the button that brings the column back sits where its hide button was"
+    );
     click(&mut rt, "watch-show-side");
     assert!(!rt.state.player.side_hidden);
+}
+
+/// The rect of the visible element keyed `key`.
+fn rect_of(rt: &Runtime<App>, key: &str) -> [f32; 4] {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+        .unwrap_or_else(|| panic!("no element keyed {key:?}"))
+        .rect
+}
+
+#[test]
+fn now_playing_controls_stay_put_across_styles_and_the_panel() {
+    let mut rt = runtime(Some("song"));
+    let anchors = ["music-play", "music-seek", "music-info", "watch-save"];
+    let first: Vec<[f32; 4]> = anchors.iter().map(|k| rect_of(&rt, k)).collect();
+    for style in ["vinyl", "vu", "orbit", "classic"] {
+        rt.state.config.music_player_style = style.into();
+        settle(&mut rt);
+        for (k, r) in anchors.iter().zip(&first) {
+            assert_eq!(&rect_of(&rt, k), r, "{k} moved in the {style} style");
+        }
+    }
+    // Lyrics swap the panel's list, not the block.
+    click(&mut rt, "np-tab-Lyrics");
+    assert!(rt.state.prefs.show_lyrics);
+    for (k, r) in anchors.iter().zip(&first) {
+        assert_eq!(&rect_of(&rt, k), r, "{k} moved with lyrics on");
+    }
+    // Hiding the panel recentres the block sideways but never resizes or lifts it.
+    click(&mut rt, "np-side-toggle");
+    let play = rect_of(&rt, "music-play");
+    assert_eq!(play[1], first[0][1], "the transport keeps its height");
+    assert_eq!(play[2], first[0][2]);
+}
+
+#[test]
+fn up_next_queue_rows_reorder_and_remove_with_undo() {
+    let mut rt = runtime(Some("song-queue"));
+    let urls = |rt: &Runtime<App>| -> Vec<String> {
+        rt.state
+            .player
+            .queue
+            .iter()
+            .map(|m| m.url.clone())
+            .collect()
+    };
+    // Put the scene's queue into the engine so its refreshes keep it.
+    let items = std::mem::take(&mut rt.state.player.queue);
+    for m in &items {
+        rt.state.enqueue(m);
+        settle(&mut rt);
+    }
+    let before = urls(&rt);
+    assert_eq!(before.len(), 3, "the engine holds the queue");
+    click(&mut rt, "q-1-up");
+    assert_eq!(
+        urls(&rt),
+        vec![before[1].clone(), before[0].clone(), before[2].clone()],
+        "the visible move button reorders the queue"
+    );
+    click(&mut rt, "q-2-more");
+    click(&mut rt, "np-qmenu-Remove from queue");
+    assert_eq!(rt.state.player.queue.len(), 2, "Remove drops the row");
+    assert!(text_present(&rt, "Undo"), "removal offers Undo");
+    click_where(&mut rt, "Undo", |e| e.text.as_deref() == Some("Undo"));
+    assert_eq!(rt.state.player.queue.len(), 3, "Undo puts it back");
+    assert_eq!(rt.state.player.queue[2].url, before[2]);
+}
+
+#[test]
+fn the_settings_rail_expands_and_saved_filters_from_the_top_bar() {
+    // Settings shows the icon rail (its own section list is the second column); the visible
+    // toggle pins the full sidebar open.
+    let mut rt = runtime(Some("settings"));
+    assert!(!rt.state.sidebar_open);
+    click(&mut rt, "nav-toggle");
+    assert!(
+        rt.state.sidebar_open,
+        "the rail's toggle opens the full sidebar"
+    );
+    click(&mut rt, "nav-toggle");
+    assert!(!rt.state.sidebar_open, "and folds it back");
+
+    // Saved has one search field: the top bar's, scoped to Saved, filtering live.
+    let rt = runtime(Some("library-saved"));
+    assert_eq!(rt.state.search_scope(), crate::app::SearchScope::Saved);
+    let keys: Vec<String> = rt.elements().into_iter().filter_map(|e| e.key).collect();
+    assert!(keys.iter().any(|k| k == "search-saved"));
+    assert!(keys.iter().any(|k| k == "search-scope"));
+    assert!(
+        !keys.iter().any(|k| k == "lib-filter"),
+        "no second search field"
+    );
 }

@@ -326,17 +326,15 @@ pub fn profile_name(path: &std::path::Path) -> String {
 
 pub fn view(app: &App, _cx: &mut Cx<App>) -> El {
     let t = &app.theme;
-    let a = &app.account;
-    let busy = a.busy.is_some();
-
-    let mut blocks: Vec<El> = vec![header(app)];
-    if a.connected {
-        blocks.push(session_block(app, busy));
-    } else {
-        blocks.push(google_block(t, busy));
-    }
-    blocks.push(other_ways(app, busy));
-    blocks.push(sync_row(app));
+    let blocks: Vec<El> = vec![
+        crate::ui::widgets::page_title(
+            t,
+            "Accounts",
+            Some("Both are optional. Search, watch and listen work without them."),
+        ),
+        youtube_card(app),
+        sync_card(app),
+    ];
     let n = blocks.len();
     let stagger = Stagger::new(0.05);
     let blocks = blocks.into_iter().enumerate().map(|(i, c)| {
@@ -357,66 +355,97 @@ pub fn view(app: &App, _cx: &mut Cx<App>) -> El {
                 .w_full()
                 .items_center()
                 .px(sz::PAGE_PAD)
-                .pt(sz::TOPBAR + 56.0)
+                .pt(sz::TOPBAR + 32.0)
                 .pb(sz::DOCK_ROOM + 24.0)
-                .child(
-                    col()
-                        .w_full()
-                        .max_w(640.0)
-                        .pt(0.0)
-                        .gap(16.0)
-                        .children(blocks),
-                ),
+                .child(col().w_full().max_w(680.0).gap(18.0).children(blocks)),
         )
 }
 
-/// Avatar, status and one line: who Vidcue is signed in to YouTube as.
-fn header(app: &App) -> El {
-    let t = &app.theme;
-    let a = &app.account;
-    let connected = a.connected;
-    let avatar = el()
-        .key("acct-avatar")
-        .size(64.0, 64.0)
-        .radius(32.0)
-        .fill(if connected { t.accent } else { t.raised })
+/// The head of a service card: glyph tile, name, a status pill, and what it unlocks.
+fn service_head(
+    t: &Theme,
+    glyph: &'static rune::Icon,
+    name: &str,
+    on: bool,
+    status: &str,
+    unlocks: &str,
+) -> El {
+    let tile = el()
+        .size(48.0, 48.0)
+        .radius(14.0)
+        .fill(if on { t.accent } else { t.raised })
         .center()
         .motion(motion::POP)
-        .child(if connected { fx_glow() } else { el() })
+        .child(icon(glyph, 24.0).color(if on { t.on_accent } else { t.muted }));
+    let pill = row()
+        .h(26.0)
+        .px(10.0)
+        .gap(6.0)
+        .center_y()
+        .radius(sz::R_PILL)
+        .fill(if on { t.success.alpha(0.16) } else { t.raised })
         .child(
-            icon(if connected { &ic::CHECK } else { &ic::USER }, 30.0).color(if connected {
-                t.on_accent
+            el().size(7.0, 7.0)
+                .radius(3.5)
+                .fill(if on { t.success } else { t.faint }),
+        )
+        .child(text(status.to_owned()).font(ty::SMALL_STRONG).color(if on {
+            t.text
+        } else {
+            t.muted
+        }));
+    row()
+        .w_full()
+        .gap(16.0)
+        .center_y()
+        .role("status")
+        .label(format!("{name}: {status}"))
+        .child(tile)
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .gap(3.0)
+                .child(text(name.to_owned()).font(ty::H2).color(t.text))
+                .child(
+                    text(unlocks.to_owned())
+                        .font(ty::BODY)
+                        .color(t.muted)
+                        .wrap(),
+                ),
+        )
+        .child(pill)
+}
+
+/// YouTube: the session Vidcue uses for your Home, subscriptions and playlists.
+fn youtube_card(app: &App) -> El {
+    let t = &app.theme;
+    let a = &app.account;
+    let busy = a.busy.is_some();
+    let connected = a.connected;
+    let mut c = panel(t, if connected { "acct-on" } else { "acct-off" })
+        .gap(18.0)
+        .padding(24.0)
+        .child(service_head(
+            t,
+            &ic::PLAY,
+            "YouTube",
+            connected,
+            if connected {
+                "Connected"
             } else {
-                t.muted
-            }),
-        );
-    let (title, sub) = if connected {
-        (
-            "YouTube connected",
-            a.notice
-                .clone()
-                .unwrap_or_else(|| "Your Home, Subscriptions and playlists".into()),
-        )
-    } else {
-        (
-            "Not signed in",
-            a.notice
-                .clone()
-                .unwrap_or_else(|| "Search, watch and listen work without an account".into()),
-        )
-    };
-    let mut words = col()
-        .grow(1.0)
-        .shrink()
-        .gap(4.0)
-        .child(text(title).font(ty::H1).color(t.text))
-        .child(text(sub).font(ty::BODY).color(t.muted).wrap());
+                "Not connected"
+            },
+            "Your Home, subscriptions, liked videos and playlists.",
+        ));
+    if let Some(n) = &a.notice {
+        c = c.child(text(n.clone()).font(ty::SMALL).color(t.muted).wrap());
+    }
     if let Some(b) = &a.busy {
-        words = words.child(
+        c = c.child(
             row()
                 .gap(8.0)
                 .center_y()
-                .pt(4.0)
                 .child(
                     el().size(8.0, 8.0)
                         .radius(4.0)
@@ -426,26 +455,55 @@ fn header(app: &App) -> El {
                 .child(text(b).font(ty::SMALL_STRONG).color(t.text)),
         );
     }
-    row()
-        .key(if connected { "acct-on" } else { "acct-off" })
-        .w_full()
-        .gap(20.0)
-        .pb(8.0)
-        .center_y()
-        .role("status")
-        .label(if connected {
-            "Signed in"
-        } else {
-            "Not signed in"
-        })
-        .child(avatar)
-        .child(words)
+    if connected {
+        c = c.child(session_block(app, busy));
+    } else {
+        c = c.child(google_block(t, busy));
+    }
+    c.child(other_ways(app, busy))
 }
 
-fn fx_glow() -> El {
-    crate::fx::glow(1, 0, 0.9, 16.0)
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .radius(32.0)
+/// Vidcue Sync: your own server, separate from YouTube. Sign in right here.
+fn sync_card(app: &App) -> El {
+    let t = &app.theme;
+    let signed_in = app.sync.signed_in();
+    // The signed-in body names the user; the pill only says the state.
+    let status = if signed_in {
+        "Signed in"
+    } else {
+        "Not signed in"
+    };
+    let mut c = panel(t, "acct-sync")
+        .gap(18.0)
+        .padding(24.0)
+        .child(service_head(
+            t,
+            &ic::REFRESH,
+            "Vidcue Sync",
+            signed_in,
+            status,
+            "History, queue, saved items and playlists on all your devices.",
+        ))
+        .child(crate::ui::sync::account_section(app));
+    if signed_in {
+        c = c.child(
+            row().child(
+                button(
+                    t,
+                    "Devices and what syncs",
+                    Some(&ic::FORWARD),
+                    Kind::Secondary,
+                )
+                .key("acct-sync-manage")
+                .on_press(|s: &mut App| {
+                    s.go(crate::app::Route::Settings(
+                        crate::app::SettingsSection::Sync,
+                    ))
+                }),
+            ),
+        );
+    }
+    c
 }
 
 fn panel(t: &Theme, key: &str) -> El {
@@ -469,22 +527,25 @@ fn dim(el: El, disabled: bool) -> El {
 
 /// The one way in most people need: Google's own page in a Vidcue window.
 fn google_block(t: &Theme, busy: bool) -> El {
-    panel(t, "m-google")
-        .gap(12.0)
-        .child(
-            row().child(dim(
-                button(t, "Sign in with Google", Some(&ic::USER), Kind::Primary)
-                    .key("sign-in-google")
-                    .h(48.0)
-                    .px(28.0)
-                    .on_press(sign_in_with_google),
-                busy,
-            )),
-        )
+    row()
+        .key("m-google")
+        .w_full()
+        .gap(16.0)
+        .center_y()
+        .flex_wrap()
+        .child(dim(
+            button(t, "Sign in with Google", Some(&ic::USER), Kind::Primary)
+                .key("sign-in-google")
+                .h(46.0)
+                .px(26.0)
+                .on_press(sign_in_with_google),
+            busy,
+        ))
         .child(
             text("Opens Google in a Vidcue window. Only the YouTube session is kept.")
                 .font(ty::SMALL)
                 .color(t.muted)
+                .shrink()
                 .wrap(),
         )
 }
@@ -496,11 +557,11 @@ fn other_ways(app: &App, busy: bool) -> El {
     let toggle = row()
         .key("acct-more")
         .w_full()
-        .h(48.0)
-        .px(20.0)
+        .h(44.0)
+        .px(16.0)
         .gap(12.0)
         .center_y()
-        .radius(sz::R_PANEL)
+        .radius(sz::R_MD)
         .hover(t.hover)
         .motion(motion::SNAP)
         .focusable(true)
@@ -526,12 +587,11 @@ fn other_ways(app: &App, busy: bool) -> El {
     let mut c = col()
         .key("acct-other")
         .w_full()
-        .radius(sz::R_PANEL)
-        .fill(t.surface)
+        .radius(sz::R_MD)
         .border(1.0, t.hairline)
         .child(toggle);
     if open {
-        let mut body = col().w_full().px(20.0).pb(20.0).gap(8.0);
+        let mut body = col().w_full().px(16.0).pb(16.0).gap(8.0);
         if app.account.connected {
             body = body.child(google_row(t, busy));
         }
@@ -702,55 +762,6 @@ fn terminal_row(t: &Theme, busy: bool) -> El {
             busy,
         ),
     )
-}
-
-/// Vidcue Sync is a separate account (the user's own server); this row says which is which.
-fn sync_row(app: &App) -> El {
-    let t = &app.theme;
-    let signed_in = app.sync.signed_in();
-    let detail = if signed_in {
-        match app.sync.status["username"].as_str() {
-            Some(u) if !u.is_empty() => format!("Signed in as {u}"),
-            _ => "Signed in".into(),
-        }
-    } else {
-        "Not set up".into()
-    };
-    row()
-        .key("acct-sync")
-        .w_full()
-        .h(64.0)
-        .px(20.0)
-        .gap(14.0)
-        .center_y()
-        .radius(sz::R_PANEL)
-        .fill(t.surface)
-        .border(1.0, t.hairline)
-        .hover(t.surface.mix(t.hover, 0.6))
-        .motion(motion::SNAP)
-        .focusable(true)
-        .role("button")
-        .label(format!("Vidcue Sync: {detail}"))
-        .on_press(|s: &mut App| {
-            s.go(crate::app::Route::Settings(
-                crate::app::SettingsSection::Sync,
-            ))
-        })
-        .child(
-            el().size(36.0, 36.0)
-                .radius(18.0)
-                .fill(if signed_in { t.accent_soft } else { t.raised })
-                .center()
-                .child(icon(&ic::REFRESH, 18.0).color(if signed_in { t.accent } else { t.muted })),
-        )
-        .child(
-            col()
-                .grow(1.0)
-                .shrink()
-                .child(text("Vidcue Sync").font(ty::BODY_STRONG).color(t.text))
-                .child(text(detail).font(ty::SMALL).color(t.muted)),
-        )
-        .child(icon(&ic::FORWARD, 18.0).color(t.muted))
 }
 
 /// Signed in: reload, account slot and a confirmed disconnect.

@@ -379,41 +379,66 @@ fn lyrics_toggle(app: &App) -> El {
     .on_press(|s: &mut App| s.edit_prefs(|p| p.show_lyrics = !p.show_lyrics))
 }
 
-/// Height of the block under the visual in [`immersive`]: title and actions, seek bar,
-/// transport and volume, with their gaps.
-const INFO_H: f32 = 262.0;
-const BLOCK_GAP: f32 = 30.0;
+/// Height reserved under the visual in [`immersive`] for the title and actions, seek bar,
+/// transport and volume. The info block is top-aligned in it, so nothing below the visual
+/// moves when the style changes.
+pub const INFO_H: f32 = 292.0;
+const BLOCK_GAP: f32 = 28.0;
 /// Room kept beside the title for the icon actions (up to five 40 pt buttons).
 const ACTIONS_W: f32 = 236.0;
+/// The widest visual (VU) relative to the slot's height: every style is drawn centred in a
+/// slot this wide, so switching styles never moves the controls.
+const SLOT_RATIO: f32 = 1.3;
 
-/// Now Playing's main block: the chosen visual, with the title, `actions`, seek bar and
-/// transport under it as one unit, sized to fit `w` × `h`.
-pub fn immersive(app: &App, w: f32, h: f32, actions: El, tail: El) -> El {
+/// Now Playing's main block: the chosen visual centred in a fixed slot, with the title,
+/// `actions`, seek bar and transport under it in a fixed-height area. `size_w` × `h` sizes the
+/// slot; pass the same values whatever the style, panel or lyrics state to keep every control
+/// at the same coordinates.
+pub fn immersive(app: &App, size_w: f32, h: f32, actions: El) -> El {
     let p = &app.player;
     let Some(now) = &p.now else { return el() };
     let (style, _) = parse_style(&app.config.music_player_style);
     let playing = p.playing() && now.error.is_none() && !now.resolving;
-    let s = block_side(style, w, h);
+    let s = slot_side(size_w, h);
+    // Each visual is as large as the slot allows: the square ones fill its height, wider
+    // ones (VU, vinyl with its arm) shrink to fit its width.
+    let vs = (s * SLOT_RATIO / visual_width(style, 1.0)).min(s).floor();
     let visual = match style {
-        Style::Classic => visuals::classic(app, now, s),
-        Style::Vinyl => visuals::vinyl(app, now, s, playing),
-        Style::Vu => visuals::vu(app, now, s, app.theme.dot_matrix),
-        Style::Orbit => visuals::orbit(app, now, s, playing),
+        Style::Classic => visuals::classic(app, now, vs),
+        Style::Vinyl => visuals::vinyl(app, now, vs, playing),
+        Style::Vu => visuals::vu(app, now, vs, app.theme.dot_matrix),
+        Style::Orbit => visuals::orbit(app, now, vs, playing),
     };
-    let info_w = visual_width(style, s).max(460.0).min(w);
+    let info_w = s.max(480.0).min(size_w);
     col()
         .key("np-block")
         .items_center()
         .gap(BLOCK_GAP)
-        .child(el().key("music-visual").child(visual))
-        .child(info_block(app, now, info_w, false, Some(actions), tail))
+        .child(
+            el().key("music-slot")
+                .w((s * SLOT_RATIO).min(size_w))
+                .h(s)
+                .center()
+                .child(el().key("music-visual").child(visual)),
+        )
+        .child(
+            el().key("music-info-slot")
+                .w(info_w)
+                .h(INFO_H)
+                .child(info_block(app, now, info_w, false, Some(actions), el())),
+        )
 }
 
-/// The visual's side for a `w` × `h` room: as tall as the room allows under the info block,
+/// Height of [`immersive`]'s block for a slot of side `s`.
+pub fn block_h(s: f32) -> f32 {
+    s + BLOCK_GAP + INFO_H
+}
+
+/// The slot's height for a `w` × `h` room: as tall as the room allows above the info area,
 /// never wider than the room.
-fn block_side(style: Style, w: f32, h: f32) -> f32 {
+pub fn slot_side(w: f32, h: f32) -> f32 {
     (h - INFO_H - BLOCK_GAP)
-        .min(w / visual_width(style, 1.0))
+        .min(w / SLOT_RATIO)
         .max(140.0)
         .floor()
 }
@@ -503,15 +528,26 @@ fn seek_bar(app: &App, w: f32) -> El {
             s.player.seek_preview = Some(f);
         }
     });
+    let total = p
+        .snap
+        .duration
+        .map(crate::player::mpv::clock)
+        .unwrap_or_default();
     col().gap(2.0).w(w).child(hit).child(
         row()
             .w_full()
             .child(
-                text("00:00:00 / 00:00:00")
-                    .live_text(&p.lives.time_of)
+                text("00:00:00")
+                    .live_text(&p.lives.time)
                     .font(ty::NUM)
                     .color(Color::WHITE.alpha(0.7)),
             )
-            .child(spacer()),
+            .child(spacer())
+            .child(
+                text(total)
+                    .key("music-total")
+                    .font(ty::NUM)
+                    .color(Color::WHITE.alpha(0.7)),
+            ),
     )
 }

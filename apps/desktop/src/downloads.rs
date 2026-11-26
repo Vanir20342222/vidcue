@@ -457,7 +457,7 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
                 .w_full()
                 .px(sz::PAGE_PAD)
                 .pt(sz::TOPBAR + 24.0)
-                .pb(sz::DOCK_ROOM + 24.0)
+                .pb(crate::ui::widgets::dock_inset(app))
                 .gap(16.0)
                 .child(head)
                 .child(body),
@@ -639,9 +639,9 @@ fn library(app: &App, cx: &mut Cx<App>) -> El {
         );
     }
     let width = cx.layout_size("downloads").map(|s| s[0]).unwrap_or(1200.0) - sz::PAGE_PAD * 2.0;
-    let cols = ((width + 20.0) / 300.0).floor().max(1.0) as usize;
-    let card_w = ((width - 20.0 * (cols as f32 - 1.0)) / cols as f32).floor();
-    let mut grid = row().w_full().gap(20.0).flex_wrap();
+    // The shared grid rule: 16:9 tiles, gutter 16, stretched to fill the row exactly.
+    let (cols, card_w) = crate::ui::library::grid_fit(width.max(1.0), crate::ui::library::MIN_WIDE);
+    let mut cards: Vec<El> = Vec::new();
     for j in done {
         let mut media = j.media.clone();
         let file = j.outputs.iter().find(|p| p.is_file()).cloned();
@@ -738,7 +738,19 @@ fn library(app: &App, cx: &mut Cx<App>) -> El {
                         ),
                     ),
             );
-        grid = grid.child(card);
+        cards.push(card);
+    }
+    let mut grid = col().w_full().gap(24.0);
+    let mut cards = cards.into_iter().peekable();
+    while cards.peek().is_some() {
+        let mut r = row()
+            .w_full()
+            .gap(crate::ui::library::GRID_GAP)
+            .items_start();
+        for c in cards.by_ref().take(cols) {
+            r = r.child(c);
+        }
+        grid = grid.child(r);
     }
     grid
 }

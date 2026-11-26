@@ -37,6 +37,37 @@ pub const SCENES: &[Scene] = &[
     }),
     ("radio", radio),
     ("collection", collection),
+    ("search-videos", search_videos),
+    ("search-music", search_music),
+    ("search-empty", |a| {
+        let r = FeedRoute {
+            tab: Tab::Home,
+            request: BrowseRequest::Search("qwzx flamingo tuba".into()),
+            title: "qwzx flamingo tuba".into(),
+        };
+        fill(a, r, Vec::new(), "qwzx flamingo tuba");
+        if let Route::Feed(f) = a.route.clone()
+            && let Some(st) = a.feeds.pages.get_mut(&f.key())
+        {
+            st.continuation = None;
+        }
+    }),
+    ("channel", channel),
+    ("artist", artist),
+    ("feed-error", |a| {
+        feed_failure(
+            a,
+            "provider_error",
+            "HTTP 500: the browse response had no contents",
+        )
+    }),
+    ("offline", |a| {
+        feed_failure(
+            a,
+            "provider_error",
+            "error sending request for url (https://www.youtube.com/youtubei/v1/browse): dns error: failed to lookup address information",
+        )
+    }),
     ("watch", watch),
     ("watch-menu", |a| {
         watch(a);
@@ -51,9 +82,16 @@ pub const SCENES: &[Scene] = &[
         song(a, "classic");
         a.player.side_hidden = true;
     }),
+    // The drawer opens on narrow windows (render at 1000x760); wide, this shows the panel
+    // with a manual queue to edit above the list.
     ("song-drawer", |a| {
-        song(a, "classic");
+        song_queue(a);
         a.player.side_drawer = true;
+    }),
+    ("song-queue", song_queue),
+    ("song-queue-menu", |a| {
+        song_queue(a);
+        a.scratch.insert("np-queue-menu".into(), "1".into());
     }),
     ("watch-panel-hidden", |a| {
         watch(a);
@@ -91,6 +129,32 @@ pub const SCENES: &[Scene] = &[
         register(a, &saved, false);
         a.saved_urls = a.library.saved.iter().map(|m| m.url.clone()).collect();
         a.route = Route::Library(LibraryTab::Saved);
+    }),
+    ("settings-sidebar-open", |a| {
+        a.sidebar_open = true;
+        a.route = Route::Settings(SettingsSection::Appearance);
+    }),
+    ("search-scope-menu", |a| {
+        a.library.saved = videos(8, 40);
+        a.saved_urls = a.library.saved.iter().map(|m| m.url.clone()).collect();
+        a.route = Route::Library(LibraryTab::Saved);
+        a.menu = Some(crate::app::MenuState {
+            anchor: "search-scope".into(),
+            items: [
+                crate::app::SearchScope::Saved,
+                crate::app::SearchScope::Catalog(Tab::Home),
+                crate::app::SearchScope::Catalog(Tab::Music),
+                crate::app::SearchScope::Catalog(Tab::Radio),
+            ]
+            .into_iter()
+            .map(|s| crate::app::MenuItem {
+                label: s.label().into(),
+                icon: None,
+                action: crate::app::MenuAction::SearchScope(s),
+                checked: s == crate::app::SearchScope::Saved,
+            })
+            .collect(),
+        });
     }),
     ("library-playlists", |a| {
         let covers = songs(4, 500, MediaKind::Song);
@@ -180,15 +244,27 @@ pub const SCENES: &[Scene] = &[
         a.route = Route::Account
     }),
     ("movies-tmdb-id", |a| {
-        a.prefs.alpha_movies = true;
-        a.prefs.alpha_notice_accepted = true;
+        movies(a);
         a.movies.id_open = true;
-        a.route = Route::Movies;
     }),
-    ("movies", |a| {
-        a.prefs.alpha_movies = true;
-        a.prefs.alpha_notice_accepted = true;
-        a.route = Route::Movies;
+    ("movies", movies),
+    ("movies-search", |a| {
+        // No TMDB key: the catalog answers the search, and its results show on the page.
+        movies(a);
+        let mut results = a.movies.shelf.clone();
+        results.rotate_left(3);
+        results.truncate(6);
+        a.movies.results = results;
+        a.movies.searched = Some("night".into());
+        a.movies.search.replace_text("night".to_owned());
+    }),
+    ("account-signed-in", |a| {
+        a.account.connected = true;
+        a.sync.status = serde_json::json!({
+            "signed_in": true, "username": "alex", "server": "https://vidcue.example.org",
+            "state": "idle", "connected": true, "last_success": 0, "pending": 0,
+        });
+        a.route = Route::Account
     }),
     ("update-offer", |a| {
         home(a);
@@ -224,6 +300,36 @@ pub const SCENES: &[Scene] = &[
         );
     }),
 ];
+
+/// Movies with offline posters, years and a featured backdrop, as the Wikimedia shelf looks.
+fn movies(a: &mut App) {
+    a.prefs.alpha_movies = true;
+    a.prefs.alpha_notice_accepted = true;
+    // Real years for the first curated titles; the rest stay yearless, as an unenriched entry.
+    const YEARS: [&str; 12] = [
+        "1999", "2010", "1999", "2014", "2019", "2019", "2021", "2024", "2023", "2023", "2021",
+        "1972",
+    ];
+    for (i, t) in a.movies.shelf.iter_mut().enumerate() {
+        let seed = 700 + i as u32;
+        let url = format!("https://fixture.invalid/poster/{seed}");
+        a.images.fixture(&url, 240, 360, picture(seed, 240, 360));
+        t.poster = url;
+        if let Some(y) = YEARS.get(i) {
+            t.year = (*y).into();
+        }
+    }
+    if let Some(f) = a.movies.shelf.first_mut() {
+        let url = "https://fixture.invalid/backdrop/700".to_owned();
+        a.images.fixture(&url, 640, 360, picture(700, 640, 360));
+        f.backdrop = url;
+        f.genres = vec!["Drama".into(), "Thriller".into()];
+        f.runtime = Some(139);
+        f.rating = Some(8.4);
+        f.overview = "An insomniac office worker and a soap salesman build an underground fight club that grows into something far darker.".into();
+    }
+    a.route = Route::Movies;
+}
 
 fn sample_release() -> vidcue_services::update::Release {
     vidcue_services::update::Release {
@@ -368,7 +474,15 @@ fn register(a: &mut App, items: &[Media], square: bool) {
     }
 }
 
+/// Card details as the desktop switches them on at its first start (`app::start`), which
+/// headless scenes never reach.
+fn card_details(a: &mut App) {
+    a.config.card_info.views = true;
+    a.config.card_info.upload_date = true;
+}
+
 fn fill(a: &mut App, route: FeedRoute, items: Vec<Media>, title: &str) {
+    card_details(a);
     a.feeds.pages.insert(
         route.key(),
         FeedState {
@@ -383,6 +497,7 @@ fn fill(a: &mut App, route: FeedRoute, items: Vec<Media>, title: &str) {
 }
 
 fn home_items(a: &mut App) {
+    card_details(a);
     let items = videos(16, 1);
     register(a, &items, false);
     let r = FeedRoute::root(Tab::Home);
@@ -401,9 +516,10 @@ fn home_items(a: &mut App) {
 fn home(a: &mut App) {
     let items = videos(16, 1);
     register(a, &items, false);
-    for m in &items {
-        let _ = m;
-    }
+    // Recently watched videos: Home leads with them under "Continue watching".
+    let watched = videos(6, 60);
+    register(a, &watched, false);
+    a.library.history = watched;
     // The hero uses a larger picture.
     a.images
         .fixture(&items[0].thumbnail, 480, 270, picture(1, 480, 270));
@@ -477,21 +593,33 @@ fn radio(a: &mut App) {
         "NTS 1",
         "BBC 6 Music",
         "Lush",
+        "Drone Zone",
+        "Swiss Jazz",
+        "WFMU",
+        "Indie Pop Rocks",
     ];
-    let items: Vec<Media> = (0..8)
+    let items: Vec<Media> = (0..12)
         .map(|i| Media {
             id: format!("station{i}"),
             title: names[i].into(),
-            creator: "Internet radio".into(),
+            // cliamp names a station's genre where a video names its channel.
+            creator: ["Ambient", "Eclectic", "Indie", "Jazz"][i % 4].into(),
             url: format!("https://radio.example/{i}.mp3"),
             thumbnail: format!("fixture://art/{}/sq", 300 + i),
             kind: MediaKind::Station,
             live: true,
-            section: ["ambient", "eclectic", "indie", "jazz"][i % 4].into(),
             ..Default::default()
         })
         .collect();
     register(a, &items, true);
+    // Saved stations lead the page.
+    let saved = FeedRoute {
+        tab: Tab::Radio,
+        request: BrowseRequest::Favorites,
+        title: "Saved stations".into(),
+    };
+    let favs = vec![items[1].clone(), items[4].clone(), items[2].clone()];
+    fill(a, saved, favs, "Saved stations");
     fill(a, FeedRoute::root(Tab::Radio), items, "Radio");
 }
 
@@ -552,6 +680,14 @@ fn watch(a: &mut App) {
     a.route = Route::Watch;
 }
 
+/// A song with three manually queued songs ahead of the list.
+fn song_queue(a: &mut App) {
+    song(a, "classic");
+    let extra = songs(3, 400, MediaKind::Song);
+    register(a, &extra, true);
+    a.player.queue = extra;
+}
+
 fn song(a: &mut App, style: &str) {
     let items = songs(8, 200, MediaKind::Song);
     register(a, &items, true);
@@ -560,6 +696,7 @@ fn song(a: &mut App, style: &str) {
     a.player.snap.duration = Some(214.0);
     a.player.snap.time = 63.0;
     a.player.lives.set_progress(63.0 / 214.0);
+    a.player.lives.time.set(crate::player::mpv::clock(63.0));
     a.player.lives.set_levels(0.78, 0.7, 0.86);
     a.player.context = serde_json::json!({ "items": items[1..] });
     let lines = vidcue_providers::lyrics::parse(
@@ -640,4 +777,141 @@ mod tests {
             assert!(m.thumbnail.starts_with("fixture://"));
         }
     }
+}
+
+/// A channel id for fixtures: "UC" and 22 URL-safe characters.
+fn channel_id(n: u32) -> String {
+    format!("UCfixturechannel{n:08}")
+}
+
+fn search_videos(a: &mut App) {
+    let mut items = Vec::new();
+    let face = art(a, 31, true);
+    items.push(Media {
+        id: channel_id(1),
+        title: "Aurora Lab".into(),
+        url: format!("https://www.youtube.com/channel/{}", channel_id(1)),
+        thumbnail: face.clone(),
+        channel_thumbnail: String::new(),
+        channel_follower_count: Some(1_240_000),
+        description: "Timelapses and night skies from the far north, filmed in 8K.".into(),
+        browse_id: Some(channel_id(1)),
+        kind: MediaKind::Channel,
+        ..Default::default()
+    });
+    let mut vids = videos(8, 1);
+    let blurbs = [
+        "Filmed over three nights above the Arctic circle. Gear list in the pinned comment.",
+        "Glyph atlases, signed distance fields and why subpixel text is hard.",
+        "No electricity, no internet, a wood stove and a lot of snow.",
+        "Ownership, borrowing and the shortest path to writing useful Rust.",
+    ];
+    for (i, v) in vids.iter_mut().enumerate() {
+        v.description = blurbs[i % blurbs.len()].into();
+        v.live = false;
+    }
+    register(a, &vids, false);
+    items.extend(vids.drain(..4));
+    let mut list = videos(1, 40);
+    register(a, &list, false);
+    list[0].title = "Night Sky Timelapses — full series".into();
+    list[0].kind = MediaKind::Playlist;
+    list[0].duration = None;
+    list[0].browse_id = Some("PLfixture".into());
+    items.extend(list);
+    items.extend(vids);
+    let r = FeedRoute {
+        tab: Tab::Home,
+        request: BrowseRequest::Search("northern lights".into()),
+        title: "northern lights".into(),
+    };
+    fill(a, r, items, "northern lights");
+}
+
+fn search_music(a: &mut App) {
+    let mut top = songs(1, 300, MediaKind::Artist);
+    top[0].title = "Kitchen Atlas".into();
+    top[0].creator = String::new();
+    top[0].browse_id = Some(channel_id(2));
+    let tracks = songs(8, 310, MediaKind::Song);
+    let albums = songs(6, 330, MediaKind::Album);
+    let mut artists = songs(5, 340, MediaKind::Artist);
+    for (i, m) in artists.iter_mut().enumerate() {
+        m.title = CREATORS[(i + 4) % CREATORS.len()].into();
+        m.creator = String::new();
+        m.browse_id = Some(channel_id(10 + i as u32));
+    }
+    let lists = songs(5, 350, MediaKind::Playlist);
+    let mut items = top;
+    items.extend(tracks);
+    items.extend(albums);
+    items.extend(artists);
+    items.extend(lists);
+    register(a, &items, true);
+    let r = FeedRoute {
+        tab: Tab::Music,
+        request: BrowseRequest::Search("kitchen atlas".into()),
+        title: "kitchen atlas".into(),
+    };
+    fill(a, r, items, "kitchen atlas");
+}
+
+fn channel(a: &mut App) {
+    let mut items = videos(12, 60);
+    for m in &mut items {
+        m.creator = "Aurora Lab".into();
+        m.channel_follower_count = Some(1_240_000);
+        m.live = false;
+    }
+    register(a, &items, false);
+    let r = FeedRoute {
+        tab: Tab::Home,
+        request: BrowseRequest::Collection(channel_id(1)),
+        title: "Aurora Lab".into(),
+    };
+    fill(a, r, items, "Aurora Lab · Videos");
+}
+
+fn artist(a: &mut App) {
+    let section = |mut list: Vec<Media>, name: &str| {
+        for m in &mut list {
+            m.section = name.into();
+            m.creator = "Kitchen Atlas".into();
+        }
+        list
+    };
+    let mut items = section(songs(8, 400, MediaKind::Song), "Songs");
+    items.extend(section(songs(6, 420, MediaKind::Album), "Albums"));
+    items.extend(section(songs(6, 440, MediaKind::Album), "Singles"));
+    let mut similar = section(songs(6, 460, MediaKind::Artist), "Fans might also like");
+    for (i, m) in similar.iter_mut().enumerate() {
+        m.title = CREATORS[(i + 1) % CREATORS.len()].into();
+        m.creator = String::new();
+        m.browse_id = Some(channel_id(20 + i as u32));
+    }
+    items.extend(similar);
+    register(a, &items, true);
+    let r = FeedRoute {
+        tab: Tab::Music,
+        request: BrowseRequest::Collection(channel_id(2)),
+        title: "Kitchen Atlas".into(),
+    };
+    fill(a, r, items, "Kitchen Atlas");
+}
+
+fn feed_failure(a: &mut App, code: &'static str, message: &str) {
+    let r = FeedRoute::root(Tab::Home);
+    a.feeds.pages.insert(
+        r.key(),
+        FeedState {
+            error: Some(crate::backend::ApiError {
+                code,
+                message: message.into(),
+                retry_after_ms: None,
+            }),
+            fetched_at: Some(0.0),
+            ..Default::default()
+        },
+    );
+    a.route = Route::Feed(r);
 }

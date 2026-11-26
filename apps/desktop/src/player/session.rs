@@ -1357,3 +1357,79 @@ mod tests {
         assert_eq!(quality_label("best"), "Best");
     }
 }
+
+// ---- queue edits from Now Playing's Up next ----
+
+/// Moves a manual queue entry from `from` to `to`, checked against its URL so a stale view
+/// never moves the wrong item.
+pub fn queue_move(app: &mut App, from: usize, to: usize) {
+    let Some(url) = app.player.queue.get(from).map(|m| m.url.clone()) else {
+        return;
+    };
+    if to >= app.player.queue.len() || from == to {
+        return;
+    }
+    let item = app.player.queue.remove(from);
+    app.player.queue.insert(to, item);
+    app.be.call(
+        op("queue_move", json!({ "from": from, "to": to, "url": url })),
+        |app, r, _| {
+            if let Err(e) = r {
+                app.toast(ToastKind::Error, e.to_string());
+            }
+            app.player.refresh_up_next(&app.be);
+        },
+    );
+}
+
+/// Removes a manual queue entry, with an Undo that puts it back where it was.
+pub fn queue_remove(app: &mut App, index: usize) {
+    let Some(media) = app.player.queue.get(index).cloned() else {
+        return;
+    };
+    app.player.queue.remove(index);
+    let url = media.url.clone();
+    app.be.call(
+        op("queue_remove", json!({ "index": index, "url": url })),
+        move |app, r, _| {
+            match r {
+                Ok(_) => app.toast_with(
+                    ToastKind::Info,
+                    format!("Removed “{}” from the queue", media.title),
+                    Some((
+                        "Undo".into(),
+                        ToastAction::UndoQueueRemove(index, Box::new(media)),
+                    )),
+                ),
+                Err(e) => app.toast(ToastKind::Error, e.to_string()),
+            }
+            app.player.refresh_up_next(&app.be);
+        },
+    );
+}
+
+/// Adds `media` to the queue and moves it to `index` (clamped to the end).
+pub fn queue_insert(app: &mut App, index: usize, media: Media) {
+    let url = media.url.clone();
+    app.be.call(
+        op("enqueue", json!({ "media": media })),
+        move |app, r, _| match r {
+            Ok(v) => {
+                let count = v["count"].as_u64().unwrap_or(0) as usize;
+                let to = index.min(count.saturating_sub(1));
+                if count > 0 && to + 1 < count {
+                    app.be.call(
+                        op(
+                            "queue_move",
+                            json!({ "from": count - 1, "to": to, "url": url }),
+                        ),
+                        |app, _, _| app.player.refresh_up_next(&app.be),
+                    );
+                } else {
+                    app.player.refresh_up_next(&app.be);
+                }
+            }
+            Err(e) => app.toast(ToastKind::Error, e.to_string()),
+        },
+    );
+}

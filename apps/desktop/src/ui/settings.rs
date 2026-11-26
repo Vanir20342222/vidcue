@@ -72,7 +72,7 @@ pub fn enter(app: &mut App) {
     s.tmdb = TextEdit::new("").secure();
     s.tmdb.replace_text(app.prefs.tmdb_key.clone());
     s.eq_draft = None;
-    if matches!(app.route, Route::Settings(SettingsSection::Advanced)) {
+    if page_of_route(&app.route) == Some(SettingsSection::Advanced) {
         system::detect_runtime(app);
     }
 }
@@ -93,6 +93,8 @@ fn icon_for(sec: SettingsSection) -> &'static Icon {
     }
 }
 
+/// Every section with its own name. Related sections share one page (see [`PAGES`]); each
+/// keeps its route so links and shortcuts into a section still land on the right page.
 pub const SECTIONS: [(SettingsSection, &str); 11] = [
     (SettingsSection::Appearance, "Appearance"),
     (SettingsSection::Playback, "Playback"),
@@ -103,18 +105,47 @@ pub const SECTIONS: [(SettingsSection, &str); 11] = [
     (SettingsSection::Network, "Network"),
     (SettingsSection::Privacy, "Privacy"),
     (SettingsSection::Advanced, "Advanced"),
-    (SettingsSection::Alpha, "Alpha"),
+    (SettingsSection::Alpha, "Labs"),
     (SettingsSection::About, "About"),
 ];
 
-pub fn view(app: &App, cx: &mut Cx<App>, section: SettingsSection) -> El {
-    let t = &app.theme;
-    let mut nav = col().w(220.0).gap(2.0).role("tablist").focus_group();
-    for (sec, label) in SECTIONS {
-        nav = nav.child(nav_row(t, sec, label, sec == section));
-    }
+/// The settings list: seven pages, each holding one or two related sections.
+pub const PAGES: [(SettingsSection, &str); 7] = [
+    (SettingsSection::Appearance, "Appearance"),
+    (SettingsSection::Playback, "Playback & audio"),
+    (SettingsSection::Feeds, "Feeds & downloads"),
+    (SettingsSection::Sync, "Sync & devices"),
+    (SettingsSection::Privacy, "Privacy & network"),
+    (SettingsSection::Advanced, "Advanced & labs"),
+    (SettingsSection::About, "About"),
+];
 
-    let body = match section {
+/// The page a section is shown on.
+pub fn page_of(sec: SettingsSection) -> SettingsSection {
+    match sec {
+        SettingsSection::Audio => SettingsSection::Playback,
+        SettingsSection::Downloads => SettingsSection::Feeds,
+        SettingsSection::Network => SettingsSection::Privacy,
+        SettingsSection::Alpha => SettingsSection::Advanced,
+        s => s,
+    }
+}
+
+/// The sections a page shows, top to bottom.
+fn sections_on(page: SettingsSection) -> &'static [SettingsSection] {
+    match page {
+        SettingsSection::Playback => &[SettingsSection::Playback, SettingsSection::Audio],
+        SettingsSection::Feeds => &[SettingsSection::Feeds, SettingsSection::Downloads],
+        SettingsSection::Privacy => &[SettingsSection::Privacy, SettingsSection::Network],
+        SettingsSection::Advanced => &[SettingsSection::Advanced, SettingsSection::Alpha],
+        SettingsSection::Appearance => &[SettingsSection::Appearance],
+        SettingsSection::Sync => &[SettingsSection::Sync],
+        _ => &[SettingsSection::About],
+    }
+}
+
+fn section_body(app: &App, sec: SettingsSection) -> El {
+    match sec {
         SettingsSection::Appearance => appearance(app),
         SettingsSection::Playback => playback(app),
         SettingsSection::Feeds => feeds(app),
@@ -126,20 +157,58 @@ pub fn view(app: &App, cx: &mut Cx<App>, section: SettingsSection) -> El {
         SettingsSection::Advanced => system::advanced(app),
         SettingsSection::Alpha => about::alpha(app),
         SettingsSection::About => about::view(app),
-    };
-    let label = SECTIONS
+    }
+}
+
+fn section_label(sec: SettingsSection) -> &'static str {
+    SECTIONS
         .iter()
-        .find(|(s, _)| *s == section)
+        .find(|(s, _)| *s == sec)
+        .map(|(_, l)| *l)
+        .unwrap_or("Settings")
+}
+
+pub fn view(app: &App, cx: &mut Cx<App>, section: SettingsSection) -> El {
+    let t = &app.theme;
+    let page = page_of(section);
+    let mut nav = col().w(232.0).gap(2.0).child(
+        text("Settings")
+            .font(ty::H1)
+            .color(t.text)
+            .px(14.0)
+            .pb(14.0),
+    );
+    let mut tabs = col().w_full().gap(2.0).role("tablist").focus_group();
+    for (sec, label) in PAGES {
+        tabs = tabs.child(nav_row(t, sec, label, sec == page));
+    }
+    nav = nav.child(tabs);
+
+    let label = PAGES
+        .iter()
+        .find(|(s, _)| *s == page)
         .map(|(_, l)| *l)
         .unwrap_or("Settings");
-    let panel = col()
-        .key(format!("st-panel-{section:?}"))
+    let parts = sections_on(page);
+    let mut panel = col()
+        .key(format!("st-panel-{page:?}"))
         .w_full()
         .max_w(760.0)
         .gap(22.0)
         .transition(Transition::blur_replace())
-        .child(widgets::page_title(t, label, Some(blurb(section))))
-        .child(body);
+        .child(widgets::page_title(t, label, Some(blurb(page))));
+    for (i, sec) in parts.iter().enumerate() {
+        if i > 0 {
+            panel = panel.child(
+                text(section_label(*sec))
+                    .font(ty::H2)
+                    .color(t.text)
+                    .pt(18.0)
+                    .key(format!("st-part-{sec:?}")),
+            );
+        }
+        panel = panel.child(section_body(app, *sec));
+    }
     let scroll = col()
         .key("st-scroll")
         .grow(1.0)
@@ -175,14 +244,14 @@ fn feeds(app: &App) -> El {
 fn blurb(sec: SettingsSection) -> &'static str {
     match sec {
         SettingsSection::Appearance => "Themes, card details and visual effects.",
-        SettingsSection::Playback => "Quality, resume, SponsorBlock and seeking.",
-        SettingsSection::Feeds => "What Home, Music and search leave out.",
-        SettingsSection::Sync => "Your Vidcue server: devices, and what syncs between them.",
+        SettingsSection::Playback => "Quality, resume, SponsorBlock, equalizer and colour grade.",
+        SettingsSection::Feeds => "What feeds leave out, and where downloads go.",
+        SettingsSection::Sync => "Devices on your Vidcue account, and what syncs between them.",
         SettingsSection::Audio => "Equalizer curves and the video colour grade.",
         SettingsSection::Downloads => "Where files go and how they are made.",
         SettingsSection::Network => "Proxy, radio directories and custom stations.",
-        SettingsSection::Privacy => "History and the data Vidcue keeps on this computer.",
-        SettingsSection::Advanced => "Playback backend, JavaScript runtime and state folders.",
+        SettingsSection::Privacy => "History, local data, proxy and radio directories.",
+        SettingsSection::Advanced => "Backends, JavaScript runtime, folders and experiments.",
         SettingsSection::Alpha => "Experimental features that may change or disappear.",
         SettingsSection::About => "Version, updates, shortcuts and credits.",
     }
@@ -210,7 +279,7 @@ fn nav_row(t: &Theme, sec: SettingsSection, label: &'static str, selected: bool)
         .focusable(true)
         .cursor(rune::Cursor::Pointer)
         .on_press(move |s: &mut App| {
-            if s.route != Route::Settings(sec) {
+            if page_of_route(&s.route) != Some(sec) {
                 s.route = Route::Settings(sec);
                 s.menu = None;
                 if sec == SettingsSection::Advanced {
@@ -220,6 +289,13 @@ fn nav_row(t: &Theme, sec: SettingsSection, label: &'static str, selected: bool)
         });
     r.child(icon(icon_for(sec), 18.0).color(if selected { t.accent } else { fg }))
         .child(text(label).font(ty::BODY_STRONG).color(fg))
+}
+
+fn page_of_route(r: &Route) -> Option<SettingsSection> {
+    match r {
+        Route::Settings(s) => Some(page_of(*s)),
+        _ => None,
+    }
 }
 
 // ---- shared builders ----
@@ -1001,6 +1077,13 @@ mod tests {
             assert!(!l.is_empty());
             let _ = icon_for(s);
             assert!(!blurb(s).is_empty());
+            // Every section is reachable: its page is listed and shows it.
+            let page = page_of(s);
+            assert!(PAGES.iter().any(|(p, _)| *p == page), "{s:?}");
+            assert!(sections_on(page).contains(&s), "{s:?}");
+        }
+        for (p, _) in PAGES {
+            assert_eq!(page_of(p), p);
         }
     }
 

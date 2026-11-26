@@ -329,31 +329,6 @@ pub fn empty_state(t: &Theme, glyph: &'static Icon, title: &str, body: &str) -> 
         )
 }
 
-pub fn error_state(t: &Theme, title: &str, body: &str) -> El {
-    col()
-        .w_full()
-        .py(56.0)
-        .gap(12.0)
-        .center()
-        .transition(Transition::scale(0.96))
-        .child(
-            el().size(64.0, 64.0)
-                .radius(32.0)
-                .fill(t.error.alpha(0.14))
-                .center()
-                .child(icon(&ic::WARNING, 28.0).color(t.error)),
-        )
-        .child(text(title).font(ty::H3).color(t.text))
-        .child(
-            text(body)
-                .font(ty::BODY)
-                .color(t.muted)
-                .max_w(520.0)
-                .wrap()
-                .align(rune::Align::Center),
-        )
-}
-
 /// A soft pulse for loading placeholders.
 pub const PULSE: Cycle = Cycle {
     period: 1.4,
@@ -703,7 +678,10 @@ pub fn media_card(app: &App, m: &Media, cx: &CardCtx) -> El {
                 .transition(Transition::opacity()),
         );
     }
-    if let Some(d) = duration_text(m).filter(|_| app.config.card_info.duration) {
+    // Every station is live, so a badge on each would only repeat itself down the grid.
+    if let Some(d) =
+        duration_text(m).filter(|_| app.config.card_info.duration && m.kind != MediaKind::Station)
+    {
         let live = m.live;
         art = art.child(el().pin(None, None, Some(8.0), Some(8.0)).child(badge(
             &d,
@@ -741,22 +719,43 @@ pub fn media_card(app: &App, m: &Media, cx: &CardCtx) -> El {
     art = art.child(more);
 
     let title = text(&m.title).font(ty::TITLE).color(t.text).max_lines(2);
-    let meta = meta_parts(app, m, false);
-    let mut words = col().gap(4.0).w_full().shrink().child(title);
-    if !meta.is_empty() {
-        words = words.child(text(meta).font(ty::SMALL).color(t.muted).max_lines(1));
-    }
-    if app.config.card_info.upload_date
-        && !m.live
-        && let Some(age) = upload_age(m)
-    {
-        words = words.child(
-            row()
-                .gap(5.0)
-                .center_y()
-                .child(icon(&ic::CLOCK, 12.0).color(t.faint))
-                .child(text(age).font(ty::SMALL).color(t.muted).max_lines(1)),
-        );
+    let mut words = col().gap(3.0).w_full().shrink().child(title);
+    if m.kind == MediaKind::Video && !m.collection() {
+        // YouTube's two muted lines: the channel, then "978K views · 3 days ago".
+        let info = &app.config.card_info;
+        if info.channel && !m.creator.is_empty() {
+            words = words.child(text(&m.creator).font(ty::SMALL).color(t.muted).max_lines(1));
+        }
+        let mut stats: Vec<String> = Vec::new();
+        if info.views {
+            if !m.views_text.is_empty() {
+                stats.push(m.views_text.clone());
+            } else if let Some(v) = m.view_count {
+                stats.push(format!("{} views", count(v)));
+            }
+        }
+        if info.upload_date
+            && !m.live
+            && let Some(age) = upload_age(m)
+        {
+            stats.push(age);
+        }
+        if info.section && !m.section.is_empty() {
+            stats.push(m.section.clone());
+        }
+        if !stats.is_empty() {
+            words = words.child(
+                text(stats.join(" · "))
+                    .font(ty::SMALL)
+                    .color(t.muted)
+                    .max_lines(1),
+            );
+        }
+    } else {
+        let meta = meta_parts(app, m, true);
+        if !meta.is_empty() {
+            words = words.child(text(meta).font(ty::SMALL).color(t.muted).max_lines(1));
+        }
     }
     if app.config.card_info.description && !m.description.is_empty() {
         words = words.child(
@@ -941,9 +940,52 @@ pub fn media_row(app: &App, m: &Media, key: &str, trailing: Option<El>) -> El {
 /// Music's album pages: number (a play mark on hover) and art, title, the artist in its own
 /// column on wide pages, hover actions, then the duration right-aligned in a fixed column so
 /// every row's numbers line up. `width` is the list's inner width.
+/// Column geometry shared by `track_row` and `track_header`: whether the artist gets its own
+/// column, and the title column's width. The title column takes a fixed share of the row
+/// (capped), so the artist column starts at the same x on every row and never drifts half a
+/// window away from the titles on wide screens.
+fn track_cols(width: f32) -> (bool, f32) {
+    let wide = width >= 860.0;
+    (wide, ((width - 260.0) * 0.55).clamp(220.0, 460.0))
+}
+
+/// The column labels above a track list: #, Title, Artist and a clock over the durations.
+pub fn track_header(app: &App, width: f32) -> El {
+    let t = &app.theme;
+    let (wide, title_w) = track_cols(width);
+    let label = |s: &str| text(s).font(ty::SMALL_STRONG).color(t.faint);
+    let mut r = row()
+        .key("track-header")
+        .w_full()
+        .h(36.0)
+        .px(10.0)
+        .gap(14.0)
+        .center_y()
+        .child(el().w(28.0).center().child(label("#")))
+        .child(el().w(44.0))
+        .child(if wide {
+            el().w(title_w).child(label("Title"))
+        } else {
+            el().grow(1.0).child(label("Title"))
+        });
+    if wide {
+        r = r.child(el().grow(1.0).shrink().min_w(0.0).child(label("Artist")));
+    }
+    col()
+        .w_full()
+        .child(
+            r.child(el().w(76.0)).child(
+                el().w(52.0)
+                    .items_end()
+                    .child(icon(&ic::CLOCK, 14.0).color(t.faint)),
+            ),
+        )
+        .child(el().mx(10.0).h(1.0).fill(t.hairline))
+}
+
 pub fn track_row(app: &App, m: &Media, index: usize, key: &str, width: f32) -> El {
     let t = &app.theme;
-    let wide = width >= 860.0;
+    let (wide, title_w) = track_cols(width);
     let playing = app
         .player
         .now
@@ -994,7 +1036,13 @@ pub fn track_row(app: &App, m: &Media, index: usize, key: &str, width: f32) -> E
                 .group_opacity(0.0, 1.0)
                 .child(icon(&ic::PLAY, 15.0).color(t.text)),
         );
-    let mut title = col().grow(1.0).shrink().min_w(0.0).gap(2.0).child(
+    let mut title = if wide {
+        col().w(title_w)
+    } else {
+        col().grow(1.0).shrink().min_w(0.0)
+    }
+    .gap(2.0)
+    .child(
         text(&m.title)
             .font(ty::BODY_STRONG)
             .color(if playing { t.accent } else { t.text })
@@ -1028,13 +1076,11 @@ pub fn track_row(app: &App, m: &Media, index: usize, key: &str, width: f32) -> E
         .child(art)
         .child(title);
     if wide {
-        let col_w = (width * 0.26).clamp(160.0, 300.0);
         r = r.child(
-            text(second)
-                .font(ty::BODY)
-                .color(t.muted)
-                .max_lines(1)
-                .w(col_w),
+            el().grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .child(text(second).font(ty::BODY).color(t.muted).max_lines(1)),
         );
     }
     let saved = app.saved_urls.contains(&m.url);
@@ -1157,6 +1203,60 @@ pub fn dock_inset(app: &App) -> f32 {
     } else {
         32.0
     }
+}
+
+/// The gap between grid tiles, across and down the page.
+pub const GRID_GAP: f32 = 16.0;
+
+/// A grid tile's shape: video thumbnails (16:9) or square music, album and station art.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Aspect {
+    Wide,
+    Square,
+}
+
+impl Aspect {
+    /// The narrowest a tile may get before the grid drops a column.
+    pub const fn min_width(self) -> f32 {
+        match self {
+            Aspect::Wide => 260.0,
+            Aspect::Square => 176.0,
+        }
+    }
+}
+
+/// The one grid rule every page uses: as many columns as fit tiles at least the aspect's
+/// minimum wide, with [`GRID_GAP`] between them; then the tiles stretch so the row fills `w`
+/// exactly, so no grid leaves a ragged right edge. Returns the column count and tile width.
+pub fn grid_cols(w: f32, aspect: Aspect) -> (usize, f32) {
+    grid_fit(w, aspect.min_width())
+}
+
+/// [`grid_cols`] with an explicit minimum (the dense-cards setting narrows video tiles).
+pub fn grid_fit(w: f32, min: f32) -> (usize, f32) {
+    let w = w.max(min);
+    let cols = ((w + GRID_GAP) / (min + GRID_GAP)).floor().max(1.0) as usize;
+    let tile = (w - GRID_GAP * (cols as f32 - 1.0)) / cols as f32;
+    (cols, tile)
+}
+
+/// A fade at the foot of a scrolling page while the capsule player floats over it: content
+/// dissolves into the page colour before it reaches the capsule, instead of peeking around it.
+/// Pin it as the last child of the page's container; it takes no input.
+pub fn dock_scrim(app: &App) -> El {
+    if app.player.now.is_none() || app.route == crate::app::Route::Watch {
+        return el().key("dock-scrim");
+    }
+    let bg = app.theme.bg;
+    // A fade down to the capsule's middle, then solid page colour beside and under it, so
+    // nothing reads in the strips either side of the capsule.
+    let solid = sz::DOCK / 2.0 + sz::DOCK_GAP;
+    col()
+        .key("dock-scrim")
+        .pin(Some(0.0), None, Some(0.0), Some(0.0))
+        .h(solid + sz::DOCK / 2.0 + 56.0)
+        .child(el().w_full().grow(1.0).gradient(bg.alpha(0.0), bg))
+        .child(el().w_full().h(solid).fill(bg))
 }
 
 /// Toasts, bottom-centre, stacked. While the capsule player is up it draws them itself,
@@ -1293,6 +1393,31 @@ pub fn value_row(_t: &Theme, glyph: &'static Icon, label: &str, value: &str) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grids_fill_the_width_with_tiles_no_narrower_than_their_minimum() {
+        for w in [300.0, 640.0, 1000.0, 1176.0, 1376.0, 2000.0] {
+            for aspect in [Aspect::Wide, Aspect::Square] {
+                let (cols, tile) = grid_cols(w, aspect);
+                assert!(cols >= 1);
+                assert!(tile >= aspect.min_width() - 0.01, "{w} {aspect:?} {tile}");
+                let used = cols as f32 * tile + (cols as f32 - 1.0) * GRID_GAP;
+                assert!(
+                    (used - w.max(aspect.min_width())).abs() < 0.01,
+                    "{w} {used}"
+                );
+                // One more column would make tiles narrower than the minimum.
+                let more = (w - GRID_GAP * cols as f32) / (cols as f32 + 1.0);
+                assert!(
+                    more < aspect.min_width(),
+                    "{w} {aspect:?} could fit {}",
+                    cols + 1
+                );
+            }
+        }
+        assert_eq!(grid_cols(1176.0, Aspect::Wide).0, 4);
+        assert_eq!(grid_cols(1176.0, Aspect::Square).0, 6);
+    }
 
     #[test]
     fn upload_ages_read_like_android_cards() {

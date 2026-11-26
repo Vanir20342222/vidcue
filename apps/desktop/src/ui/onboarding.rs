@@ -12,6 +12,9 @@ use crate::icons as ic;
 use crate::theme::{Theme, sz, ty};
 use crate::ui::widgets::{Kind, button, chip, setting_row, switch};
 
+const TILE_W: f32 = 92.0;
+const TILE_GAP: f32 = (680.0 - 7.0 * TILE_W) / 6.0;
+
 pub const STEPS: [&str; 5] = ["Welcome", "Look and feel", "Playback", "Account", "Ready"];
 const QUALITIES: [(&str, &str); 6] = [
     ("best", "Best"),
@@ -73,7 +76,7 @@ pub fn view(app: &App, _cx: &mut Cx<App>, step: usize) -> El {
     let mut card = col()
         .key("ob-card")
         .w(760.0)
-        .h(520.0)
+        .h(568.0)
         .radius(r)
         .clip_rounded(r)
         .fill(t.surface.alpha(0.94))
@@ -245,31 +248,31 @@ fn swatch(app: &App, name: &str, palette: Option<&vidcue_core::theme::Palette>) 
     let name_owned = name.to_owned();
     let face = match preview {
         Some(p) => el()
-            .size(64.0, 40.0)
+            .size(80.0, 48.0)
             .radius(12.0)
             .fill(p.bg)
             .border(1.0, t.border)
             .clip_rounded(12.0)
             .child(
-                el().absolute(10.0, 10.0)
-                    .size(30.0, 6.0)
+                el().absolute(12.0, 12.0)
+                    .size(36.0, 7.0)
                     .radius(3.0)
                     .fill(p.text.alpha(0.8)),
             )
             .child(
-                el().absolute(10.0, 20.0)
-                    .size(20.0, 6.0)
+                el().absolute(12.0, 24.0)
+                    .size(24.0, 7.0)
                     .radius(3.0)
                     .fill(p.muted),
             )
             .child(
-                el().absolute(40.0, 23.0)
-                    .size(16.0, 10.0)
+                el().absolute(52.0, 28.0)
+                    .size(18.0, 11.0)
                     .radius(5.0)
                     .fill(p.accent),
             ),
         None => el()
-            .size(64.0, 40.0)
+            .size(80.0, 48.0)
             .radius(12.0)
             .fill(t.raised)
             .border(1.0, t.border)
@@ -284,7 +287,7 @@ fn swatch(app: &App, name: &str, palette: Option<&vidcue_core::theme::Palette>) 
         .child(face);
     col()
         .key(format!("ob-theme-{name}"))
-        .w(84.0)
+        .w(TILE_W)
         .gap(4.0)
         .items_center()
         .py(4.0)
@@ -305,7 +308,7 @@ fn swatch(app: &App, name: &str, palette: Option<&vidcue_core::theme::Palette>) 
             text(crate::themes::label(name))
                 .font(if on { ty::SMALL_STRONG } else { ty::SMALL })
                 .color(if on { t.text } else { t.muted })
-                .w(80.0)
+                .w(TILE_W - 4.0)
                 .align(rune::Align::Center)
                 .wrap(),
         )
@@ -313,7 +316,8 @@ fn swatch(app: &App, name: &str, palette: Option<&vidcue_core::theme::Palette>) 
 
 fn look(app: &App) -> El {
     let t = &app.theme;
-    let mut swatches = row().w_full().gap(4.0).flex_wrap();
+    // Seven tiles per row fill the card's 680-pt content width exactly.
+    let mut swatches = row().w_full().gaps(10.0, TILE_GAP).flex_wrap();
     for (name, palette) in crate::themes::pickable() {
         swatches = swatches.child(swatch(app, name, palette.as_ref()));
     }

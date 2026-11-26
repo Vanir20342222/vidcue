@@ -5,7 +5,7 @@ use rune::{
     Align, Cx, El, ScrollPos, Side, Transition, Tx, col, el, icon, row, spacer, text, text_input,
 };
 
-use crate::app::{App, Route, SearchScope, Tab};
+use crate::app::{App, MenuAction, MenuItem, Route, SearchScope, Tab};
 use crate::icons as ic;
 use crate::theme::{sz, ty};
 use crate::ui::widgets::icon_button;
@@ -25,38 +25,57 @@ pub fn view(app: &App, _cx: &mut Cx<App>) -> El {
         .on_press(|s: &mut App| s.go_forward())
         .dim(if app.forward.is_empty() { 0.35 } else { 1.0 });
 
-    let placeholder = match app.search_scope() {
+    let scope = app.search_scope();
+    let placeholder = match scope {
         SearchScope::Catalog(Tab::Radio) => "Search radio stations",
         SearchScope::Catalog(Tab::Music) => "Search songs, albums and artists",
         SearchScope::Catalog(Tab::Home) => "Search videos, or paste a YouTube link",
         SearchScope::Movies => "Search films and series",
+        SearchScope::Saved => "Filter what you saved",
     };
-    let field = text_input(&app.search, ty::BODY)
-        .single_line()
-        .placeholder(placeholder, t.muted)
-        .on_edit(|s: &mut App| &mut s.search)
-        .on_submit(|s: &mut App, tx: &mut Tx| {
-            let q = s.search.text.clone();
-            s.search_submit(&q);
-            tx.blur();
-        })
-        .color(t.text)
-        .grow(1.0)
-        .label("Search");
+    // On Saved the field filters the page as you type (the page has no field of its own);
+    // every other scope searches on Return.
+    let saved = scope == SearchScope::Saved;
+    let edit = if saved {
+        &app.library.filter
+    } else {
+        &app.search
+    };
+    let field = if saved {
+        text_input(&app.library.filter, ty::BODY)
+            .key("search-saved")
+            .on_edit(|s: &mut App| &mut s.library.filter)
+    } else {
+        text_input(&app.search, ty::BODY)
+            .key("search-field")
+            .on_edit(|s: &mut App| &mut s.search)
+    }
+    .single_line()
+    .placeholder(placeholder, t.muted)
+    .on_submit(|s: &mut App, tx: &mut Tx| {
+        let q = s.search.text.clone();
+        s.search_submit(&q);
+        tx.blur();
+    })
+    .color(t.text)
+    .grow(1.0)
+    .label(if saved { "Filter saved" } else { "Search" });
+    let focused = edit.focused;
     let mut search = row()
         .key("search")
         .h(40.0)
         .w(560.0)
         .max_w(560.0)
         .shrink()
-        .px(14.0)
+        .pl(5.0)
+        .pr(14.0)
         .gap(10.0)
         .center_y()
         .radius(sz::R_PILL)
         // A frosted, near-opaque field: it sits over artwork washes, so a faint tint of the
         // text colour is not enough to keep the hint readable on light palettes.
         .backdrop_blur(18.0)
-        .fill(if app.search.focused {
+        .fill(if focused {
             t.overlay
         } else if t.dark {
             t.raised.alpha(0.72)
@@ -65,16 +84,17 @@ pub fn view(app: &App, _cx: &mut Cx<App>) -> El {
         })
         .border(
             1.0,
-            if app.search.focused {
+            if focused {
                 t.text.alpha(0.28)
             } else {
                 t.border
             },
         )
         .motion(rune::tok::motion::SNAP)
+        .child(scope_chip(app, scope))
         .child(icon(&ic::SEARCH, 17.0).color(t.muted))
         .child(field);
-    if !app.search.text.is_empty() {
+    if !edit.text.is_empty() {
         search = search.child(
             el().size(24.0, 24.0)
                 .radius(12.0)
@@ -83,7 +103,13 @@ pub fn view(app: &App, _cx: &mut Cx<App>) -> El {
                 .role("button")
                 .label("Clear search")
                 .cursor(rune::Cursor::Pointer)
-                .on_press(|s: &mut App| s.search.clear())
+                .on_press(move |s: &mut App| {
+                    if saved {
+                        s.library.filter.clear()
+                    } else {
+                        s.search.clear()
+                    }
+                })
                 .child(icon(&ic::CLOSE, 13.0).color(t.muted)),
         );
     }
@@ -168,11 +194,72 @@ pub fn view(app: &App, _cx: &mut Cx<App>) -> El {
         )
         .child(bar);
     if app.search.focused
+        && !saved
         && let Some(recents) = recents(app)
     {
         layer = layer.child(recents);
     }
     layer
+}
+
+/// The scopes the chip offers here: the catalogs, Movies when it is on, and Saved on the
+/// Saved page.
+fn scopes(app: &App) -> Vec<SearchScope> {
+    let mut v = Vec::new();
+    if app.route == Route::Library(crate::app::LibraryTab::Saved) {
+        v.push(SearchScope::Saved);
+    }
+    v.extend([
+        SearchScope::Catalog(Tab::Home),
+        SearchScope::Catalog(Tab::Music),
+        SearchScope::Catalog(Tab::Radio),
+    ]);
+    if app.prefs.alpha_movies {
+        v.push(SearchScope::Movies);
+    }
+    v
+}
+
+/// What the field searches, shown and picked at its left edge.
+fn scope_chip(app: &App, scope: SearchScope) -> El {
+    let t = &app.theme;
+    let items: Vec<MenuItem> = scopes(app)
+        .into_iter()
+        .map(|s| MenuItem {
+            label: s.label().into(),
+            icon: Some(match s {
+                SearchScope::Catalog(Tab::Home) => &ic::HOME,
+                SearchScope::Catalog(Tab::Music) => &ic::MUSIC,
+                SearchScope::Catalog(Tab::Radio) => &ic::RADIO,
+                SearchScope::Movies => &ic::FILM,
+                SearchScope::Saved => &ic::BOOKMARK,
+            }),
+            action: MenuAction::SearchScope(s),
+            checked: s == scope,
+        })
+        .collect();
+    let label = format!("Search in: {}", scope.label());
+    row()
+        .key("search-scope")
+        .h(30.0)
+        .pl(12.0)
+        .pr(8.0)
+        .gap(4.0)
+        .center_y()
+        .radius(sz::R_PILL)
+        .fill(t.hover)
+        .hover(t.overlay)
+        .press_scale(0.96)
+        .role("button")
+        .label(label.as_str())
+        .help(label.as_str())
+        .focusable(true)
+        .cursor(rune::Cursor::Pointer)
+        .on_press(move |s: &mut App| {
+            crate::ui::widgets::open_menu(s, "search-scope".into(), items.clone())
+        })
+        .child(text(scope.label()).font(ty::BODY_STRONG).color(t.text))
+        .child(icon(&ic::DOWN, 13.0).color(t.muted))
 }
 
 fn recents(app: &App) -> Option<El> {

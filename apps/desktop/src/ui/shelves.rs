@@ -15,7 +15,7 @@ use crate::icons as ic;
 use crate::theme::{sz, ty};
 use crate::ui::widgets::{self, CardCtx};
 
-const GAP: f32 = 20.0;
+const GAP: f32 = widgets::GRID_GAP;
 /// Rows in a Quick picks column.
 const PICK_ROWS: usize = 4;
 
@@ -71,6 +71,16 @@ pub fn group(route: &FeedRoute, items: &[Media]) -> Option<Vec<Shelf>> {
         if s.title.is_empty() {
             s.title = "More for you".into();
         }
+    }
+    // Music opens on what you already play: "Listen again" (YouTube Music builds it from your
+    // history, so it only exists once there is some) leads, then Quick picks and the rest.
+    if route.tab == Tab::Music
+        && let Some(i) = shelves
+            .iter()
+            .position(|s| s.title.eq_ignore_ascii_case("listen again"))
+    {
+        let s = shelves.remove(i);
+        shelves.insert(0, s);
     }
     Some(shelves)
 }
@@ -144,7 +154,7 @@ fn heading(app: &App, route: &FeedRoute, shelf: &Shelf, scroll_key: &str, step: 
         .center_y()
         .child(
             text(&shelf.title)
-                .font(ty::H2)
+                .font(ty::SHELF)
                 .color(t.text)
                 .truncate()
                 .shrink(),
@@ -223,8 +233,9 @@ pub fn shelf_row(app: &App, route: &FeedRoute, shelf: &Shelf, index: usize, widt
         )
 }
 
-/// Card width for a carousel: YouTube Music fits five or six squares; videos keep YouTube's
-/// roughly 300 pt cards.
+/// Card width for a carousel: the same tile as the page grid (the shared rule in
+/// [`widgets::grid_cols`]), so a shelf's cards line up with the grid under "Show all" and with
+/// every other grid in the app. Music shelves are square; video shelves keep 16:9.
 fn card_width(tab: Tab, items: &[Media], inner: f32) -> f32 {
     let square = items.iter().any(|m| {
         matches!(
@@ -232,10 +243,12 @@ fn card_width(tab: Tab, items: &[Media], inner: f32) -> f32 {
             MediaKind::Album | MediaKind::Artist | MediaKind::Station | MediaKind::Song
         )
     }) || tab == Tab::Music;
-    let min = if square { 180.0 } else { 290.0 };
-    let n = ((inner + GAP) / (min + GAP)).floor().max(1.0);
-    // A slice of the next card shows, so the row reads as one to scroll.
-    ((inner - GAP * (n - 1.0)) / (n + 0.25)).floor()
+    let aspect = if square {
+        widgets::Aspect::Square
+    } else {
+        widgets::Aspect::Wide
+    };
+    widgets::grid_cols(inner, aspect).1
 }
 
 fn carousel(
@@ -390,7 +403,7 @@ pub fn open_heading(app: &App, route: &FeedRoute, title: &str) -> El {
                     s.scratch.remove(&k);
                 }),
         )
-        .child(text(title).font(ty::H2).color(t.text).truncate())
+        .child(text(title).font(ty::SHELF).color(t.text).truncate())
         .fill(Color::TRANSPARENT)
 }
 
@@ -417,11 +430,15 @@ mod tests {
         ];
         let home = FeedRoute::root(Tab::Music);
         let shelves = group(&home, &items).expect("shelves");
+        // Music leads with "Listen again"; the rest keep the feed's order.
         assert_eq!(
             shelves.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(),
-            ["Quick picks", "Listen again", "More for you"]
+            ["Listen again", "Quick picks", "More for you"]
         );
-        assert!(shelves[0].songs() && !shelves[1].songs());
+        assert!(!shelves[0].songs() && shelves[1].songs());
+        // Home keeps the provider's order.
+        let home_tab = group(&FeedRoute::root(Tab::Home), &items).expect("shelves");
+        assert_eq!(home_tab[0].title, "Quick picks");
         // Video searches stay a grid (music searches group by kind; see below).
         let search = FeedRoute {
             tab: Tab::Home,
@@ -457,10 +474,14 @@ mod tests {
     }
 
     #[test]
-    fn carousels_show_a_slice_of_the_next_card() {
-        let w = card_width(Tab::Music, &[m("a", MediaKind::Album, 1)], 1100.0);
-        let n = (1100.0 + GAP) / (w + GAP);
-        assert!(n.fract() > 0.05, "{n}");
-        assert!(w >= 150.0);
+    fn carousel_cards_are_the_grid_tile() {
+        let inner = 1100.0;
+        let w = card_width(Tab::Music, &[m("a", MediaKind::Album, 1)], inner);
+        assert_eq!(w, widgets::grid_cols(inner, widgets::Aspect::Square).1);
+        // A page of cards fills the row exactly, so the arrows page by whole cards.
+        let n = (inner + GAP) / (w + GAP);
+        assert!((n - n.round()).abs() < 0.01, "{n}");
+        let v = card_width(Tab::Home, &[m("v", MediaKind::Video, 1)], inner);
+        assert_eq!(v, widgets::grid_cols(inner, widgets::Aspect::Wide).1);
     }
 }

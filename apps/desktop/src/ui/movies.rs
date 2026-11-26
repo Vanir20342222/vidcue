@@ -1,5 +1,5 @@
 //! Movies (alpha): a cinematic page over the Cinecat backend. A full-bleed hero for the featured
-//! title, rows of poster cards, TMDB search results (from the top bar), a collapsed "Open by TMDB id" footer, and a
+//! title, rows of poster cards, search results (from the top bar), an "Open by TMDB ID" panel, and a
 //! frosted detail sheet with the season/episode picker and the provider check list.
 
 use rune::{Color, Cx, Cycle, El, ScrollSpec, SurfaceFit, Transition, col, el, icon, row, text};
@@ -30,30 +30,24 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
     if !app.prefs.alpha_notice_accepted {
         body = body.child(notice(app));
     } else {
+        if m.id_open {
+            body = body.child(finder(app));
+        }
+        // Search runs with or without a TMDB key (the catalog answers without one), so its
+        // state always shows first, right under the header.
+        if m.searching || m.searched.is_some() || m.search_error.is_some() {
+            body = body.child(search_row(app));
+        }
         body = body.child(hero(app, width));
         let keyed = !app.prefs.tmdb_key.trim().is_empty();
         if keyed {
-            if m.searching || m.searched.is_some() || m.search_error.is_some() {
-                body = body.child(search_row(app));
-            }
             body = body.child(trending_row(app));
         }
         body = body.child(poster_row(app, "shelf", "Curated picks", None, &m.shelf));
         if !keyed {
-            body = body.child(
-                row()
-                    .px(sz::PAGE_PAD)
-                    .gap(10.0)
-                    .center_y()
-                    .child(icon(&ic::KEY, 16.0).color(app.theme.faint))
-                    .child(
-                        text("Add a TMDB key in Settings → Alpha for posters, trending and search")
-                            .font(ty::SMALL)
-                            .color(app.theme.muted),
-                    ),
-            );
+            body = body.child(key_hint(app));
         }
-        body = body.child(finder(app)).child(footnote(app));
+        body = body.child(footnote(app));
     }
     let scroller = col()
         .key("movies-scroll")
@@ -75,26 +69,67 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
 
 fn header(app: &App) -> El {
     let t = &app.theme;
-    row()
+    let mut r = row()
+        .w_full()
         .px(sz::PAGE_PAD)
         .gap(12.0)
         .center_y()
-        .child(text("Movies").font(ty::H1).color(t.text))
-        .child(crate::ui::sidebar::alpha_badge_for(t))
+        .child(text("Movies").font(ty::H1).color(t.text).grow(1.0));
+    if app.prefs.alpha_notice_accepted {
+        let open = app.movies.id_open;
+        r = r.child(
+            button(
+                t,
+                "Open by TMDB ID",
+                Some(if open { &ic::UP } else { &ic::KEY }),
+                if open { Kind::Secondary } else { Kind::Ghost },
+            )
+            .key("mv-id-toggle")
+            .label(if open {
+                "Hide Open by TMDB ID"
+            } else {
+                "Open by TMDB ID"
+            })
+            .on_press(|s: &mut App| s.movies.id_open = !s.movies.id_open),
+        );
+    }
+    r
+}
+
+/// Without a TMDB key: one quiet line saying what a key adds.
+fn key_hint(app: &App) -> El {
+    let t = &app.theme;
+    row()
+        .w_full()
+        .px(sz::PAGE_PAD)
+        .gap(10.0)
+        .center_y()
+        .child(icon(&ic::KEY, 15.0).color(t.faint))
+        .child(
+            text("Add a TMDB key in Settings → Advanced & labs for trending titles and richer search.")
+                .font(ty::SMALL)
+                .color(t.muted)
+                .grow(1.0)
+                .shrink()
+                .wrap(),
+        )
 }
 
 /// The alpha disclaimer, once, quietly, at the foot of the page.
 fn footnote(app: &App) -> El {
     let t = &app.theme;
     row()
+        .w_full()
         .px(sz::PAGE_PAD)
         .gap(8.0)
         .center_y()
         .child(icon(&ic::INFO, 14.0).color(t.faint))
         .child(
-            text("Streams come from third-party providers through Cinecat; titles may not play.")
+            text("Alpha. Streams come from third-party providers through Cinecat; titles may not play.")
                 .font(ty::SMALL)
                 .color(t.faint)
+                .grow(1.0)
+                .shrink()
                 .wrap(),
         )
 }
@@ -201,16 +236,12 @@ fn poster_card(app: &App, row_id: &str, i: usize, title: &Title) -> El {
                         .child(icon(&ic::PLAY, 20.0).color(Color::WHITE)),
                 ),
         );
-    let meta = if !title.year.is_empty() {
-        title.year.clone()
-    } else if title.tv {
-        "Series".into()
-    } else {
-        "Film".into()
-    };
-    let meta = match (title.tv, title.season, title.episode) {
-        (true, Some(s), Some(e)) if title.year.is_empty() => format!("Series · S{s}E{e}"),
-        _ => meta,
+    // The year is the only line a card needs; a series says so when it has no year.
+    let meta = match (title.year.is_empty(), title.tv, title.season, title.episode) {
+        (false, _, _, _) => title.year.clone(),
+        (true, true, Some(s), Some(e)) => format!("Series · S{s}E{e}"),
+        (true, true, _, _) => "Series".into(),
+        _ => String::new(),
     };
     let (open, rid) = (title.clone(), row_id.to_owned());
     col()
@@ -245,7 +276,10 @@ fn poster_card(app: &App, row_id: &str, i: usize, title: &Title) -> El {
                         .max_lines(2),
                 );
             }
-            caption.child(text(meta).font(ty::SMALL).color(t.muted).max_lines(1))
+            if !meta.is_empty() {
+                caption = caption.child(text(meta).font(ty::SMALL).color(t.muted).max_lines(1));
+            }
+            caption
         })
 }
 
@@ -444,7 +478,7 @@ fn hero(app: &App, width: f32) -> El {
                 ),
         );
     }
-    let meta = tmdb::meta_text(&f);
+    let meta = hero_meta(&f);
     let (play, more) = (f.clone(), f.clone());
     let mut words = col()
         .pin(Some(40.0), None, None, Some(36.0))
@@ -468,7 +502,7 @@ fn hero(app: &App, width: f32) -> El {
                 .font(ty::BODY)
                 .color(Color::WHITE.alpha(0.85))
                 .wrap()
-                .max_lines(3),
+                .max_lines(2),
         );
     }
     words = words.child(
@@ -499,44 +533,37 @@ fn hero(app: &App, width: f32) -> El {
         .transition(Transition::scale(0.98))
 }
 
+/// Year · runtime · rating · genres; "Series" leads only for a series.
+fn hero_meta(f: &Title) -> String {
+    let full = tmdb::meta_text(f);
+    if f.tv {
+        full
+    } else {
+        full.strip_prefix("Film · ")
+            .or_else(|| full.strip_prefix("Film"))
+            .unwrap_or(&full)
+            .to_owned()
+    }
+}
+
 // ---- search and open by id ----
 
-/// "Open by TMDB id": a collapsed footer, for people who already know the id.
+/// "Open by TMDB ID": a small panel under the header, opened from the header button.
 fn finder(app: &App) -> El {
     let t = &app.theme;
     let m = &app.movies;
-    let open = m.id_open;
-    let toggle = row()
-        .key("mv-id-toggle")
-        .gap(8.0)
-        .h(36.0)
-        .px(12.0)
-        .center_y()
-        .radius(sz::R_PILL)
-        .hover(t.hover)
-        .focusable(true)
-        .role("button")
-        .label(if open {
-            "Hide Open by TMDB id"
-        } else {
-            "Open by TMDB id"
-        })
-        .on_press(|s: &mut App| s.movies.id_open = !s.movies.id_open)
-        .child(icon(&ic::KEY, 15.0).color(t.muted))
+    let mut c = widgets::panel(t)
+        .key("mv-id-panel")
+        .mx(sz::PAGE_PAD)
+        .padding(18.0)
+        .gap(12.0)
+        .transition(Transition::offset(0.0, -8.0).combined(Transition::opacity()))
         .child(
-            text("Open by TMDB id")
-                .font(ty::SMALL_STRONG)
-                .color(t.muted),
-        )
-        .child(icon(if open { &ic::UP } else { &ic::DOWN }, 15.0).color(t.muted));
-    let mut c = col()
-        .px(sz::PAGE_PAD - 12.0)
-        .gap(10.0)
-        .child(row().child(toggle));
-    if !open {
-        return c;
-    }
-    let mut ids = row().px(12.0).gap(8.0).items_end().flex_wrap();
+            text("Open a title by its TMDB ID")
+                .font(ty::BODY_STRONG)
+                .color(t.text),
+        );
+    let mut ids = row().gap(8.0).items_end().flex_wrap();
     ids = ids
         .child(widgets::segmented(
             t,
@@ -583,7 +610,7 @@ fn finder(app: &App) -> El {
     );
     c = c.child(ids.transition(rune::Transition::opacity()));
     if let Some(e) = &m.id_error {
-        c = c.child(text(e).font(ty::SMALL).color(t.error).px(12.0));
+        c = c.child(text(e).font(ty::SMALL).color(t.error));
     }
     c
 }

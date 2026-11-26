@@ -179,10 +179,15 @@ impl Theme {
 pub mod ty {
     use super::TextStyle;
     pub const DISPLAY: TextStyle = TextStyle::new(40.0, 760.0).lh(46.0).tracking(-0.6);
+    /// An artist's name over their hero picture: the one size above DISPLAY.
+    pub const HERO: TextStyle = TextStyle::new(60.0, 780.0).lh(66.0).tracking(-1.2);
     pub const H1: TextStyle = TextStyle::new(28.0, 720.0).lh(34.0).tracking(-0.3);
     pub const H2: TextStyle = TextStyle::new(20.0, 680.0).lh(26.0).tracking(-0.15);
+    /// A shelf's heading on Home, Music and Radio: the one level between the page and its
+    /// cards, heavier than H2 so a page scans by its shelves.
+    pub const SHELF: TextStyle = TextStyle::new(22.0, 760.0).lh(28.0).tracking(-0.3);
     pub const H3: TextStyle = TextStyle::new(16.0, 640.0).lh(21.0);
-    pub const TITLE: TextStyle = TextStyle::new(14.5, 600.0).lh(19.0);
+    pub const TITLE: TextStyle = TextStyle::new(15.0, 620.0).lh(20.0);
     pub const BODY: TextStyle = TextStyle::new(14.0, 420.0).lh(20.0);
     pub const BODY_STRONG: TextStyle = TextStyle::new(14.0, 560.0).lh(20.0);
     pub const SMALL: TextStyle = TextStyle::new(12.5, 450.0).lh(17.0);

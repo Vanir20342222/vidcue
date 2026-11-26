@@ -47,6 +47,21 @@ impl Tab {
 pub enum SearchScope {
     Catalog(Tab),
     Movies,
+    /// The Saved page: the top bar filters what you saved, live, instead of searching online.
+    Saved,
+}
+
+impl SearchScope {
+    /// The scope chip's name in the search field.
+    pub fn label(self) -> &'static str {
+        match self {
+            SearchScope::Catalog(Tab::Home) => "Videos",
+            SearchScope::Catalog(Tab::Music) => "Music",
+            SearchScope::Catalog(Tab::Radio) => "Radio",
+            SearchScope::Movies => "Movies",
+            SearchScope::Saved => "Saved",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -240,6 +255,8 @@ pub enum ToastAction {
     OpenAccount,
     OpenDownloads,
     Retry,
+    /// Put a removed queue entry back at its index.
+    UndoQueueRemove(usize, Box<vidcue_core::Media>),
 }
 
 /// A small in-app menu anchored to an element (Linux has no native pop-up menus).
@@ -276,6 +293,12 @@ pub enum MenuAction {
     NewLocalWith(Box<Media>),
     HideChannel(Box<Media>),
     Preview(Box<Media>),
+    /// The search field's scope chip.
+    SearchScope(SearchScope),
+    /// Moves manual queue entry `from` to `to`; the URL guards against a stale menu.
+    QueueMove(usize, usize, String),
+    /// Removes manual queue entry `index` (with Undo); the URL guards against a stale menu.
+    QueueRemove(usize, String),
 }
 
 pub struct App {
@@ -293,6 +316,12 @@ pub struct App {
     pub feeds: Feeds,
     pub search: rune::TextEdit,
     pub search_open: bool,
+    /// The full sidebar pinned open over a window or page that would show the icon rail
+    /// (narrow windows, Watch, Settings). Not saved: the rail comes back next start.
+    pub sidebar_open: bool,
+    /// A search scope picked from the search field's scope chip. Cleared when a page with its
+    /// own scope (a catalog, Movies, Saved) opens.
+    pub search_pick: Option<SearchScope>,
     pub player: Player,
     pub downloads: Downloads,
     pub movies: Movies,
@@ -350,6 +379,8 @@ impl App {
             feeds: Feeds::default(),
             search: rune::TextEdit::new(""),
             search_open: false,
+            sidebar_open: false,
+            search_pick: None,
             player: Player::new(),
             downloads: Downloads::new(&be),
             movies: Movies::new(),
@@ -435,6 +466,12 @@ impl App {
     fn on_route(&mut self) {
         // The new page starts at its top; its scroll viewport takes over from here.
         self.topbar_k.set(0.0);
+        if matches!(
+            self.route,
+            Route::Feed(_) | Route::Movies | Route::Library(LibraryTab::Saved)
+        ) {
+            self.search_pick = None;
+        }
         if self.route != Route::Settings(SettingsSection::Sync) {
             crate::ui::sync::forget_secrets(self);
         }
@@ -490,6 +527,10 @@ impl App {
             return;
         }
         let scope = self.search_scope();
+        if scope == SearchScope::Saved {
+            // The field already filters the Saved page as you type.
+            return;
+        }
         if scope == SearchScope::Movies {
             self.movies.search.replace_text(&q);
             crate::movies::search(self);
@@ -524,9 +565,16 @@ impl App {
         self.search_open = false;
     }
 
-    /// What the top bar searches: the catalog of the page you are on. The player searches the
-    /// kind that is playing; library and settings pages search the last catalog visited.
+    /// What the top bar searches: the scope picked on its chip, else the page's own: Saved
+    /// filters itself, a catalog searches itself, the player searches the kind that is playing,
+    /// and other library and settings pages search the last catalog visited.
     pub fn search_scope(&self) -> SearchScope {
+        if let Some(p) = self.search_pick {
+            return p;
+        }
+        if self.route == Route::Library(LibraryTab::Saved) {
+            return SearchScope::Saved;
+        }
         let from_route = |r: &Route| match r {
             Route::Feed(f) => Some(SearchScope::Catalog(f.tab)),
             Route::Movies => Some(SearchScope::Movies),
@@ -591,6 +639,9 @@ impl App {
                 ToastAction::OpenAccount => self.go_root(Route::Account),
                 ToastAction::OpenDownloads => self.go_root(Route::Downloads),
                 ToastAction::Retry => crate::player::session::retry(self, tx),
+                ToastAction::UndoQueueRemove(at, m) => {
+                    crate::player::session::queue_insert(self, at, *m)
+                }
             }
         }
     }
@@ -753,6 +804,31 @@ impl App {
                 crate::ui::library_local::create(self, title, Some(*m))
             }
             MenuAction::HideChannel(m) => crate::ui::library_local::hide_channel(self, &m),
+            MenuAction::QueueMove(from, to, url) => {
+                if self.player.queue.get(from).is_some_and(|m| m.url == url) {
+                    crate::player::session::queue_move(self, from, to);
+                }
+            }
+            MenuAction::QueueRemove(index, url) => {
+                if self.player.queue.get(index).is_some_and(|m| m.url == url) {
+                    crate::player::session::queue_remove(self, index);
+                }
+            }
+            MenuAction::SearchScope(scope) => {
+                if scope != SearchScope::Saved && self.route == Route::Library(LibraryTab::Saved) {
+                    // Searching online from Saved: show everything saved again.
+                    self.library.filter.clear();
+                }
+                self.search_pick = Some(scope);
+                tx.focus(
+                    if scope == SearchScope::Saved {
+                        "search-saved"
+                    } else {
+                        "search-field"
+                    },
+                    false,
+                );
+            }
         }
     }
 }

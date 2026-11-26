@@ -116,8 +116,59 @@ pub fn panel_width(app: &App, window_w: f32) -> f32 {
     }
 }
 
+/// Narrow windows, Watch (the caller passes a narrow width) and Settings (which has its own
+/// section list) show the icon rail unless the full panel was pinned open.
+fn forced_rail(app: &App, window_w: f32) -> bool {
+    window_w < 1100.0 || matches!(app.route, Route::Settings(_))
+}
+
 fn compact(app: &App, window_w: f32) -> bool {
-    app.prefs.sidebar_compact || window_w < 1100.0
+    if forced_rail(app, window_w) {
+        !app.sidebar_open
+    } else {
+        app.prefs.sidebar_compact
+    }
+}
+
+/// A panel with its left column marked: the expand/collapse control.
+static PANEL_LEFT: Icon = Icon {
+    name: "vc-sidebar-toggle",
+    view: 24.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></g>"#,
+};
+
+/// Expands the rail to the full panel, or folds the panel back to the rail. Where the rail is
+/// forced (narrow window, Watch, Settings) this pins the panel open for the session; elsewhere
+/// it is the saved "compact sidebar" preference.
+fn toggle(app: &App, compact: bool, forced: bool) -> El {
+    let t = &app.theme;
+    let label = if compact {
+        "Expand sidebar"
+    } else {
+        "Collapse sidebar"
+    };
+    let size = if compact { 44.0 } else { 32.0 };
+    let b = el()
+        .key("nav-toggle")
+        .size(size, size)
+        .center()
+        .radius(sz::R_MD)
+        .hover(t.hover)
+        .press_scale(0.94)
+        .role("button")
+        .label(label)
+        .help(label)
+        .focusable(true)
+        .cursor(rune::Cursor::Pointer)
+        .on_press(move |s: &mut App| {
+            if forced {
+                s.sidebar_open = compact;
+            } else {
+                s.edit_prefs(|p| p.sidebar_compact = !compact);
+            }
+        })
+        .child(icon(&PANEL_LEFT, 18.0).color(t.muted));
+    if compact { b.w_full() } else { b }
 }
 
 fn nav_row(app: &App, item: &Item, selected: bool, compact: bool, badge: Option<String>) -> El {
@@ -210,6 +261,7 @@ pub fn logo(size: f32) -> El {
 pub fn view(app: &App, _cx: &mut Cx<App>, window_w: f32) -> El {
     let t = &app.theme;
     let compact = compact(app, window_w);
+    let forced = forced_rail(app, window_w);
     let width = panel_width(app, window_w);
     let selected = selected_id(app);
     let (main, library) = items(app);
@@ -225,10 +277,17 @@ pub fn view(app: &App, _cx: &mut Cx<App>, window_w: f32) -> El {
     if compact {
         logo = logo.justify_center();
     } else {
-        logo = logo.child(text("vidcue").font(ty::BRAND).color(t.text));
+        logo = logo
+            .child(text("vidcue").font(ty::BRAND).color(t.text).grow(1.0))
+            .child(toggle(app, compact, forced));
     }
 
     let mut nav = col().gap(2.0).role("tablist").focus_group();
+    if compact {
+        nav = nav
+            .child(toggle(app, compact, forced))
+            .child(el().h(1.0).mx(12.0).my(6.0).fill(t.hairline));
+    }
     for item in &main {
         nav = nav.child(nav_row(app, item, selected == item.id, compact, None));
     }

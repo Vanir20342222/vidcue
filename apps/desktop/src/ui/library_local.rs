@@ -393,8 +393,6 @@ pub fn play_next(app: &mut App, media: &Media) {
 // ---------------------------------------------------------------------------------------------
 // Views
 
-const CARD_W: f32 = 184.0;
-
 fn cover(app: &App, m: Option<&Media>, side: f32, radius: f32) -> El {
     let t = &app.theme;
     let mut c = el()
@@ -417,7 +415,7 @@ fn cover(app: &App, m: Option<&Media>, side: f32, radius: f32) -> El {
     c
 }
 
-fn playlist_card(app: &App, p: &Playlist) -> El {
+fn playlist_card(app: &App, p: &Playlist, card_w: f32) -> El {
     let t = &app.theme;
     let id = p.id.clone();
     let mut meta = format!("{} item{}", p.count, if p.count == 1 { "" } else { "s" });
@@ -426,7 +424,7 @@ fn playlist_card(app: &App, p: &Playlist) -> El {
     }
     col()
         .key(format!("lp-card-{}", p.id))
-        .w(CARD_W)
+        .w(card_w)
         .gap(10.0)
         .role("listitem")
         .label(p.title.as_str())
@@ -434,7 +432,7 @@ fn playlist_card(app: &App, p: &Playlist) -> El {
         .cursor(rune::Cursor::Pointer)
         .press_scale(0.975)
         .on_press(move |s: &mut App| s.go(Route::LocalPlaylist(id.clone())))
-        .child(cover(app, p.cover.as_ref(), CARD_W, sz::R_CARD).matched(format!("lp-{}", p.id)))
+        .child(cover(app, p.cover.as_ref(), card_w, sz::R_CARD).matched(format!("lp-{}", p.id)))
         .child(
             col()
                 .gap(3.0)
@@ -443,10 +441,10 @@ fn playlist_card(app: &App, p: &Playlist) -> El {
         )
 }
 
-fn create_card(app: &App) -> El {
+fn create_card(app: &App, card_w: f32) -> El {
     let t = &app.theme;
     let l = &app.library.local;
-    let mut c = col().key("lp-create").w(CARD_W).gap(10.0);
+    let mut c = col().key("lp-create").w(card_w).gap(10.0);
     if l.creating {
         c = c
             .child(
@@ -472,8 +470,8 @@ fn create_card(app: &App) -> El {
     } else {
         c = c
             .child(
-                el().w(CARD_W)
-                    .h(CARD_W)
+                el().w(card_w)
+                    .h(card_w)
                     .radius(sz::R_CARD)
                     .border(1.0, t.border)
                     .fill(t.raised)
@@ -616,21 +614,37 @@ fn heading(t: &crate::theme::Theme, title: &str) -> El {
 
 /// The Playlists page: account lists, then one grid holding the create card, this library's
 /// playlists and the offline playlists (marked with a download badge), then followed channels.
-pub fn overview(app: &App, _cx: &mut rune::Cx<App>) -> El {
+pub fn overview(app: &App, cx: &mut rune::Cx<App>) -> El {
     let t = &app.theme;
     let l = &app.library.local;
-    let mut grid = row()
+    // One grid for every playlist: the create card, synced playlists, then offline ones
+    // (download badge). Square tiles on the shared grid rule, so the row fills the page.
+    let width = cx.layout_size("lib-scroll").map(|s| s[0]).unwrap_or(1180.0);
+    let (cols, card_w) = crate::ui::library::grid_columns(width, crate::ui::library::MIN_SQUARE);
+    let mut tiles = vec![create_card(app, card_w)];
+    tiles.extend(l.playlists.iter().map(|p| playlist_card(app, p, card_w)));
+    tiles.extend(
+        app.library
+            .playlists
+            .iter()
+            .map(|p| crate::ui::library::offline_card(app, p, card_w)),
+    );
+    let mut grid = col()
         .key("local-playlists")
         .w_full()
-        .gap(20.0)
-        .flex_wrap()
-        .items_start()
-        .child(create_card(app));
-    for p in &l.playlists {
-        grid = grid.child(playlist_card(app, p));
-    }
-    for p in &app.library.playlists {
-        grid = grid.child(crate::ui::library::offline_card(app, p, CARD_W));
+        .gap(28.0)
+        .role("list")
+        .label("Playlists");
+    let mut tiles = tiles.into_iter().peekable();
+    while tiles.peek().is_some() {
+        let mut r = row()
+            .w_full()
+            .gap(crate::ui::library::GRID_GAP)
+            .items_start();
+        for tile in tiles.by_ref().take(cols) {
+            r = r.child(tile);
+        }
+        grid = grid.child(r);
     }
     let mut c = col().w_full().gap(16.0);
     if app.account.connected {
@@ -837,7 +851,7 @@ pub fn playlist_view(app: &App, _cx: &mut Cx<App>, id: &str) -> El {
         .child(
             col()
                 .w_full()
-                .pb(sz::DOCK_ROOM + 24.0)
+                .pb(crate::ui::widgets::dock_inset(app))
                 .child(header)
                 .child(list),
         )

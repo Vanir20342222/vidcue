@@ -17,7 +17,7 @@ use crate::theme::{sz, ty};
 use crate::ui::shelves;
 use crate::ui::widgets::{self, CardCtx, Kind, button, chip};
 
-const GAP: f32 = 20.0;
+const GAP: f32 = widgets::GRID_GAP;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Layout {
@@ -43,14 +43,13 @@ fn layout_for(items: &[Media], width: f32, dense: bool, square_hint: bool) -> La
         * 2
         > items.len().max(1)
         || (items.is_empty() && square_hint);
-    let min = match (square, dense) {
-        (true, _) => 176.0,
-        (false, true) => 240.0,
-        (false, false) => 300.0,
+    let inner = width - sz::PAGE_PAD * 2.0;
+    let (cols, card_w) = match (square, dense) {
+        (true, _) => widgets::grid_cols(inner, widgets::Aspect::Square),
+        (false, false) => widgets::grid_cols(inner, widgets::Aspect::Wide),
+        // Dense cards narrow video tiles; the same fill rule keeps the right edge flush.
+        (false, true) => widgets::grid_fit(inner, 220.0),
     };
-    let inner = (width - sz::PAGE_PAD * 2.0).max(min);
-    let cols = ((inner + GAP) / (min + GAP)).floor().clamp(1.0, 8.0) as usize;
-    let card_w = ((inner - GAP * (cols as f32 - 1.0)) / cols as f32).floor();
     Layout::Grid { cols, card_w }
 }
 
@@ -75,11 +74,26 @@ pub fn view(app: &App, cx: &mut Cx<App>, route: &FeedRoute) -> El {
         let title = app.scratch.get(&shelves::open_key(route))?;
         list.iter().find(|s| &s.title == title).cloned()
     });
+    let genre = radio_genre(app, route);
     let items: Rc<Vec<Media>> = Rc::new(match &open {
         Some(shelf) => shelf.items.clone(),
-        None => state.items.clone(),
+        None => match &genre {
+            Some(g) => state
+                .items
+                .iter()
+                .filter(|m| station_genre(m).as_deref() == Some(g.as_str()))
+                .cloned()
+                .collect(),
+            None => state.items.clone(),
+        },
     });
-    let layout = layout_for(&items, width, app.prefs.grid_dense, square_hint);
+    let video_search = crate::ui::search_view::is_video_search(route);
+    let layout = if video_search && !items.is_empty() {
+        // YouTube lists search results: big thumbnail, then the words beside it.
+        Layout::List
+    } else {
+        layout_for(&items, width, app.prefs.grid_dense, square_hint)
+    };
     let loading_first =
         state.items.is_empty() && (state.loading || !state.loaded()) && state.error.is_none();
     let shelf_skeleton = route.tab == Tab::Music
@@ -104,6 +118,7 @@ pub fn view(app: &App, cx: &mut Cx<App>, route: &FeedRoute) -> El {
     } else {
         match layout {
             Layout::Grid { card_w, .. } => card_w * 9.0 / 16.0 + 96.0,
+            Layout::List if video_search => 190.0,
             Layout::List => 60.0,
         }
     };
@@ -130,8 +145,11 @@ pub fn view(app: &App, cx: &mut Cx<App>, route: &FeedRoute) -> El {
                 } else if loading_first {
                     skeleton_row(s, layout, i - 1, square_hint)
                 } else if let Some(list) = &shelf_rows {
-                    list.get(i - 1)
-                        .map(|shelf| shelves::shelf_row(s, &r, shelf, i - 1, width))
+                    crate::ui::profile::special_shelf(s, &r, list, i - 1, width)
+                        .or_else(|| {
+                            list.get(i - 1)
+                                .map(|shelf| shelves::shelf_row(s, &r, shelf, i - 1, width))
+                        })
                         .unwrap_or_else(el)
                 } else if lead == 1 && i == 1 {
                     shelves::open_heading(s, &r, open_title.as_deref().unwrap_or_default())
@@ -147,8 +165,9 @@ pub fn view(app: &App, cx: &mut Cx<App>, route: &FeedRoute) -> El {
             layout == Layout::List,
             body_rows,
             version_open,
+            genre.unwrap_or_default(),
         ));
-    col()
+    let scroll = col()
         .key("feed-scroll")
         .w_full()
         .h_full()
@@ -162,7 +181,12 @@ pub fn view(app: &App, cx: &mut Cx<App>, route: &FeedRoute) -> El {
                 feed::more(s, &r2);
             }
         })
-        .child(rows)
+        .child(rows);
+    el().key("feed-page")
+        .w_full()
+        .h_full()
+        .child(scroll)
+        .child(widgets::dock_scrim(app))
 }
 
 fn skeleton_row(app: &App, layout: Layout, i: usize, square: bool) -> El {
@@ -223,6 +247,9 @@ fn body_row(
             let Some(m) = items.get(i) else {
                 return el();
             };
+            if crate::ui::search_view::is_video_search(route) {
+                return crate::ui::search_view::result_row(app, route, m, i, siblings, width);
+            }
             let media = m.clone();
             let tab = route.tab;
             let sib = siblings.clone();
@@ -306,6 +333,14 @@ fn header(app: &App, route: &FeedRoute, state: &FeedState, width: f32) -> El {
     if root {
         // The sidebar names the page; the chips sit right under the search bar, as YouTube's.
         h = h.child(chips(app, route));
+        // The first thing on the page is where you left off: the videos you were watching on
+        // Home, the stations you saved on Radio (with genre filters under them).
+        if let Some(shelf) = lead_shelf(app, route) {
+            h = h.child(shelves::shelf_row(app, route, &shelf, 98, width));
+        }
+        if let Some(g) = genre_chips(app, route, state) {
+            h = h.child(g);
+        }
         // The Vidcue server's recommendations, when switched on (Android's "For you" shelf).
         if route.request == BrowseRequest::Home
             && route.tab == Tab::Home
@@ -317,8 +352,16 @@ fn header(app: &App, route: &FeedRoute, state: &FeedState, width: f32) -> El {
             };
             h = h.child(shelves::shelf_row(app, route, &shelf, 99, width));
         }
+    } else if crate::ui::profile::channel_of(route).is_some() {
+        h = h.child(crate::ui::profile::header(app, route, state, width));
     } else if collection {
         h = h.child(collection_header(app, route, state, width));
+        // Column labels over a track list, as music apps head an album's songs.
+        if layout_for(&state.items, width, false, false) == Layout::List && state.error.is_none() {
+            h = h.child(el().w_full().px(sz::PAGE_PAD - 10.0).pt(6.0).child(
+                widgets::track_header(app, (width - sz::PAGE_PAD * 2.0).max(320.0)),
+            ));
+        }
     } else {
         let title = if state.title.is_empty()
             || feed::search_query(&route.request).is_some()
@@ -391,28 +434,7 @@ fn header(app: &App, route: &FeedRoute, state: &FeedState, width: f32) -> El {
         );
     }
     if let Some(e) = &state.error {
-        let r = route.clone();
-        let mut err = widgets::error_state(
-            t,
-            if e.needs_account() {
-                "Sign in to see this"
-            } else {
-                "This page didn't load"
-            },
-            &e.message,
-        );
-        let mut actions = row().gap(10.0).pt(6.0).child(
-            button(t, "Try again", Some(&ic::REFRESH), Kind::Secondary)
-                .on_press(move |s: &mut App| feed::ensure(s, &r, true)),
-        );
-        if e.needs_account() || e.code == "anonymous_home_empty" {
-            actions = actions.child(
-                button(t, "Sign in", Some(&ic::USER), Kind::Primary)
-                    .on_press(|s: &mut App| s.go_root(Route::Account)),
-            );
-        }
-        err = err.child(actions);
-        h = h.child(err);
+        h = h.child(crate::ui::states::feed_error(app, route, e));
     } else if state.loaded() && state.items.is_empty() && !state.loading {
         h = h.child(widgets::empty_state(
             t,
@@ -482,11 +504,6 @@ fn chips(app: &App, route: &FeedRoute) -> El {
             },
         ));
     }
-    if route.tab == Tab::Home
-        && let Some(chip) = resume_chip(app)
-    {
-        r = r.child(chip);
-    }
     if route.tab == Tab::Radio {
         for (label, cc) in radio_countries(app) {
             let tab = route.tab;
@@ -502,55 +519,144 @@ fn chips(app: &App, route: &FeedRoute) -> El {
     )
 }
 
-/// The last video watched, as a small chip beside the feed chips: its cover and a play mark
-/// (Android's resume chip). Its name is in the tooltip, not on the chip.
-fn resume_chip(app: &App) -> Option<El> {
+/// The shelf that leads a tab's front page, above its feed: "Continue watching" on Home (the
+/// videos last played, newest first) and "Saved stations" on Radio. `None` when there is
+/// nothing to continue, so a first start opens straight onto the feed.
+fn lead_shelf(app: &App, route: &FeedRoute) -> Option<shelves::Shelf> {
+    if !is_front(route) {
+        return None;
+    }
+    let items: Vec<Media> = match route.tab {
+        Tab::Home => app
+            .library
+            .history
+            .iter()
+            .filter(|m| m.kind == MediaKind::Video && !m.live && !m.url.is_empty())
+            .take(12)
+            .cloned()
+            .collect(),
+        Tab::Radio => app
+            .feeds
+            .get(&favorites_route())
+            .map(|f| f.items.clone())
+            .unwrap_or_default(),
+        Tab::Music => Vec::new(),
+    };
+    if items.is_empty() {
+        return None;
+    }
+    Some(shelves::Shelf {
+        title: match route.tab {
+            Tab::Radio => "Saved stations",
+            _ => "Continue watching",
+        }
+        .into(),
+        items,
+    })
+}
+
+/// The tab's front page (Home's "For you", Music's home, Radio's channels).
+fn is_front(route: &FeedRoute) -> bool {
+    route.request == FeedRoute::root(route.tab).request
+}
+
+fn favorites_route() -> FeedRoute {
+    FeedRoute {
+        tab: Tab::Radio,
+        request: BrowseRequest::Favorites,
+        title: "Saved stations".into(),
+    }
+}
+
+const GENRE_KEY: &str = "radio-genre";
+
+/// The genre the Radio front page is filtered to, if one is picked.
+fn radio_genre(app: &App, route: &FeedRoute) -> Option<String> {
+    (route.tab == Tab::Radio && is_front(route))
+        .then(|| app.scratch.get(GENRE_KEY).cloned())
+        .flatten()
+}
+
+/// Radio's genre filters, from the stations' own tags: All, then the commonest genres. They
+/// narrow the station grid in place. The row also asks for the saved stations once it shows,
+/// so the "Saved stations" shelf above it fills in on the first visit.
+fn genre_chips(app: &App, route: &FeedRoute, state: &FeedState) -> Option<El> {
+    if route.tab != Tab::Radio || !is_front(route) {
+        return None;
+    }
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    for m in &state.items {
+        let Some(g) = station_genre(m) else {
+            continue;
+        };
+        match counts.iter_mut().find(|(n, _)| *n == g) {
+            Some((_, c)) => *c += 1,
+            None => counts.push((g, 1)),
+        }
+    }
+    let load_saved = |s: &mut App, visible: bool, _tx: &mut Tx| {
+        if visible {
+            feed::ensure(s, &favorites_route(), false);
+        }
+    };
+    if counts.len() < 2 {
+        return Some(el().key("radio-genres").on_visible(load_saved));
+    }
+    counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     let t = &app.theme;
-    let m = app
-        .library
-        .history
-        .iter()
-        .find(|m| m.kind == MediaKind::Video && !m.live && !m.url.is_empty())?
-        .clone();
-    let mut cover = el()
-        .size(46.0, 26.0)
-        .radius(6.0)
-        .clip_rounded(6.0)
-        .fill(t.overlay)
-        .center();
-    if let Some(img) = app.images.get(&thumb_url(&m, Size::CARD), Size::CARD) {
-        cover = cover.child(
-            el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .pixels_fit(img.pixels(), rune::SurfaceFit::Fill),
+    let picked = app.scratch.get(GENRE_KEY).cloned();
+    let mut r = row()
+        .key("radio-genres")
+        .w_full()
+        .px(sz::PAGE_PAD)
+        .gap(8.0)
+        .flex_wrap()
+        .role("tablist")
+        .focus_group()
+        .on_visible(load_saved)
+        .child(
+            chip(t, "All genres", picked.is_none())
+                .key("genre-all")
+                .on_press(|s: &mut App| {
+                    s.scratch.remove(GENRE_KEY);
+                }),
+        );
+    for (g, _) in counts.into_iter().take(12) {
+        let label = capitalise(&g);
+        let on = picked.as_deref() == Some(g.as_str());
+        r = r.child(
+            chip(t, &label, on)
+                .key(format!("genre-{g}"))
+                .on_press(move |s: &mut App| {
+                    s.scratch.insert(GENRE_KEY.into(), g.clone());
+                }),
         );
     }
-    cover = cover.child(
-        el().size(18.0, 18.0)
-            .radius(9.0)
-            .center()
-            .fill(Color::BLACK.alpha(0.55))
-            .child(icon(&ic::PLAY, 10.0).color(Color::WHITE)),
-    );
-    let label = format!("Continue “{}”", m.title);
-    Some(
-        row()
-            .key("chip-resume")
-            .h(34.0)
-            .px(4.0)
-            .center_y()
-            .radius(sz::R_PILL)
-            .fill(t.raised)
-            .hover(t.overlay)
-            .press_scale(0.95)
-            .role("button")
-            .label(label.as_str())
-            .help(label.as_str())
-            .cursor(rune::Cursor::Pointer)
-            .on_press(move |s: &mut App| {
-                crate::player::session::play(s, m.clone(), Default::default())
-            })
-            .child(cover.radius(15.0).clip_rounded(13.0)),
-    )
+    Some(r)
+}
+
+/// A station's genre, lower-cased: cliamp names it in the creator slot ("cliamp radio" when it
+/// has none). Several genres ("jazz, soul") count under the first.
+fn station_genre(m: &Media) -> Option<String> {
+    if m.kind != MediaKind::Station {
+        return None;
+    }
+    let g = m
+        .creator
+        .split([',', '/', ';'])
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_lowercase();
+    (!g.is_empty() && g != "cliamp radio" && g != "internet radio").then_some(g)
+}
+
+fn capitalise(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().chain(c).collect(),
+        None => String::new(),
+    }
 }
 
 fn radio_countries(app: &App) -> Vec<(String, String)> {
@@ -712,7 +818,7 @@ fn collection_header(app: &App, route: &FeedRoute, state: &FeedState, width: f32
 }
 
 /// Follow or unfollow a channel page (kept in the engine's library and synced).
-fn follow_button(app: &App, route: &FeedRoute, title: &str, first: Option<&Media>) -> El {
+pub fn follow_button(app: &App, route: &FeedRoute, title: &str, first: Option<&Media>) -> El {
     let t = &app.theme;
     let BrowseRequest::Collection(id) = &route.request else {
         return el();
@@ -775,11 +881,11 @@ mod tests {
         let vids = vec![video(MediaKind::Video); 6];
         match layout_for(&vids, 1280.0, false, false) {
             Layout::Grid { cols, card_w } => {
-                assert!(cols >= 3 && card_w >= 300.0, "{cols} {card_w}");
-                assert!(
-                    cols as f32 * card_w + (cols as f32 - 1.0) * GAP
-                        <= 1280.0 - sz::PAGE_PAD * 2.0 + 0.5
-                );
+                // The shared grid rule: tiles at least 260 wide, and the row fills the width
+                // exactly, so the right edge lines up with the page's.
+                assert!(cols >= 3 && card_w >= 260.0, "{cols} {card_w}");
+                let used = cols as f32 * card_w + (cols as f32 - 1.0) * GAP;
+                assert!((used - (1280.0 - sz::PAGE_PAD * 2.0)).abs() < 0.5, "{used}");
             }
             Layout::List => panic!("videos should grid"),
         }
