@@ -303,7 +303,7 @@ fn info_block(app: &App, now: &Now, w: f32, full: bool, actions: Option<El>, tai
             .color(Color::BLACK),
         )
         .on_press(|s: &mut App| s.player.toggle_pause());
-    let mut transport = row().gap(14.0).center_y().w_full();
+    let mut transport = row().key(TRANSPORT_KEY).gap(14.0).center_y().w_full();
     if !live {
         transport = transport.child(
             flag(&ic::SHUFFLE, "Shuffle", p.shuffle)
@@ -379,6 +379,9 @@ fn lyrics_toggle(app: &App) -> El {
     .on_press(|s: &mut App| s.edit_prefs(|p| p.show_lyrics = !p.show_lyrics))
 }
 
+/// The transport row's key: narrow Now Playing ends its Up next sheet just above it.
+pub const TRANSPORT_KEY: &str = "np-transport";
+
 /// Height reserved under the visual in [`immersive`] for the title and actions, seek bar,
 /// transport and volume. The info block is top-aligned in it, so nothing below the visual
 /// moves when the style changes.
@@ -427,11 +430,6 @@ pub fn immersive(app: &App, size_w: f32, h: f32, actions: El) -> El {
                 .h(INFO_H)
                 .child(info_block(app, now, info_w, false, Some(actions), el())),
         )
-}
-
-/// Height of [`immersive`]'s block for a slot of side `s`.
-pub fn block_h(s: f32) -> f32 {
-    s + BLOCK_GAP + INFO_H
 }
 
 /// The slot's height for a `w` × `h` room: as tall as the room allows above the info area,

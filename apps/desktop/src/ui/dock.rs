@@ -1,8 +1,9 @@
 //! The floating capsule player, as YouTube Music's and the Android mini player: centred over
 //! the bottom of every page except Now Playing, frosted, with its progress running along its
-//! lower edge. A press on its artwork or title opens Now Playing.
+//! lower edge. A press on its artwork or title opens Now Playing; its queue button opens Now
+//! Playing on Up next.
 
-use rune::{Color, Cx, El, SurfaceFit, Transition, col, el, icon, row, spacer, text};
+use rune::{Cx, El, SurfaceFit, Transition, col, el, icon, row, spacer, text};
 
 use crate::app::{App, LibraryTab, Route};
 use crate::icons as ic;
@@ -127,18 +128,10 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
         .cursor(rune::Cursor::Pointer)
         .on_press(|s: &mut App| s.player.toggle_pause())
         .child(icon(if playing { &ic::PAUSE } else { &ic::PLAY }, 17.0).color(t.bg));
-    let mut buttons = row().gap(6.0).center_y();
-    if roomy {
-        let shuffle = p.shuffle;
-        buttons = buttons.child(
-            icon_button(t, &ic::SHUFFLE, "Shuffle", 34.0)
-                .key("dock-shuffle")
-                .checked(shuffle)
-                .on_press(move |s: &mut App| s.player.shuffle = !shuffle)
-                .child(state_dot(t, shuffle)),
-        );
-    }
-    buttons = buttons
+    // Previous, play and next only: shuffle and repeat live in Now Playing.
+    let buttons = row()
+        .gap(8.0)
+        .center_y()
         .child(
             icon_button(t, &ic::PREV, "Previous", 36.0)
                 .key("dock-prev")
@@ -150,32 +143,10 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
                 .key("dock-next")
                 .on_press(|s: &mut App| session::next(s, false)),
         );
-    if roomy {
-        let (label, next, on) = match p.repeat {
-            session::Repeat::Off => ("Repeat off", session::Repeat::All, false),
-            session::Repeat::All => ("Repeat all", session::Repeat::One, true),
-            session::Repeat::One => ("Repeat one", session::Repeat::Off, true),
-        };
-        buttons = buttons.child(
-            icon_button(
-                t,
-                if p.repeat == session::Repeat::One {
-                    &ic::REPEAT_ONE
-                } else {
-                    &ic::REPEAT
-                },
-                label,
-                34.0,
-            )
-            .key("dock-repeat")
-            .checked(on)
-            .on_press(move |s: &mut App| s.player.repeat = next)
-            .child(state_dot(t, on)),
-        );
-    }
 
-    // Right: volume, an overflow for the rarer actions (lyrics, queue, stop) and, always at the
-    // capsule's far end, the expand control that pairs with Now Playing's collapse control.
+    // Right: volume, the queue (Now Playing's Up next), an overflow for the rarer actions
+    // (lyrics, the queue page, stop) and, always at the capsule's far end, the expand control
+    // that pairs with Now Playing's collapse control.
     let mut right = row().gap(4.0).center_y();
     if roomy {
         right = right
@@ -193,7 +164,29 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
             ))
             .child(el().w(4.0));
     }
+    let queued = p.queue.len();
+    let mut queue_btn = icon_button(t, &ic::QUEUE, "Up next", 34.0)
+        .key("dock-queue")
+        .help("Up next")
+        .on_press(|s: &mut App| crate::ui::watch::open_up_next(s));
+    if queued > 0 {
+        queue_btn = queue_btn.child(
+            el().pin(None, Some(2.0), Some(1.0), None)
+                .min_w(15.0)
+                .h(15.0)
+                .px(3.0)
+                .radius(7.5)
+                .center()
+                .fill(t.accent)
+                .child(
+                    text(queued.min(99).to_string())
+                        .font(ty::BADGE)
+                        .color(t.on_accent),
+                ),
+        );
+    }
     right = right
+        .child(queue_btn)
         .child(
             icon_button(t, &ic::MORE, "More player actions", 34.0)
                 .key(MORE_KEY)
@@ -223,11 +216,7 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
     // Three fixed zones. The transport is centred on the capsule itself (the play button's
     // centre is the capsule's), whatever the title's length; the metadata takes the room to its
     // left and the volume, overflow and expand controls sit at the right end.
-    let transport_w = if roomy {
-        34.0 * 2.0 + 36.0 * 2.0 + 40.0 + 6.0 * 4.0
-    } else {
-        36.0 * 2.0 + 40.0 + 6.0 * 2.0
-    };
+    let transport_w = 36.0 * 2.0 + 40.0 + 8.0 * 2.0;
     let side = ((w - transport_w) / 2.0 - 12.0).max(0.0);
     let body = el()
         .key("dock")
@@ -439,7 +428,7 @@ fn more_menu(app: &App, now: &session::Now) -> El {
     }
     list = list
         .child(
-            item("queue", &ic::QUEUE, "Queue", false).on_press(|s: &mut App| {
+            item("queue", &ic::QUEUE, "Open queue page", false).on_press(|s: &mut App| {
                 s.scratch.remove(MORE_KEY);
                 s.go_root(Route::Library(LibraryTab::Queue));
             }),
@@ -456,16 +445,4 @@ fn more_menu(app: &App, now: &session::Now) -> El {
         .modal(true, |s: &mut App| {
             s.scratch.remove(MORE_KEY);
         })
-}
-
-/// The small dot under a shuffle or repeat glyph that says it is on (pink is for state).
-fn state_dot(t: &crate::theme::Theme, on: bool) -> El {
-    el().pin(None, None, None, Some(3.0))
-        .w_full()
-        .items_center()
-        .child(
-            el().size(4.0, 4.0)
-                .radius(2.0)
-                .fill(if on { t.accent } else { Color::TRANSPARENT }),
-        )
 }

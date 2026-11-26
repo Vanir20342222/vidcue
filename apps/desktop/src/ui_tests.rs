@@ -560,12 +560,159 @@ fn the_settings_rail_expands_and_saved_filters_from_the_top_bar() {
 
     // Saved has one search field: the top bar's, scoped to Saved, filtering live.
     let rt = runtime(Some("library-saved"));
-    assert_eq!(rt.state.search_scope(), crate::app::SearchScope::Saved);
+    assert_eq!(rt.state.search_scope(), crate::app::SearchScope::Page);
     let keys: Vec<String> = rt.elements().into_iter().filter_map(|e| e.key).collect();
-    assert!(keys.iter().any(|k| k == "search-saved"));
+    assert!(keys.iter().any(|k| k == "search-page"));
     assert!(keys.iter().any(|k| k == "search-scope"));
     assert!(
         !keys.iter().any(|k| k == "lib-filter"),
         "no second search field"
     );
+}
+
+#[test]
+fn back_and_forward_restore_each_search_query_and_pages_filter_themselves() {
+    let mut rt = runtime(Some("home"));
+    rt.state.search_submit("lofi beats");
+    settle(&mut rt);
+    rt.state.search_submit("modular synth");
+    settle(&mut rt);
+    assert_eq!(rt.state.search.text, "modular synth");
+
+    click(&mut rt, "nav-back");
+    assert_eq!(
+        rt.state.search.text, "lofi beats",
+        "Back shows the query of the results it returns to"
+    );
+    click(&mut rt, "nav-forward");
+    assert_eq!(rt.state.search.text, "modular synth");
+    click(&mut rt, "nav-back");
+    click(&mut rt, "nav-back");
+    assert_eq!(rt.state.search.text, "", "Home itself has no query");
+
+    // Library pages scope the field to themselves; a filter stays with its page.
+    rt.state.go_root(Route::Library(LibraryTab::Queue));
+    settle(&mut rt);
+    assert_eq!(rt.state.search_scope(), crate::app::SearchScope::Page);
+    assert!(rt.find("search-page").is_some());
+    rt.state.set_page_filter("Northern");
+    assert!(rt.state.page_match(["Northern Lights"]));
+    assert!(!rt.state.page_match(["Paper Planes"]));
+    rt.state.go_root(Route::Downloads);
+    settle(&mut rt);
+    assert_eq!(rt.state.page_filter, "", "a new page starts unfiltered");
+
+    // Accounts searches the catalog without a scope chip.
+    rt.state.go_root(Route::Account);
+    settle(&mut rt);
+    assert!(rt.find("search-scope").is_none());
+    assert!(rt.find("search-field").is_some());
+}
+
+#[test]
+fn home_continue_watching_shows_progress_skips_finished_and_dedupes_the_feed() {
+    let mut rt = runtime(Some("home"));
+    assert!(rt.find("continue-watching").is_some(), "resume row");
+    assert!(text_present(&rt, "Continue watching"));
+    assert!(
+        text_present(&rt, "Recommended"),
+        "the feed has its own heading"
+    );
+    let resume_cards = |rt: &Runtime<App>| {
+        rt.elements()
+            .iter()
+            .filter(|e| {
+                e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("resume-") && k.matches('-').count() == 2)
+            })
+            .count()
+    };
+    // Six watched, one finished: five unfinished.
+    assert_eq!(resume_cards(&rt), 5);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref().is_some_and(|t| t.ends_with("min left"))),
+        "time left under each card"
+    );
+    // The feed doesn't offer the same videos again.
+    let feed_titles: Vec<String> = rt
+        .elements()
+        .iter()
+        .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("card-")))
+        .filter_map(|e| e.label.clone())
+        .collect();
+    assert!(
+        !feed_titles
+            .iter()
+            .any(|t| t == "Restoring a 1972 Porsche 911"),
+        "{feed_titles:?}"
+    );
+    // × drops a video from the row.
+    let remove = rt
+        .elements()
+        .into_iter()
+        .find(|e| {
+            e.key
+                .as_deref()
+                .is_some_and(|k| k.starts_with("resume-0-") && k.ends_with("-remove"))
+        })
+        .expect("remove button");
+    let (x, y) = (
+        remove.rect[0] + remove.rect[2] / 2.0,
+        remove.rect[1] + remove.rect[3] / 2.0,
+    );
+    rt.pointer_move(x, y);
+    settle(&mut rt);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(&mut rt);
+    assert_eq!(resume_cards(&rt), 4);
+}
+
+#[test]
+fn the_capsule_queue_button_opens_up_next_and_up_next_shows_each_item_once() {
+    // The capsule carries prev/play/next only (shuffle and repeat live in Now Playing) and a
+    // queue button that opens Now Playing on Up next.
+    let mut rt = runtime(Some("dock"));
+    assert!(rt.find("dock-shuffle").is_none() && rt.find("dock-repeat").is_none());
+    rt.state.prefs.show_lyrics = true;
+    click(&mut rt, "dock-queue");
+    assert_eq!(rt.state.route, crate::app::Route::Watch);
+    assert!(
+        !rt.state.prefs.show_lyrics,
+        "it opens on Up next, not Lyrics"
+    );
+    assert!(
+        rt.find("np-now-row").is_some(),
+        "the playing item is pinned on top"
+    );
+
+    // Queued songs taken from later in the list show under "Next in queue" only.
+    let rt = runtime(Some("song-queue"));
+    let queued: Vec<String> = rt
+        .state
+        .player
+        .queue
+        .iter()
+        .map(|m| m.title.clone())
+        .collect();
+    assert_eq!(queued.len(), 3);
+    let now = rt.state.player.now.as_ref().unwrap().media.title.clone();
+    let count = |s: &str| {
+        rt.elements()
+            .iter()
+            .filter(|e| e.text.as_deref() == Some(s) && e.opacity > 0.01)
+            .count()
+    };
+    for title in &queued {
+        assert_eq!(count(title), 1, "{title} shows once");
+    }
+    assert_eq!(
+        count(&now),
+        2,
+        "the playing song shows under the cover and in Up next's pinned row, not in the list"
+    );
+    assert!(text_present(&rt, "Next from Night Drive"));
 }

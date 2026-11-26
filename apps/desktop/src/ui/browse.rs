@@ -84,6 +84,19 @@ pub fn view(app: &App, cx: &mut Cx<App>, route: &FeedRoute) -> El {
                 .filter(|m| station_genre(m).as_deref() == Some(g.as_str()))
                 .cloned()
                 .collect(),
+            // Home's feed skips what the Continue-watching row above it already offers.
+            None if route.tab == Tab::Home && is_front(route) => {
+                let shown: std::collections::HashSet<String> = continue_items(app)
+                    .into_iter()
+                    .map(|(m, _)| m.url)
+                    .collect();
+                state
+                    .items
+                    .iter()
+                    .filter(|m| !shown.contains(&m.url))
+                    .cloned()
+                    .collect()
+            }
             None => state.items.clone(),
         },
     });
@@ -122,6 +135,14 @@ pub fn view(app: &App, cx: &mut Cx<App>, route: &FeedRoute) -> El {
             Layout::List => 60.0,
         }
     };
+    // The resume row lives in the header row; re-run the rows when its contents change.
+    let resume_sig = if route.tab == Tab::Home && is_front(route) {
+        continue_items(app).iter().fold(0u64, |h, (m, ms)| {
+            h.rotate_left(7) ^ short_hash(&m.url) ^ (ms / 10_000)
+        })
+    } else {
+        0
+    };
     let open_title = open.as_ref().map(|s| s.title.clone());
     let version_open = open_title.clone().unwrap_or_default();
     let rows = col()
@@ -140,8 +161,12 @@ pub fn view(app: &App, cx: &mut Cx<App>, route: &FeedRoute) -> El {
                 } else if i == total - 1 {
                     footer(s, &r, state)
                 } else if loading_first && shelf_skeleton {
-                    // Music's front page arrives as Quick picks then carousels; so does its skeleton.
-                    shelves::skeleton_shelf(s, i - 1, width, i == 1)
+                    // The skeleton takes the order the page will arrive in: YouTube Music only
+                    // has "Listen again" (a carousel, which leads) once you have played music,
+                    // then Quick picks; on a first start Quick picks lead.
+                    let listen_again = s.library.history.iter().any(|m| m.kind == MediaKind::Song);
+                    let picks_row = if listen_again { 2 } else { 1 };
+                    shelves::skeleton_shelf(s, i - 1, width, i == picks_row)
                 } else if loading_first {
                     skeleton_row(s, layout, i - 1, square_hint)
                 } else if let Some(list) = &shelf_rows {
@@ -166,6 +191,7 @@ pub fn view(app: &App, cx: &mut Cx<App>, route: &FeedRoute) -> El {
             body_rows,
             version_open,
             genre.unwrap_or_default(),
+            resume_sig,
         ));
     let scroll = col()
         .key("feed-scroll")
@@ -332,11 +358,37 @@ fn header(app: &App, route: &FeedRoute, state: &FeedState, width: f32) -> El {
     );
     if root {
         // The sidebar names the page; the chips sit right under the search bar, as YouTube's.
-        h = h.child(chips(app, route));
+        let mut chip_row = chips(app, route);
+        if route.tab == Tab::Home && is_front(route) {
+            chip_row = chip_row.on_visible(|s: &mut App, visible: bool, _tx: &mut Tx| {
+                if visible {
+                    refresh_resume(s);
+                }
+            });
+        }
+        h = h.child(chip_row);
         // The first thing on the page is where you left off: the videos you were watching on
         // Home, the stations you saved on Radio (with genre filters under them).
         if let Some(shelf) = lead_shelf(app, route) {
             h = h.child(shelves::shelf_row(app, route, &shelf, 98, width));
+        }
+        if route.tab == Tab::Home && is_front(route) {
+            let resume = continue_items(app);
+            if !resume.is_empty() {
+                h = h.child(resume_row(app, &resume, width));
+            }
+            // The feed under it gets its own heading, so it never reads as a second
+            // Continue-watching row.
+            if !resume.is_empty() && !state.items.is_empty() {
+                h = h.child(
+                    row()
+                        .w_full()
+                        .px(sz::PAGE_PAD)
+                        .h(32.0)
+                        .center_y()
+                        .child(text("Recommended").font(ty::SHELF).color(t.text)),
+                );
+            }
         }
         if let Some(g) = genre_chips(app, route, state) {
             h = h.child(g);
@@ -435,6 +487,12 @@ fn header(app: &App, route: &FeedRoute, state: &FeedState, width: f32) -> El {
     }
     if let Some(e) = &state.error {
         h = h.child(crate::ui::states::feed_error(app, route, e));
+    } else if state.loaded()
+        && state.items.is_empty()
+        && !state.loading
+        && let Some(q) = crate::feed::search_query(&route.request)
+    {
+        h = h.child(crate::ui::states::empty_search(app, route, &q));
     } else if state.loaded() && state.items.is_empty() && !state.loading {
         h = h.child(widgets::empty_state(
             t,
@@ -527,14 +585,8 @@ fn lead_shelf(app: &App, route: &FeedRoute) -> Option<shelves::Shelf> {
         return None;
     }
     let items: Vec<Media> = match route.tab {
-        Tab::Home => app
-            .library
-            .history
-            .iter()
-            .filter(|m| m.kind == MediaKind::Video && !m.live && !m.url.is_empty())
-            .take(12)
-            .cloned()
-            .collect(),
+        // Home's lead is the resume row (`resume_row`), not a plain shelf.
+        Tab::Home => Vec::new(),
         Tab::Radio => app
             .feeds
             .get(&favorites_route())
@@ -553,6 +605,209 @@ fn lead_shelf(app: &App, route: &FeedRoute) -> Option<shelves::Shelf> {
         .into(),
         items,
     })
+}
+
+const RESUME_PREFIX: &str = "resume:";
+/// The history head the resume positions were last read for; a new play moves it.
+const RESUME_HEAD: &str = "resume-head";
+
+/// Recently watched videos that can carry a resume point: ordinary (not live) videos with a
+/// known length, newest first.
+fn resume_candidates(app: &App) -> impl Iterator<Item = &Media> {
+    app.library
+        .history
+        .iter()
+        .filter(|m| {
+            m.kind == MediaKind::Video && !m.live && !m.url.is_empty() && m.duration.is_some()
+        })
+        .take(16)
+}
+
+/// "Continue watching": the videos stopped part-way, with where they stopped (ms). A video
+/// barely started (under 5 s) or within 15 s of its end is not unfinished.
+pub fn continue_items(app: &App) -> Vec<(Media, u64)> {
+    resume_candidates(app)
+        .filter_map(|m| {
+            let ms: u64 = app
+                .scratch
+                .get(&format!("{RESUME_PREFIX}{}", m.url))?
+                .parse()
+                .ok()?;
+            let total = m.duration? * 1000;
+            (ms >= 5_000 && ms + 15_000 < total).then(|| (m.clone(), ms))
+        })
+        .take(12)
+        .collect()
+}
+
+/// Reads the engine's resume points for the recent videos: the ones not read yet, every one
+/// when something new was played since (the history head moved), and the playing video.
+fn refresh_resume(app: &mut App) {
+    let head = app.library.history.first().map(|m| m.url.clone());
+    let moved = head.is_some() && app.scratch.get(RESUME_HEAD) != head.as_ref();
+    let playing = app.player.now.as_ref().map(|n| n.media.url.clone());
+    let urls: Vec<String> = resume_candidates(app)
+        .filter(|m| {
+            moved
+                || playing.as_deref() == Some(m.url.as_str())
+                || !app
+                    .scratch
+                    .contains_key(&format!("{RESUME_PREFIX}{}", m.url))
+        })
+        .map(|m| m.url.clone())
+        .collect();
+    if let Some(h) = head {
+        app.scratch.insert(RESUME_HEAD.into(), h);
+    }
+    for url in urls {
+        app.be.call(
+            crate::backend::op("position", serde_json::json!({ "url": url })),
+            move |s, r, _| {
+                if let Ok(v) = r {
+                    let ms = v["milliseconds"].as_u64().unwrap_or(0);
+                    s.scratch
+                        .insert(format!("{RESUME_PREFIX}{url}"), ms.to_string());
+                }
+            },
+        );
+    }
+}
+
+/// Forgets a video's resume point, which takes it off the Continue-watching row.
+fn forget_resume(app: &mut App, url: &str) {
+    app.scratch
+        .insert(format!("{RESUME_PREFIX}{url}"), "0".into());
+    app.be.call(
+        crate::backend::op(
+            "position",
+            serde_json::json!({ "url": url, "milliseconds": 0 }),
+        ),
+        |_, _, _| {},
+    );
+}
+
+/// "12 min left", "1 h 5 min left".
+fn time_left(secs: u64) -> String {
+    let m = secs.div_ceil(60);
+    match m {
+        0 | 1 => "1 min left".into(),
+        m if m < 60 => format!("{m} min left"),
+        m if m % 60 == 0 => format!("{} h left", m / 60),
+        m => format!("{} h {} min left", m / 60, m % 60),
+    }
+}
+
+/// Home's resume surface: one compact row of smaller cards (five or six across a wide window),
+/// each with how far it got as a bar along the thumbnail's foot, the time left, and a × on
+/// hover that drops it. It scrolls sideways when there are more; it has no other controls, so
+/// the feed starts above the fold.
+fn resume_row(app: &App, items: &[(Media, u64)], width: f32) -> El {
+    let t = &app.theme;
+    let inner = (width - sz::PAGE_PAD * 2.0).max(320.0);
+    let (_, w) = widgets::grid_fit(inner, 188.0);
+    let h = w * 9.0 / 16.0;
+    let siblings: Rc<Vec<Media>> = Rc::new(items.iter().map(|(m, _)| m.clone()).collect());
+    let mut strip = row().px(sz::PAGE_PAD).gap(GAP).items_start();
+    for (i, (m, ms)) in items.iter().enumerate() {
+        let total = m.duration.unwrap_or(1).max(1) * 1000;
+        let frac = (*ms as f32 / total as f32).clamp(0.02, 1.0);
+        let key = format!("resume-{i}-{}", short_hash(&m.url));
+        let mut art = el()
+            .w(w)
+            .h(h)
+            .radius(sz::R_CARD)
+            .clip_rounded(sz::R_CARD)
+            .fill(t.raised)
+            .matched(format!("art-{}", m.url));
+        match app
+            .images
+            .get(&thumb_url(m, Size::CARD), Size::CARD)
+            .filter(|_| app.config.thumbnails)
+        {
+            Some(img) => {
+                art = art.child(
+                    el().w_full()
+                        .h_full()
+                        .pixels_fit(img.pixels(), rune::SurfaceFit::Fill),
+                )
+            }
+            None => art = art.child(widgets::art_fallback(t, m, 24.0)),
+        }
+        // Where it stopped, YouTube-style: a red-accent bar over a dim track at the foot.
+        art = art.child(
+            el().pin(Some(0.0), None, Some(0.0), Some(0.0))
+                .h(4.0)
+                .fill(Color::WHITE.alpha(0.28))
+                .child(el().w(w * frac).h_full().fill(t.accent)),
+        );
+        let url = m.url.clone();
+        art = art.child(
+            el().key(format!("{key}-remove"))
+                .pin(None, Some(6.0), Some(6.0), None)
+                .size(28.0, 28.0)
+                .radius(14.0)
+                .center()
+                .fill(Color::BLACK.alpha(0.62))
+                .group_opacity(0.0, 1.0)
+                .press_scale(0.9)
+                .role("button")
+                .label("Remove from Continue watching")
+                .cursor(rune::Cursor::Pointer)
+                .on_press(move |s: &mut App| forget_resume(s, &url))
+                .child(icon(&ic::CLOSE, 14.0).color(Color::WHITE)),
+        );
+        let left = m.duration.unwrap_or(0).saturating_sub(ms / 1000);
+        let (media, sib) = (m.clone(), siblings.clone());
+        strip = strip.child(
+            col()
+                .key(key)
+                .w(w)
+                .gap(3.0)
+                .hover_group()
+                .role("listitem")
+                .label(m.title.as_str())
+                .focusable(true)
+                .cursor(rune::Cursor::Pointer)
+                .press_scale(0.975)
+                .on_press(move |s: &mut App| {
+                    crate::player::actions::open_item(s, Tab::Home, &media, &sib)
+                })
+                .child(art)
+                .child(
+                    text(&m.title)
+                        .font(ty::BODY_STRONG)
+                        .color(t.text)
+                        .max_lines(1)
+                        .mt(7.0),
+                )
+                .child(
+                    text(time_left(left))
+                        .font(ty::SMALL)
+                        .color(t.muted)
+                        .max_lines(1),
+                ),
+        );
+    }
+    col()
+        .key("continue-watching")
+        .w_full()
+        .gap(12.0)
+        .pb(8.0)
+        .child(
+            row()
+                .w_full()
+                .px(sz::PAGE_PAD)
+                .h(32.0)
+                .center_y()
+                .child(text("Continue watching").font(ty::SHELF).color(t.text)),
+        )
+        .child(
+            el().key("continue-strip")
+                .w_full()
+                .scroll_x()
+                .scroll_edge_fade(sz::PAGE_PAD)
+                .child(strip),
+        )
 }
 
 /// The tab's front page (Home's "For you", Music's home, Radio's channels).
@@ -865,6 +1120,25 @@ fn human_duration(s: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn time_left_reads_like_youtube() {
+        assert_eq!(time_left(30), "1 min left");
+        assert_eq!(time_left(12 * 60), "12 min left");
+        assert_eq!(time_left(12 * 60 + 1), "13 min left");
+        assert_eq!(time_left(120 * 60), "2 h left");
+        assert_eq!(time_left(65 * 60), "1 h 5 min left");
+    }
+
+    #[test]
+    fn album_cards_name_their_kind_once_with_artist_or_year() {
+        let mut m = video(MediaKind::Album);
+        m.creator = "Kitchen Atlas".into();
+        assert_eq!(widgets::collection_meta(&m), "Album · Kitchen Atlas");
+        m.creator.clear();
+        m.upload_date = Some("20240131".into());
+        assert_eq!(widgets::collection_meta(&m), "Album · 2024");
+    }
 
     fn video(kind: MediaKind) -> Media {
         Media {

@@ -404,20 +404,19 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
                 },
             ),
         );
-    let active = app
-        .downloads
-        .queue
-        .jobs
-        .iter()
-        .any(|j| j.state != JobState::Done);
-    let done = app
-        .downloads
-        .queue
-        .jobs
-        .iter()
-        .any(|j| j.state == JobState::Done);
+    let shown = |j: &&Job| app.page_match([j.media.title.as_str(), j.media.creator.as_str()]);
+    let jobs = &app.downloads.queue.jobs;
+    let active = jobs.iter().filter(shown).any(|j| j.state != JobState::Done);
+    let done = jobs.iter().filter(shown).any(|j| j.state == JobState::Done);
     let mut body = col().w_full().gap(28.0);
-    if !active && !done {
+    if !active && !done && !app.page_filter.is_empty() {
+        body = body.child(widgets::empty_state(
+            t,
+            &ic::SEARCH,
+            "No matches",
+            "No download matches that search.",
+        ));
+    } else if !active && !done {
         body = body.child(widgets::empty_state(
             t,
             &ic::DOWNLOAD,
@@ -444,7 +443,7 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
             );
         }
     }
-    col()
+    let page = col()
         .key("downloads")
         .w_full()
         .h_full()
@@ -461,7 +460,11 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
                 .gap(16.0)
                 .child(head)
                 .child(body),
-        )
+        );
+    el().w_full()
+        .h_full()
+        .child(page)
+        .child(widgets::dock_scrim(app))
 }
 
 fn section(t: &crate::theme::Theme, title: &str) -> El {
@@ -476,6 +479,7 @@ fn transfers(app: &App) -> El {
         .jobs
         .iter()
         .filter(|j| j.state != JobState::Done)
+        .filter(|j| app.page_match([j.media.title.as_str(), j.media.creator.as_str()]))
         .collect();
     if jobs.is_empty() {
         return widgets::empty_state(
@@ -628,6 +632,7 @@ fn library(app: &App, cx: &mut Cx<App>) -> El {
         .jobs
         .iter()
         .filter(|j| j.state == JobState::Done)
+        .filter(|j| app.page_match([j.media.title.as_str(), j.media.creator.as_str()]))
         .rev()
         .collect();
     if done.is_empty() {

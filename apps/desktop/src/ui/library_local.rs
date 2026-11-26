@@ -553,7 +553,13 @@ fn account_tiles(app: &App) -> El {
 fn following_row(app: &App) -> El {
     let t = &app.theme;
     let mut r = row().w_full().gap(20.0).flex_wrap();
-    for f in &app.library.local.follows {
+    for f in app
+        .library
+        .local
+        .follows
+        .iter()
+        .filter(|f| app.page_match([f.title.as_str()]))
+    {
         let (id, title) = (f.channel_id.clone(), f.title.clone());
         let avatar = match app.images.get(&f.thumbnail, Size::AVATAR) {
             Some(img) => el()
@@ -621,14 +627,38 @@ pub fn overview(app: &App, cx: &mut rune::Cx<App>) -> El {
     // (download badge). Square tiles on the shared grid rule, so the row fills the page.
     let width = cx.layout_size("lib-scroll").map(|s| s[0]).unwrap_or(1180.0);
     let (cols, card_w) = crate::ui::library::grid_columns(width, crate::ui::library::MIN_SQUARE);
-    let mut tiles = vec![create_card(app, card_w)];
-    tiles.extend(l.playlists.iter().map(|p| playlist_card(app, p, card_w)));
+    // The top bar's filter narrows the playlists and channels; the create card steps aside.
+    let filtering = !app.page_filter.is_empty();
+    let mut tiles = Vec::new();
+    if !filtering {
+        tiles.push(create_card(app, card_w));
+    }
+    tiles.extend(
+        l.playlists
+            .iter()
+            .filter(|p| app.page_match([p.title.as_str()]))
+            .map(|p| playlist_card(app, p, card_w)),
+    );
     tiles.extend(
         app.library
             .playlists
             .iter()
+            .filter(|p| app.page_match([p.title.as_str()]))
             .map(|p| crate::ui::library::offline_card(app, p, card_w)),
     );
+    let follows = l
+        .follows
+        .iter()
+        .filter(|f| app.page_match([f.title.as_str()]))
+        .count();
+    if filtering && tiles.is_empty() && follows == 0 {
+        return crate::ui::widgets::empty_state(
+            t,
+            &ic::SEARCH,
+            "No matches",
+            "No playlist or channel matches that search.",
+        );
+    }
     let mut grid = col()
         .key("local-playlists")
         .w_full()
@@ -647,11 +677,11 @@ pub fn overview(app: &App, cx: &mut rune::Cx<App>) -> El {
         grid = grid.child(r);
     }
     let mut c = col().w_full().gap(16.0);
-    if app.account.connected {
+    if app.account.connected && !filtering {
         c = c.child(account_tiles(app));
     }
     c = c.child(grid);
-    if !l.follows.is_empty() {
+    if follows > 0 {
         c = c
             .child(heading(t, "Following").pt(20.0))
             .child(following_row(app));
@@ -840,7 +870,7 @@ pub fn playlist_view(app: &App, _cx: &mut Cx<App>, id: &str) -> El {
                 .py(12.0),
         );
     }
-    col()
+    let page = col()
         .key("lp-page")
         .w_full()
         .h_full()
@@ -855,7 +885,11 @@ pub fn playlist_view(app: &App, _cx: &mut Cx<App>, id: &str) -> El {
                 .child(header)
                 .child(list),
         )
-        .fill(Color::TRANSPARENT)
+        .fill(Color::TRANSPARENT);
+    el().w_full()
+        .h_full()
+        .child(page)
+        .child(crate::ui::widgets::dock_scrim(app))
 }
 
 /// The Feed filters settings group: three switches and the hidden channels and keywords.

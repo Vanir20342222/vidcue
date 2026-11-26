@@ -170,6 +170,9 @@ pub struct Player {
     pub side_hidden: bool,
     /// Narrow windows: the side panel is open as a drawer over the stage.
     pub side_drawer: bool,
+    /// What the playing context is called ("Night Drive", "Saved"), for Up next's "Next from …"
+    /// heading; `None` when it has no name (related picks, a single item).
+    pub context_name: Option<String>,
     pub lyrics: crate::lyrics::Lyrics,
     handled_end: u64,
     last_saved: f64,
@@ -219,6 +222,7 @@ impl Player {
             fullscreen: false,
             side_hidden: false,
             side_drawer: false,
+            context_name: None,
             lyrics: Default::default(),
             handled_end: 0,
             last_saved: 0.0,
@@ -377,8 +381,33 @@ impl Player {
                     .filter_map(|m| serde_json::from_value(m.clone()).ok())
                     .collect();
                 app.player.context = v["context"].clone();
+                // The engine doesn't know what the list is called; carry the name the player
+                // gave it, so every Up next view reads it from the context.
+                if let (Some(name), Some(obj)) = (
+                    app.player.context_name.clone(),
+                    app.player.context.as_object_mut(),
+                ) {
+                    obj.insert("title".into(), json!(name));
+                }
             }
         });
+    }
+
+    /// The heading over the playing list's items in Up next: "Next from Night Drive" (or
+    /// "Next from this list" when it has no name), or "Autoplay" for related picks.
+    pub fn context_heading(&self) -> String {
+        if self.context["related"].as_bool().unwrap_or(false) {
+            return "Autoplay".into();
+        }
+        let name = self
+            .context_name
+            .clone()
+            .or_else(|| self.context["title"].as_str().map(str::to_owned))
+            .filter(|s| !s.trim().is_empty());
+        match name {
+            Some(n) => format!("Next from {n}"),
+            None => "Next from this list".into(),
+        }
     }
 
     /// Context items (the tail after the queue), as the engine reports them.
@@ -556,6 +585,10 @@ pub fn play(app: &mut App, media: Media, opts: PlayOptions) {
         // The timer ends "this track": a new pick starts a fresh session.
         p.sleep = None;
     }
+    // Name the new context after the page it was picked from, before the player opens.
+    if opts.from_queue.is_none() && opts.keep_context.is_none() {
+        app.player.context_name = context_name(app, &opts.context);
+    }
     // Videos and songs open the player; stations start in the dock.
     if !opts.background && (!audio || media.kind == MediaKind::Song) {
         app.go(Route::Watch);
@@ -646,6 +679,33 @@ fn after_start(app: &mut App, media: &Media) {
     if app.prefs.show_lyrics || matches!(media.kind, MediaKind::Song) {
         crate::lyrics::load(app, false);
     }
+}
+
+/// What to call the list a new item was picked from, by the page it was picked on.
+fn context_name(app: &App, context: &Context) -> Option<String> {
+    use crate::app::LibraryTab;
+    if matches!(context, Context::None | Context::Auto | Context::Radio(_)) {
+        return None;
+    }
+    let name = match &app.route {
+        Route::Feed(f) if !f.title.trim().is_empty() => f.title.clone(),
+        Route::Feed(f) => match f.tab {
+            crate::app::Tab::Music => "Music".into(),
+            crate::app::Tab::Radio => "Radio".into(),
+            crate::app::Tab::Home => "Home".into(),
+        },
+        Route::Library(LibraryTab::Saved) => "Saved".into(),
+        Route::Library(LibraryTab::History) => "Recently played".into(),
+        Route::LocalPlaylist(id) => app
+            .library
+            .local
+            .playlists
+            .iter()
+            .find(|p| &p.id == id)
+            .map(|p| p.title.clone())?,
+        _ => return None,
+    };
+    Some(name)
 }
 
 fn seed_context(app: &mut App, media: &Media, id: &str, context: Context) {

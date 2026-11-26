@@ -45,6 +45,17 @@ pub struct SyncUi {
     /// The server's recommendations (opt-in), shown as a shelf on Home.
     pub recs: Vec<vidcue_core::Media>,
     pub recs_settings: Value,
+    /// Signed out on Accounts: which way in was chosen (nothing until one is picked).
+    pub connect: Option<Connect>,
+}
+
+/// The two ways to join Vidcue Sync from this computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Connect {
+    /// Paste a pairing link made on a signed-in device.
+    Pair,
+    /// Server address, username and password.
+    Server,
 }
 
 impl Default for SyncUi {
@@ -65,6 +76,7 @@ impl Default for SyncUi {
             confirm_sign_out: false,
             recs: Vec::new(),
             recs_settings: Value::Null,
+            connect: None,
         }
     }
 }
@@ -457,118 +469,213 @@ fn state_line(status: &Value) -> (String, bool) {
     (text, state == "error")
 }
 
-/// The Settings → Sync section.
+/// A red notice for the last sync error.
+fn error_banner(t: &crate::theme::Theme, e: &str) -> El {
+    row()
+        .w_full()
+        .px(16.0)
+        .py(12.0)
+        .gap(12.0)
+        .center_y()
+        .radius(sz::R_MD)
+        .fill(t.error.alpha(0.14))
+        .child(icon(&ic::WARNING, 16.0).color(t.error))
+        .child(
+            text(e.to_owned())
+                .font(ty::BODY)
+                .color(t.text)
+                .grow(1.0)
+                .shrink()
+                .wrap(),
+        )
+}
+
+/// The Settings → Sync & devices section. It manages a signed-in account (sync now, devices,
+/// what syncs, sign out); connecting happens on the Accounts page.
 pub fn settings(app: &App) -> El {
     let t = &app.theme;
     let s = &app.sync;
-    let mut c = col().w_full().gap(18.0);
+    let mut c = col().w_full().gap(22.0);
     if let Some(e) = &s.error {
-        c = c.child(
-            row()
-                .w_full()
-                .px(16.0)
-                .py(12.0)
-                .gap(12.0)
-                .center_y()
-                .radius(sz::R_MD)
-                .fill(t.error.alpha(0.14))
-                .child(icon(&ic::WARNING, 16.0).color(t.error))
-                .child(
-                    text(e)
-                        .font(ty::BODY)
-                        .color(t.text)
-                        .grow(1.0)
-                        .shrink()
-                        .wrap(),
-                ),
-        );
+        c = c.child(error_banner(t, e));
     }
     if s.signed_in() && s.status["awaiting_confirmation"].as_bool() == Some(true) {
-        c = c.child(confirm_card(app));
+        c = c.child(section(t, "Join this account?", confirm_card(app)));
     } else if s.signed_in() {
         c = c
-            .child(account_card(app))
-            .child(devices_card(app))
-            .child(recs_card(app))
-            .child(collections_card(app));
+            .child(section(t, "Account", account_card(app)))
+            .child(section(t, "Devices", devices_card(app)))
+            .child(section(t, "Recommendations", recs_card(app)))
+            .child(section(t, "What syncs", collections_card(app)));
     } else {
-        c = c.child(set_up_card(app)).child(link_card(app));
+        c = c.child(section(t, "Account", set_up_card(app)));
     }
     c
 }
 
-/// Settings → Sync while signed out: sign-in lives on the Accounts page.
+/// A small label over a card: the one heading level used inside Settings and Accounts.
+pub fn section(t: &crate::theme::Theme, title: &str, body: El) -> El {
+    col()
+        .w_full()
+        .gap(10.0)
+        .child(crate::ui::settings::group_label(t, title))
+        .child(body)
+}
+
+/// Settings → Sync while signed out: connecting lives on the Accounts page.
 fn set_up_card(app: &App) -> El {
     let t = &app.theme;
-    card(t, "Vidcue Sync is off")
+    card(t)
         .key("sync-set-up")
         .child(
-            text("Sign in to your Vidcue server on the Accounts page. Devices and what syncs appear here afterwards.")
-                .font(ty::BODY)
-                .color(t.muted)
-                .wrap(),
-        )
-        .child(
-            row().pt(4.0).child(
-                button(t, "Open Accounts", Some(&ic::USER), Kind::Primary)
-                    .key("sync-open-accounts")
-                    .on_press(|a: &mut App| a.go(crate::app::Route::Account)),
-            ),
+            row()
+                .w_full()
+                .gap(16.0)
+                .center_y()
+                .child(
+                    col()
+                        .grow(1.0)
+                        .shrink()
+                        .gap(3.0)
+                        .child(text("Vidcue Sync is off").font(ty::BODY_STRONG).color(t.text))
+                        .child(
+                            text("Connect on the Accounts page. Devices and what syncs show here afterwards.")
+                                .font(ty::SMALL)
+                                .color(t.muted)
+                                .wrap(),
+                        ),
+                )
+                .child(
+                    button(t, "Open Accounts", Some(&ic::USER), Kind::Primary)
+                        .key("sync-open-accounts")
+                        .on_press(|a: &mut App| a.go(crate::app::Route::Account)),
+                ),
         )
 }
 
-/// The Vidcue Sync part of the Accounts page: the inline sign-in form, a pending join, or
-/// who is signed in with Sync now and Sign out.
+/// The Vidcue Sync card body on the Accounts page. Signed out: two ways in, and only the
+/// chosen one opens. Signed in: who and where, plus one link to Settings → Sync & devices.
 pub fn account_section(app: &App) -> El {
     let t = &app.theme;
     let s = &app.sync;
     let mut c = col().w_full().gap(14.0);
     if let Some(e) = &s.error {
-        c = c.child(
+        c = c.child(error_banner(t, e));
+    }
+    if s.signed_in() && s.status["awaiting_confirmation"].as_bool() == Some(true) {
+        return c.child(confirm_body(app));
+    }
+    if s.signed_in() {
+        return c.child(
             row()
                 .w_full()
-                .px(14.0)
-                .py(10.0)
-                .gap(10.0)
+                .gap(16.0)
                 .center_y()
-                .radius(sz::R_MD)
-                .fill(t.error.alpha(0.14))
-                .child(icon(&ic::WARNING, 16.0).color(t.error))
+                .flex_wrap()
+                .child(identity(app).grow(1.0).shrink())
                 .child(
-                    text(e)
-                        .font(ty::SMALL)
-                        .color(t.text)
-                        .grow(1.0)
-                        .shrink()
-                        .wrap(),
+                    button(
+                        t,
+                        "Manage sync & devices",
+                        Some(&ic::FORWARD),
+                        Kind::Secondary,
+                    )
+                    .key("acct-sync-manage")
+                    .on_press(|s: &mut App| {
+                        s.go(crate::app::Route::Settings(
+                            crate::app::SettingsSection::Sync,
+                        ))
+                    }),
                 ),
         );
     }
-    if s.signed_in() && s.status["awaiting_confirmation"].as_bool() == Some(true) {
-        c.child(confirm_card(app))
-    } else if s.signed_in() {
-        c.child(account_body(app))
-    } else {
-        c.child(sign_in_form(app))
+    let choice = |key: &'static str,
+                  glyph: &'static rune::Icon,
+                  title: &'static str,
+                  detail: &'static str,
+                  way: Connect| {
+        let on = s.connect == Some(way);
+        row()
+            .key(key)
+            .grow(1.0)
+            .min_w(220.0)
+            .min_h(64.0)
+            .px(16.0)
+            .py(12.0)
+            .gap(14.0)
+            .center_y()
+            .radius(sz::R_MD)
+            .fill(if on { t.accent_soft } else { t.raised })
+            .border(1.0, if on { t.accent } else { Color::TRANSPARENT })
+            .hover(if on { t.accent_soft } else { t.hover })
+            .role("radio")
+            .checked(on)
+            .label(title)
+            .focusable(true)
+            .cursor(rune::Cursor::Pointer)
+            .on_press(move |a: &mut App| {
+                a.sync.connect = if a.sync.connect == Some(way) {
+                    None
+                } else {
+                    Some(way)
+                };
+            })
+            .child(icon(glyph, 20.0).color(if on { t.accent } else { t.muted }))
+            .child(
+                col()
+                    .grow(1.0)
+                    .shrink()
+                    .gap(2.0)
+                    .child(text(title).font(ty::BODY_STRONG).color(t.text))
+                    .child(text(detail).font(ty::SMALL).color(t.muted).wrap()),
+            )
+    };
+    c = c.child(
+        row()
+            .w_full()
+            .gap(12.0)
+            .flex_wrap()
+            .role("radiogroup")
+            .child(choice(
+                "sync-way-pair",
+                &ic::LINK,
+                "Pair with a device",
+                "Paste a link from a signed-in phone or computer",
+                Connect::Pair,
+            ))
+            .child(choice(
+                "sync-way-server",
+                &ic::GLOBE,
+                "Sign in to a server",
+                "Your Vidcue server, username and password",
+                Connect::Server,
+            )),
+    );
+    match s.connect {
+        Some(Connect::Server) => c.child(sign_in_form(app)),
+        Some(Connect::Pair) => c.child(link_body(app)),
+        None => c,
     }
 }
 
-fn card(t: &crate::theme::Theme, title: &str) -> El {
-    widgets::panel(t)
-        .w_full()
-        .px(20.0)
-        .py(18.0)
-        .gap(12.0)
-        .child(text(title).font(ty::H3).color(t.text))
+/// A plain card surface; its title, if any, sits above it via [`section`].
+fn card(t: &crate::theme::Theme) -> El {
+    widgets::panel(t).w_full().px(20.0).py(18.0).gap(12.0)
 }
 
 /// After joining from a link: which account this is, and whether to take its YouTube sign-in.
 fn confirm_card(app: &App) -> El {
+    card(&app.theme).child(confirm_body(app))
+}
+
+fn confirm_body(app: &App) -> El {
     let t = &app.theme;
     let st = &app.sync.status;
     let user = st["username"].as_str().unwrap_or_default();
     let server = st["server"].as_str().unwrap_or_default();
-    card(t, "Join this account?")
+    col()
+        .w_full()
+        .gap(12.0)
         .child(
             text(format!("{user} on {server}"))
                 .font(ty::BODY_STRONG)
@@ -640,11 +747,7 @@ fn sign_in_form(app: &App) -> El {
     } else {
         submit = submit.dim(0.5);
     }
-    let pair = |a: &mut App| {
-        a.go(crate::app::Route::Settings(
-            crate::app::SettingsSection::Sync,
-        ))
-    };
+    let pair = |a: &mut App| a.sync.connect = Some(Connect::Pair);
     col()
         .key("sync-form")
         .w_full()
@@ -699,7 +802,7 @@ fn sign_in_form(app: &App) -> El {
                 .child(
                     button(
                         t,
-                        "Pair from your phone instead",
+                        "Pair with a device instead",
                         Some(&ic::LINK),
                         Kind::Ghost,
                     )
@@ -709,13 +812,16 @@ fn sign_in_form(app: &App) -> El {
         )
 }
 
-fn link_card(app: &App) -> El {
+fn link_body(app: &App) -> El {
     let t = &app.theme;
     let s = &app.sync;
-    let mut c = card(t, "Join from another device")
+    let mut c = col()
+        .key("sync-link-body")
+        .w_full()
+        .gap(12.0)
         .child(
             text(
-                "On your phone, open Vidcue account → Add a device, then paste the link it shows.",
+                "On a signed-in device, open Vidcue account → Add a device, then paste the link it shows.",
             )
             .font(ty::BODY)
             .color(t.muted)
@@ -772,13 +878,13 @@ fn link_card(app: &App) -> El {
 }
 
 fn account_card(app: &App) -> El {
-    card(&app.theme, "Vidcue account").child(account_body(app))
+    card(&app.theme).child(account_body(app))
 }
 
-fn account_body(app: &App) -> El {
+/// Who is signed in, on which server, and the sync state.
+fn identity(app: &App) -> El {
     let t = &app.theme;
-    let s = &app.sync;
-    let st = &s.status;
+    let st = &app.sync.status;
     let user = st["username"].as_str().unwrap_or_default();
     let server = st["server"].as_str().unwrap_or_default();
     let host = url::Url::parse(server)
@@ -786,7 +892,58 @@ fn account_body(app: &App) -> El {
         .and_then(|u| u.host_str().map(str::to_owned))
         .unwrap_or_else(|| server.to_owned());
     let (line, bad) = state_line(st);
-    let mut actions = row().gap(10.0).pt(4.0).flex_wrap();
+    let dot = if bad {
+        t.error
+    } else if st["connected"].as_bool() == Some(true) {
+        t.success
+    } else {
+        t.faint
+    };
+    row()
+        .key("sync-identity")
+        .gap(14.0)
+        .center_y()
+        .child(
+            el().size(44.0, 44.0)
+                .radius(22.0)
+                .center()
+                .fill(t.accent_soft)
+                .child(
+                    text(
+                        user.chars()
+                            .next()
+                            .map(|c| c.to_uppercase().to_string())
+                            .unwrap_or_default(),
+                    )
+                    .font(ty::H3)
+                    .color(t.accent),
+                ),
+        )
+        .child(
+            col()
+                .shrink()
+                .gap(2.0)
+                .child(text(user.to_owned()).font(ty::BODY_STRONG).color(t.text))
+                .child(
+                    row()
+                        .gap(6.0)
+                        .center_y()
+                        .child(text(host).font(ty::SMALL).color(t.muted))
+                        .child(text("·").font(ty::SMALL).color(t.faint))
+                        .child(el().size(7.0, 7.0).radius(3.5).fill(dot))
+                        .child(text(line).font(ty::SMALL).color(if bad {
+                            t.error
+                        } else {
+                            t.muted
+                        })),
+                ),
+        )
+}
+
+fn account_body(app: &App) -> El {
+    let t = &app.theme;
+    let s = &app.sync;
+    let mut actions = row().gap(10.0).center_y().flex_wrap();
     actions = actions.child(
         button(
             t,
@@ -818,60 +975,19 @@ fn account_body(app: &App) -> El {
                 .on_press(|a: &mut App| a.sync.confirm_sign_out = true),
         );
     }
-    col()
+    row()
         .w_full()
-        .gap(12.0)
-        .child(
-            row()
-                .gap(14.0)
-                .center_y()
-                .child(
-                    el().size(44.0, 44.0)
-                        .radius(22.0)
-                        .center()
-                        .fill(t.accent_soft)
-                        .child(
-                            text(
-                                user.chars()
-                                    .next()
-                                    .map(|c| c.to_uppercase().to_string())
-                                    .unwrap_or_default(),
-                            )
-                            .font(ty::H3)
-                            .color(t.accent),
-                        ),
-                )
-                .child(
-                    col()
-                        .gap(2.0)
-                        .child(text(user).font(ty::BODY_STRONG).color(t.text))
-                        .child(text(host).font(ty::SMALL).color(t.muted)),
-                ),
-        )
-        .child(
-            row()
-                .gap(8.0)
-                .center_y()
-                .child(el().size(8.0, 8.0).radius(4.0).fill(if bad {
-                    t.error
-                } else if st["connected"].as_bool() == Some(true) {
-                    t.success
-                } else {
-                    t.faint
-                }))
-                .child(
-                    text(line)
-                        .font(ty::SMALL)
-                        .color(if bad { t.error } else { t.muted }),
-                ),
-        )
+        .gap(16.0)
+        .center_y()
+        .flex_wrap()
+        .child(identity(app).grow(1.0).shrink())
         .child(actions)
 }
 
 fn devices_card(app: &App) -> El {
     let t = &app.theme;
     let s = &app.sync;
-    let mut c = card(t, "Devices");
+    let mut c = card(t);
     for d in &s.devices {
         let id = d["id"].as_str().unwrap_or_default().to_owned();
         let current = d["current"].as_bool().unwrap_or(false);
@@ -997,7 +1113,7 @@ fn recs_card(app: &App) -> El {
     let t = &app.theme;
     let st = &app.sync.recs_settings;
     let on = st["enabled"].as_bool().unwrap_or(false);
-    let mut c = card(t, "Recommendations").child(widgets::setting_row(
+    let mut c = card(t).child(widgets::setting_row(
         t,
         "Recommend from what I play",
         "Shown on Home as “For you”",
@@ -1020,7 +1136,7 @@ fn recs_card(app: &App) -> El {
 fn collections_card(app: &App) -> El {
     let t = &app.theme;
     let map = &app.sync.status["collections"];
-    let mut c = card(t, "What syncs");
+    let mut c = card(t);
     for (name, label) in COLLECTIONS {
         let on = map[name].as_bool().unwrap_or(true);
         c = c.child(widgets::setting_row(

@@ -47,8 +47,9 @@ impl Tab {
 pub enum SearchScope {
     Catalog(Tab),
     Movies,
-    /// The Saved page: the top bar filters what you saved, live, instead of searching online.
-    Saved,
+    /// The current page's own items (a Library page, Downloads, Settings): the top bar
+    /// filters them live, into [`App::page_filter`], instead of searching online.
+    Page,
 }
 
 impl SearchScope {
@@ -59,9 +60,16 @@ impl SearchScope {
             SearchScope::Catalog(Tab::Music) => "Music",
             SearchScope::Catalog(Tab::Radio) => "Radio",
             SearchScope::Movies => "Movies",
-            SearchScope::Saved => "Saved",
+            SearchScope::Page => "This page",
         }
     }
+}
+
+/// A page whose own items the top bar filters: its chip name, the field's hint and glyph.
+pub struct PageScope {
+    pub chip: &'static str,
+    pub hint: &'static str,
+    pub icon: &'static rune::Icon,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -322,6 +330,10 @@ pub struct App {
     /// A search scope picked from the search field's scope chip. Cleared when a page with its
     /// own scope (a catalog, Movies, Saved) opens.
     pub search_pick: Option<SearchScope>,
+    /// What the top bar filters the current page by, lower-cased and trimmed (empty: show
+    /// everything). Library pages, Downloads and Settings read it; it clears on every page
+    /// change. The field it mirrors is `library.filter`.
+    pub page_filter: String,
     pub player: Player,
     pub downloads: Downloads,
     pub movies: Movies,
@@ -381,6 +393,7 @@ impl App {
             search_open: false,
             sidebar_open: false,
             search_pick: None,
+            page_filter: String::new(),
             player: Player::new(),
             downloads: Downloads::new(&be),
             movies: Movies::new(),
@@ -466,11 +479,33 @@ impl App {
     fn on_route(&mut self) {
         // The new page starts at its top; its scroll viewport takes over from here.
         self.topbar_k.set(0.0);
-        if matches!(
-            self.route,
-            Route::Feed(_) | Route::Movies | Route::Library(LibraryTab::Saved)
-        ) {
+        if matches!(self.route, Route::Feed(_) | Route::Movies) || self.page_scope().is_some() {
             self.search_pick = None;
+        }
+        // A page filter belongs to the page it was typed on (Settings' sections are one page).
+        let page = self
+            .page_scope()
+            .map(|p| p.chip.to_owned())
+            .unwrap_or_default();
+        if self.scratch.get(PAGE_FILTER_ON) != Some(&page) {
+            self.set_page_filter("");
+            self.scratch.insert(PAGE_FILTER_ON.into(), page);
+        }
+        // The field shows the query of the results on screen, so Back and Forward through
+        // searches bring each one's words back; browsing elsewhere empties it.
+        match &self.route {
+            Route::Feed(f) => {
+                let q = search_query(&f.request).unwrap_or_default();
+                if self.search.text != q {
+                    self.search.replace_text(q);
+                }
+            }
+            Route::Watch => {}
+            _ => {
+                if !self.search.text.is_empty() {
+                    self.search.clear();
+                }
+            }
         }
         if self.route != Route::Settings(SettingsSection::Sync) {
             crate::ui::sync::forget_secrets(self);
@@ -527,8 +562,8 @@ impl App {
             return;
         }
         let scope = self.search_scope();
-        if scope == SearchScope::Saved {
-            // The field already filters the Saved page as you type.
+        if scope == SearchScope::Page {
+            // The field already filters the page as you type.
             return;
         }
         if scope == SearchScope::Movies {
@@ -569,11 +604,12 @@ impl App {
     /// filters itself, a catalog searches itself, the player searches the kind that is playing,
     /// and other library and settings pages search the last catalog visited.
     pub fn search_scope(&self) -> SearchScope {
-        if let Some(p) = self.search_pick {
-            return p;
-        }
-        if self.route == Route::Library(LibraryTab::Saved) {
-            return SearchScope::Saved;
+        let page = self.page_scope().is_some();
+        match self.search_pick {
+            Some(SearchScope::Page) if !page => {}
+            Some(p) => return p,
+            None if page => return SearchScope::Page,
+            None => {}
         }
         let from_route = |r: &Route| match r {
             Route::Feed(f) => Some(SearchScope::Catalog(f.tab)),
@@ -593,6 +629,46 @@ impl App {
         from_route(&self.route)
             .or_else(|| self.back.iter().rev().find_map(from_route))
             .unwrap_or(SearchScope::Catalog(Tab::Home))
+    }
+
+    /// The page's own filter scope, when the current page has items the top bar can filter.
+    pub fn page_scope(&self) -> Option<PageScope> {
+        use crate::icons as ic;
+        let (chip, hint, icon) = match self.route {
+            Route::Library(LibraryTab::Queue) => ("Queue", "Search the queue", &ic::QUEUE),
+            Route::Library(LibraryTab::History) => {
+                ("Recently played", "Search recently played", &ic::HISTORY)
+            }
+            Route::Library(LibraryTab::Saved) => ("Saved", "Search saved", &ic::BOOKMARK),
+            Route::Library(LibraryTab::Playlists) => {
+                ("Playlists", "Search playlists", &ic::LIBRARY)
+            }
+            Route::Downloads => ("Downloads", "Search downloads", &ic::DOWNLOAD),
+            Route::Settings(_) => ("Settings", "Search settings", &ic::SETTINGS),
+            _ => return None,
+        };
+        Some(PageScope { chip, hint, icon })
+    }
+
+    /// Sets the page filter and the field that shows it.
+    pub fn set_page_filter(&mut self, text: &str) {
+        if self.library.filter.text != text {
+            self.library.filter.replace_text(text);
+        }
+        self.sync_page_filter();
+    }
+
+    /// After the field changed: mirror it into [`App::page_filter`].
+    pub fn sync_page_filter(&mut self) {
+        self.page_filter = self.library.filter.text.trim().to_lowercase();
+    }
+
+    /// True when `fields` match the page filter (always, with no filter).
+    pub fn page_match<'a>(&self, fields: impl IntoIterator<Item = &'a str>) -> bool {
+        self.page_filter.is_empty()
+            || fields
+                .into_iter()
+                .any(|f| f.to_lowercase().contains(&self.page_filter))
     }
 
     // ---- toasts ----
@@ -815,14 +891,14 @@ impl App {
                 }
             }
             MenuAction::SearchScope(scope) => {
-                if scope != SearchScope::Saved && self.route == Route::Library(LibraryTab::Saved) {
-                    // Searching online from Saved: show everything saved again.
-                    self.library.filter.clear();
+                if scope != SearchScope::Page {
+                    // Searching online from a page: show all of the page again.
+                    self.set_page_filter("");
                 }
                 self.search_pick = Some(scope);
                 tx.focus(
-                    if scope == SearchScope::Saved {
-                        "search-saved"
+                    if scope == SearchScope::Page {
+                        "search-page"
                     } else {
                         "search-field"
                     },
@@ -922,4 +998,16 @@ pub fn poll(app: &mut App, clock: f64, tx: &mut Tx) -> bool {
         tx.wake_after(Duration::from_secs_f64((next - clock).max(0.05)));
     }
     changed
+}
+
+/// Scratch key: the page (its scope chip name) the page filter was typed on.
+const PAGE_FILTER_ON: &str = "page-filter-on";
+
+/// The words a results page was searched with, for the top bar to show again.
+pub fn search_query(request: &BrowseRequest) -> Option<&str> {
+    match request {
+        BrowseRequest::Search(q) | BrowseRequest::RadioSearch(q) => Some(q),
+        BrowseRequest::MusicSearch { query, .. } => Some(query),
+        _ => None,
+    }
 }

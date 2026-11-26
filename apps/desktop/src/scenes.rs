@@ -25,6 +25,8 @@ pub const SCENES: &[Scene] = &[
     }),
     ("music", music),
     ("music-loading", |a| {
+        // Someone who has played music: the page (and so its skeleton) leads with Listen again.
+        a.library.history = songs(4, 120, MediaKind::Song);
         let r = FeedRoute::root(Tab::Music);
         a.feeds.pages.insert(
             r.key(),
@@ -82,10 +84,16 @@ pub const SCENES: &[Scene] = &[
         song(a, "classic");
         a.player.side_hidden = true;
     }),
-    // The drawer opens on narrow windows (render at 1000x760); wide, this shows the panel
-    // with a manual queue to edit above the list.
+    // The Up next sheet opens on narrow windows (render below 1000 pt wide, e.g. 900x700);
+    // wide, this shows the column with a manual queue to edit above the list.
     ("song-drawer", |a| {
         song_queue(a);
+        a.player.side_drawer = true;
+    }),
+    // Lyrics in the narrow sheet (render below 1000 pt wide).
+    ("song-sheet-lyrics", |a| {
+        song(a, "classic");
+        a.prefs.show_lyrics = true;
         a.player.side_drawer = true;
     }),
     ("song-queue", song_queue),
@@ -102,7 +110,8 @@ pub const SCENES: &[Scene] = &[
         a.prefs.show_lyrics = true;
     }),
     ("dock", |a| {
-        song(a, "vinyl");
+        song_queue(a);
+        a.config.music_player_style = "vinyl".into();
         a.route = Route::Feed(FeedRoute::root(Tab::Home));
         home_items(a);
     }),
@@ -123,6 +132,15 @@ pub const SCENES: &[Scene] = &[
         watch(a);
         a.route = Route::Library(LibraryTab::Queue);
     }),
+    ("library-queue-list", |a| {
+        song_queue(a);
+        a.route = Route::Library(LibraryTab::Queue);
+    }),
+    ("library-queue-filter", |a| {
+        song_queue(a);
+        a.route = Route::Library(LibraryTab::Queue);
+        a.set_page_filter("o");
+    }),
     ("library-saved", |a| {
         a.library.saved = videos(8, 40);
         let saved = a.library.saved.clone();
@@ -141,17 +159,21 @@ pub const SCENES: &[Scene] = &[
         a.menu = Some(crate::app::MenuState {
             anchor: "search-scope".into(),
             items: [
-                crate::app::SearchScope::Saved,
+                crate::app::SearchScope::Page,
                 crate::app::SearchScope::Catalog(Tab::Home),
                 crate::app::SearchScope::Catalog(Tab::Music),
                 crate::app::SearchScope::Catalog(Tab::Radio),
             ]
             .into_iter()
             .map(|s| crate::app::MenuItem {
-                label: s.label().into(),
+                label: if s == crate::app::SearchScope::Page {
+                    "Saved".into()
+                } else {
+                    s.label().into()
+                },
                 icon: None,
                 action: crate::app::MenuAction::SearchScope(s),
-                checked: s == crate::app::SearchScope::Saved,
+                checked: s == crate::app::SearchScope::Page,
             })
             .collect(),
         });
@@ -233,6 +255,10 @@ pub const SCENES: &[Scene] = &[
     }),
     ("settings", |a| {
         a.route = Route::Settings(SettingsSection::Appearance)
+    }),
+    ("settings-search", |a| {
+        a.route = Route::Settings(SettingsSection::Appearance);
+        a.page_filter = "folder".into();
     }),
     ("settings-playback", |a| {
         a.route = Route::Settings(SettingsSection::Playback)
@@ -516,9 +542,22 @@ fn home_items(a: &mut App) {
 fn home(a: &mut App) {
     let items = videos(16, 1);
     register(a, &items, false);
-    // Recently watched videos: Home leads with them under "Continue watching".
-    let watched = videos(6, 60);
-    register(a, &watched, false);
+    // Recently watched videos, some stopped part-way: Home leads with those under
+    // "Continue watching" (with how far each got), and its feed skips them.
+    let watched: Vec<Media> = items[9..15].to_vec();
+    for (i, m) in watched.iter().enumerate() {
+        let total = m.duration.unwrap_or(600) * 1000;
+        // The fourth was finished, so it isn't offered again.
+        let ms = if i == 3 {
+            total
+        } else {
+            total * (2 + i as u64 * 3) / 20
+        };
+        a.scratch
+            .insert(format!("resume:{}", m.url), ms.to_string());
+    }
+    a.scratch
+        .insert("resume-head".into(), watched[0].url.clone());
     a.library.history = watched;
     // The hero uses a larger picture.
     a.images
@@ -680,12 +719,12 @@ fn watch(a: &mut App) {
     a.route = Route::Watch;
 }
 
-/// A song with three manually queued songs ahead of the list.
+/// A song with three manually queued songs ahead of the list. They come from later in that
+/// list, so Up next shows each once (in the queue, not again under "Next from …").
 fn song_queue(a: &mut App) {
     song(a, "classic");
-    let extra = songs(3, 400, MediaKind::Song);
-    register(a, &extra, true);
-    a.player.queue = extra;
+    let items = songs(8, 200, MediaKind::Song);
+    a.player.queue = items[4..7].to_vec();
 }
 
 fn song(a: &mut App, style: &str) {
@@ -699,6 +738,7 @@ fn song(a: &mut App, style: &str) {
     a.player.lives.time.set(crate::player::mpv::clock(63.0));
     a.player.lives.set_levels(0.78, 0.7, 0.86);
     a.player.context = serde_json::json!({ "items": items[1..] });
+    a.player.context_name = Some("Night Drive".into());
     let lines = vidcue_providers::lyrics::parse(
         "[00:45.00]Headlights paint the empty road\n[00:52.00]Radio hums a song I know\n[00:59.00]Every mile a little slower\n[01:05.00]Midnight drive, I'm going home\n[01:12.00]City fading in the mirror\n[01:19.00]Stars are getting closer, clearer",
     )
@@ -881,6 +921,9 @@ fn artist(a: &mut App) {
         list
     };
     let mut items = section(songs(8, 400, MediaKind::Song), "Songs");
+    for (i, m) in items.iter_mut().enumerate() {
+        m.view_count = Some(48_000_000 / (i as u64 + 1) + 310_000 * i as u64);
+    }
     items.extend(section(songs(6, 420, MediaKind::Album), "Albums"));
     items.extend(section(songs(6, 440, MediaKind::Album), "Singles"));
     let mut similar = section(songs(6, 460, MediaKind::Artist), "Fans might also like");

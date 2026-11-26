@@ -332,8 +332,8 @@ pub fn view(app: &App, _cx: &mut Cx<App>) -> El {
             "Accounts",
             Some("Both are optional. Search, watch and listen work without them."),
         ),
-        youtube_card(app),
-        sync_card(app),
+        crate::ui::sync::section(t, "YouTube", youtube_card(app)),
+        crate::ui::sync::section(t, "Vidcue Sync", sync_card(app)),
     ];
     let n = blocks.len();
     let stagger = Stagger::new(0.05);
@@ -353,15 +353,21 @@ pub fn view(app: &App, _cx: &mut Cx<App>) -> El {
         .child(
             col()
                 .w_full()
-                .items_center()
                 .px(sz::PAGE_PAD)
-                .pt(sz::TOPBAR + 32.0)
-                .pb(sz::DOCK_ROOM + 24.0)
-                .child(col().w_full().max_w(680.0).gap(18.0).children(blocks)),
+                .pt(sz::TOPBAR + 24.0)
+                .pb(crate::ui::widgets::dock_inset(app))
+                .child(
+                    col()
+                        .w_full()
+                        .max_w(crate::ui::settings::PAGE_MAX)
+                        .gap(22.0)
+                        .children(blocks),
+                ),
         )
 }
 
-/// The head of a service card: glyph tile, name, a status pill, and what it unlocks.
+/// The head of a service card: glyph tile, the state, and what the service unlocks. The
+/// service's name is the section label above the card.
 fn service_head(
     t: &Theme,
     glyph: &'static rune::Icon,
@@ -377,23 +383,6 @@ fn service_head(
         .center()
         .motion(motion::POP)
         .child(icon(glyph, 24.0).color(if on { t.on_accent } else { t.muted }));
-    let pill = row()
-        .h(26.0)
-        .px(10.0)
-        .gap(6.0)
-        .center_y()
-        .radius(sz::R_PILL)
-        .fill(if on { t.success.alpha(0.16) } else { t.raised })
-        .child(
-            el().size(7.0, 7.0)
-                .radius(3.5)
-                .fill(if on { t.success } else { t.faint }),
-        )
-        .child(text(status.to_owned()).font(ty::SMALL_STRONG).color(if on {
-            t.text
-        } else {
-            t.muted
-        }));
     row()
         .w_full()
         .gap(16.0)
@@ -406,7 +395,17 @@ fn service_head(
                 .grow(1.0)
                 .shrink()
                 .gap(3.0)
-                .child(text(name.to_owned()).font(ty::H2).color(t.text))
+                .child(
+                    row()
+                        .gap(8.0)
+                        .center_y()
+                        .child(el().size(8.0, 8.0).radius(4.0).fill(if on {
+                            t.success
+                        } else {
+                            t.faint
+                        }))
+                        .child(text(status.to_owned()).font(ty::H3).color(t.text)),
+                )
                 .child(
                     text(unlocks.to_owned())
                         .font(ty::BODY)
@@ -414,7 +413,6 @@ fn service_head(
                         .wrap(),
                 ),
         )
-        .child(pill)
 }
 
 /// YouTube: the session Vidcue uses for your Home, subscriptions and playlists.
@@ -473,7 +471,7 @@ fn sync_card(app: &App) -> El {
     } else {
         "Not signed in"
     };
-    let mut c = panel(t, "acct-sync")
+    panel(t, "acct-sync")
         .gap(18.0)
         .padding(24.0)
         .child(service_head(
@@ -484,26 +482,7 @@ fn sync_card(app: &App) -> El {
             status,
             "History, queue, saved items and playlists on all your devices.",
         ))
-        .child(crate::ui::sync::account_section(app));
-    if signed_in {
-        c = c.child(
-            row().child(
-                button(
-                    t,
-                    "Devices and what syncs",
-                    Some(&ic::FORWARD),
-                    Kind::Secondary,
-                )
-                .key("acct-sync-manage")
-                .on_press(|s: &mut App| {
-                    s.go(crate::app::Route::Settings(
-                        crate::app::SettingsSection::Sync,
-                    ))
-                }),
-            ),
-        );
-    }
-    c
+        .child(crate::ui::sync::account_section(app))
 }
 
 fn panel(t: &Theme, key: &str) -> El {

@@ -234,7 +234,22 @@ fn side_rail(app: &App, w: f32) -> El {
         .child(text("Up next").font(ty::BADGE).color(t.muted))
 }
 
-/// Shows or hides the side panel: a column on wide windows, a drawer on narrow ones.
+/// Below this window width music Now Playing stacks its cover over the controls and opens Up
+/// next and Lyrics as a sheet; from it, they sit in a column beside the block.
+pub const NARROW_W: f32 = 1000.0;
+
+/// Opens Now Playing on its Up next list: the column on wide windows, the sheet on narrow ones
+/// (the capsule's queue button).
+pub fn open_up_next(s: &mut App) {
+    set_panel(s, Panel::UpNext);
+    s.player.side_hidden = false;
+    s.player.side_drawer = true;
+    if s.route != Route::Watch {
+        s.go(Route::Watch);
+    }
+}
+
+/// Shows or hides the side panel: a column on wide windows, a sheet on narrow ones.
 fn toggle_side(s: &mut App, narrow: bool) {
     if narrow {
         s.player.side_drawer = !s.player.side_drawer;
@@ -252,13 +267,13 @@ fn immersive(app: &App, cx: &mut Cx<App>, now: &session::Now, w: f32, h: f32) ->
     let p = &app.player;
     let (pad, top) = (32.0, 68.0);
     let side_w = (w * 0.3).clamp(360.0, 440.0);
-    // A column whenever it fits beside a full-width info block; a drawer below that.
-    let narrow = w < side_w + 480.0 + pad * 3.0;
+    // A column from 1000 pt; below that Up next and Lyrics open as a sheet over the cover.
+    let narrow = w < NARROW_W;
     let show_side = !narrow && !p.side_hidden;
-    let drawer = narrow && p.side_drawer;
-    let drawer_w = (w * 0.46).clamp(320.0, 420.0);
+    let sheet = narrow && p.side_drawer;
     // The block is sized for the room left of the panel whether or not the panel shows, so
-    // hiding it only recentres the block. On narrow windows the drawer floats over the page.
+    // hiding it only recentres the block. Narrow windows stack a square cover over the
+    // controls and give the block the whole width.
     let size_w = if narrow {
         w - pad * 2.0
     } else {
@@ -267,7 +282,7 @@ fn immersive(app: &App, cx: &mut Cx<App>, now: &session::Now, w: f32, h: f32) ->
     let left_w = if show_side { size_w } else { w - pad * 2.0 };
     let room_h = h - top - pad;
     let which = panel(app, now);
-    let panel_open = show_side || drawer;
+    let panel_open = show_side || sheet;
     let fill_all = |e: El| e.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
 
     let block = crate::ui::music::immersive(app, size_w, room_h, music_actions(app, now));
@@ -345,32 +360,36 @@ fn immersive(app: &App, cx: &mut Cx<App>, now: &session::Now, w: f32, h: f32) ->
         .child(fill_all(crate::ui::music::backdrop(app, now, w, h)))
         .child(body)
         .child(top_bar);
-    if drawer {
-        // Over the visual, under the top bar, with a scrim on the rest. It stops above the
-        // title, so the block and its transport stay in place and in reach, and the top bar's
-        // toggle still closes it.
-        let slot = crate::ui::music::slot_side(size_w, room_h);
-        let block_top = top + ((room_h - crate::ui::music::block_h(slot)) / 2.0).max(0.0);
-        let dh = (block_top + slot - top).max(240.0);
+    if sheet {
+        // A tall sheet from the top bar down to just above the transport, over the cover and
+        // title: the transport and volume under it never move and stay live, and the top bar's
+        // toggle (or a press on the scrim) closes it.
+        let transport_y = cx
+            .layout_with(crate::ui::music::TRANSPORT_KEY, |r| r[1].round())
+            .unwrap_or(h * 0.72);
+        let sheet_w = (w - 24.0).min(640.0);
+        let sheet_h = (transport_y - 14.0 - top).max(260.0);
         root = root
             .child(
-                // Only over the visual: the transport under it stays live.
                 el().pin(Some(0.0), Some(top), Some(0.0), None)
-                    .h(dh)
-                    .radius(sz::R_SIDEBAR)
+                    .h((transport_y - 6.0 - top).max(0.0))
                     .key("np-scrim")
-                    .fill(Color::BLACK.alpha(0.35))
+                    .fill(Color::BLACK.alpha(0.45))
                     .transition(Transition::opacity())
                     .on_press(|s: &mut App| s.player.side_drawer = false),
             )
             .child(
-                el().key("np-drawer")
-                    .pin(None, Some(top), Some(12.0), None)
-                    .h(dh)
-                    .shadow(18.0, 48.0, Color::BLACK.alpha(0.5))
+                el().key("np-sheet")
+                    .pin(Some(((w - sheet_w) / 2.0).max(12.0)), Some(top), None, None)
+                    .w(sheet_w)
+                    .h(sheet_h)
                     .radius(sz::R_SIDEBAR)
-                    .transition(Transition::offset(40.0, 0.0).combined(Transition::opacity()))
-                    .child(side_panel(app, cx, now, which, drawer_w, dh, None)),
+                    .clip_rounded(sz::R_SIDEBAR)
+                    .fill(Color::BLACK.alpha(0.5))
+                    .backdrop_blur(30.0)
+                    .shadow(18.0, 48.0, Color::BLACK.alpha(0.5))
+                    .transition(Transition::offset(0.0, 32.0).combined(Transition::opacity()))
+                    .child(side_panel(app, cx, now, which, sheet_w, sheet_h, None)),
             );
     }
     if app.scratch.contains_key(STYLE_MENU) {
@@ -523,8 +542,12 @@ fn side_panel(
         .backdrop_blur(if music { 40.0 } else { 0.0 })
         .border(1.0, line)
         .child(tabs)
-        .child(el().h(1.0).w_full().fill(line))
-        .child(body);
+        .child(el().h(1.0).w_full().fill(line));
+    if which == Panel::UpNext {
+        // The playing item, pinned above the list so the list reads as what comes after it.
+        c = c.child(now_playing_row(app, now, inner_w));
+    }
+    let mut c = c.child(body);
     if footer {
         c = c.child(
             row()
@@ -1012,10 +1035,20 @@ fn up_next(app: &App, w: f32) -> El {
             .pb(4.0)
             .px(8.0)
     };
+    // The same sections as the Queue page: Now playing (pinned above this list), Next in
+    // queue, Next from the list being played, then Autoplay. Nothing shows in two of them.
+    let now_url = p.now.as_ref().map(|n| n.media.url.as_str()).unwrap_or("");
     let len = p.queue.len();
-    if len > 0 {
-        c = c.child(section(format!("Your queue · {len}")));
-        for (i, m) in p.queue.iter().enumerate().take(30) {
+    let queued: Vec<(usize, &Media)> = p
+        .queue
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.url != now_url)
+        .take(30)
+        .collect();
+    if !queued.is_empty() {
+        c = c.child(section(format!("Next in queue · {}", queued.len())));
+        for (i, m) in queued {
             c = c.child(next_row(app, m, &format!("q-{i}"), Some((i, len))));
         }
     }
@@ -1037,13 +1070,17 @@ fn up_next(app: &App, w: f32) -> El {
                     .on_press(move |s: &mut App| s.edit_config(|c| c.autoplay_related = !autoplay)),
             )
     };
-    let ctx = p.context_items();
+    let ctx: Vec<Media> = p
+        .context_items()
+        .into_iter()
+        .filter(|m| m.url != now_url && !p.queue.iter().any(|q| q.url == m.url))
+        .collect();
     let related = p.context["related"].as_bool().unwrap_or(false);
     if !ctx.is_empty() {
         if related {
             c = c.child(divider());
         } else {
-            c = c.child(section("From this list".into()));
+            c = c.child(section(p.context_heading()));
         }
         for (i, m) in ctx.iter().enumerate().take(40) {
             let row_ = next_row(app, m, &format!("ctx-{i}"), None);
@@ -1070,6 +1107,77 @@ fn up_next(app: &App, w: f32) -> El {
         );
     }
     c
+}
+
+/// The playing item at the top of Up next: its artwork with a speaker mark, title and
+/// creator, under a "Now playing" label (the Queue page's first section). Pressing it does
+/// nothing; it is the anchor the list below follows.
+fn now_playing_row(app: &App, now: &session::Now, w: f32) -> El {
+    let t = &app.theme;
+    let m = &now.media;
+    let square = now.is_music() || m.kind == MediaKind::Station;
+    let (aw, ah) = if square { (48.0, 48.0) } else { (85.0, 48.0) };
+    let size = if square { Size::SQUARE } else { Size::CARD };
+    let mut art = el()
+        .w(aw)
+        .h(ah)
+        .radius(sz::R_SM)
+        .clip_rounded(sz::R_SM)
+        .fill(t.raised);
+    if let Some(img) = app
+        .images
+        .get(&thumb_url(m, size), size)
+        .filter(|_| app.config.thumbnails)
+    {
+        art = art.child(
+            el().w_full()
+                .h_full()
+                .pixels_fit(img.pixels(), rune::SurfaceFit::Fill),
+        );
+    }
+    art = art.child(
+        el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .center()
+            .fill(Color::BLACK.alpha(0.45))
+            .child(icon(&ic::SPEAKER, 18.0).color(Color::WHITE)),
+    );
+    let mut words = col().grow(1.0).shrink().min_w(0.0).gap(2.0).child(
+        text(&m.title)
+            .font(ty::BODY_STRONG)
+            .color(t.text)
+            .max_lines(1),
+    );
+    if !m.creator.is_empty() {
+        words = words.child(text(&m.creator).font(ty::SMALL).color(t.muted).max_lines(1));
+    }
+    col()
+        .key("np-now")
+        .w(w + 24.0)
+        .px(12.0)
+        .pt(10.0)
+        .pb(6.0)
+        .gap(4.0)
+        .child(
+            text("Now playing")
+                .font(ty::LABEL)
+                .color(t.muted)
+                .px(8.0)
+                .pb(2.0),
+        )
+        .child(
+            row()
+                .key("np-now-row")
+                .label(format!("Now playing: {}", m.title))
+                .w_full()
+                .px(8.0)
+                .py(6.0)
+                .gap(12.0)
+                .center_y()
+                .radius(sz::R_MD)
+                .fill(t.accent_soft)
+                .child(art)
+                .child(words),
+        )
 }
 
 /// Scratch key: the queue row whose menu is open (its index).

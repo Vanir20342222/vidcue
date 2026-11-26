@@ -196,6 +196,132 @@ pub fn feed_error(app: &App, route: &FeedRoute, e: &ApiError) -> El {
 
 use rune::El;
 
+/// Shorter queries worth offering when a search finds nothing: each longer word on its own
+/// and, for three or more words, the query without its first word. At most three.
+pub fn shorter_queries(q: &str) -> Vec<String> {
+    let words: Vec<&str> = q.split_whitespace().collect();
+    if words.len() < 2 {
+        return Vec::new();
+    }
+    let mut out: Vec<String> = Vec::new();
+    if words.len() >= 3 {
+        out.push(words[1..].join(" "));
+    }
+    let mut long: Vec<&str> = words
+        .iter()
+        .copied()
+        .filter(|w| w.chars().count() >= 4)
+        .collect();
+    long.sort_by_key(|w| std::cmp::Reverse(w.chars().count()));
+    for w in long {
+        if out.len() >= 3 {
+            break;
+        }
+        if !out.iter().any(|o| o == w) {
+            out.push(w.to_owned());
+        }
+    }
+    out.truncate(3);
+    out
+}
+
+/// A search that found nothing: what to try, shorter queries to run with one click, the same
+/// query in the other catalog, and a way back into the field to change it.
+pub fn empty_search(app: &App, route: &FeedRoute, query: &str) -> El {
+    use crate::app::Tab;
+    use vidcue_core::BrowseRequest;
+    let t = &app.theme;
+    let q = query.trim().to_owned();
+    let search = move |tab: Tab, q: String| {
+        move |s: &mut App| {
+            let request = if tab == Tab::Radio {
+                BrowseRequest::RadioSearch(q.clone())
+            } else {
+                BrowseRequest::Search(q.clone())
+            };
+            s.search.replace_text(&q);
+            s.open_feed(tab, request, format!("“{q}”"));
+        }
+    };
+    let here = route.tab;
+    let mut actions = row().gap(10.0).pt(10.0).center_y();
+    {
+        let q = q.clone();
+        actions = actions.child(
+            button(t, "Edit search", Some(&ic::SEARCH), Kind::Primary)
+                .key("empty-edit")
+                .on_press_tx(move |s: &mut App, tx: &mut rune::Tx| {
+                    s.search_pick = None;
+                    s.search.replace_text(&q);
+                    tx.focus("search-field", true);
+                }),
+        );
+    }
+    for (tab, label) in [
+        (Tab::Home, "Search videos instead"),
+        (Tab::Music, "Search music instead"),
+    ] {
+        if tab != here {
+            actions = actions.child(
+                button(t, label, None, Kind::Secondary)
+                    .key(format!("empty-in-{tab:?}"))
+                    .on_press(search(tab, q.clone())),
+            );
+        }
+    }
+    let mut c = col()
+        .key("search-empty")
+        .w_full()
+        .pt(72.0)
+        .pb(48.0)
+        .gap(12.0)
+        .center()
+        .child(
+            el().size(88.0, 88.0)
+                .radius(44.0)
+                .fill(t.accent_soft)
+                .center()
+                .child(icon(&ic::SEARCH, 36.0).color(t.accent)),
+        )
+        .child(
+            text(format!("No results for “{q}”"))
+                .font(ty::H2)
+                .color(t.text)
+                .pt(8.0)
+                .max_w(640.0)
+                .max_lines(2)
+                .align(rune::Align::Center),
+        )
+        .child(
+            text("Check the spelling, or try fewer and more general words.")
+                .font(ty::BODY)
+                .color(t.muted)
+                .max_w(440.0)
+                .wrap()
+                .align(rune::Align::Center),
+        )
+        .child(actions);
+    let shorter = shorter_queries(&q);
+    if !shorter.is_empty() {
+        let mut chips = row()
+            .gap(8.0)
+            .center_y()
+            .child(text("Try").font(ty::SMALL_STRONG).color(t.faint).pr(4.0));
+        for (i, s) in shorter.into_iter().enumerate() {
+            chips = chips.child(
+                crate::ui::widgets::chip(t, &s, false)
+                    .key(format!("empty-try-{i}"))
+                    .role("button")
+                    .label(format!("Search {s}").as_str())
+                    .cursor(rune::Cursor::Pointer)
+                    .on_press(search(here, s)),
+            );
+        }
+        c = c.child(chips.pt(14.0));
+    }
+    c
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -223,5 +349,15 @@ mod tests {
             Failure::Refused
         );
         assert_eq!(classify(&err("provider_error", "bad JSON")), Failure::Other);
+    }
+
+    #[test]
+    fn empty_searches_offer_shorter_queries() {
+        assert_eq!(
+            shorter_queries("qwzx flamingo tuba"),
+            vec!["flamingo tuba", "flamingo", "qwzx"]
+        );
+        assert_eq!(shorter_queries("lofi beats"), vec!["beats", "lofi"]);
+        assert!(shorter_queries("flamingo").is_empty());
     }
 }

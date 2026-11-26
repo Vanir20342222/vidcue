@@ -341,6 +341,9 @@ pub fn special_shelf(
     width: f32,
 ) -> Option<El> {
     let shelf = list.get(index)?;
+    if route.tab == Tab::Music && is_people(shelf) && shelf.title != "Top result" {
+        return Some(circles(app, route, shelf, width));
+    }
     if is_artist(route) && shelf.songs() {
         // Only the first songs shelf becomes Top songs; later ones (Singles) stay carousels.
         let first_songs = list.iter().position(Shelf::songs) == Some(index);
@@ -362,7 +365,7 @@ fn top_songs(app: &App, route: &FeedRoute, shelf: &Shelf, width: f32) -> El {
         .px(sz::PAGE_PAD)
         .h(40.0)
         .center_y()
-        .child(text("Top songs").font(ty::H2).color(t.text))
+        .child(text("Top songs").font(ty::SHELF).color(t.text))
         .child(spacer());
     if shelf.items.len() > TOP_SONGS {
         let (k, title) = (shelves::open_key(route), shelf.title.clone());
@@ -380,7 +383,7 @@ fn top_songs(app: &App, route: &FeedRoute, shelf: &Shelf, width: f32) -> El {
         list = list.child(
             widgets::track_row(
                 app,
-                m,
+                &plays_row(m),
                 i,
                 &format!("top-song-{i}-{}", crate::ui::browse::short_hash(&m.url)),
                 inner,
@@ -396,4 +399,158 @@ fn top_songs(app: &App, route: &FeedRoute, shelf: &Shelf, width: f32) -> El {
         .gap(8.0)
         .child(head)
         .child(list)
+}
+
+/// A Top songs row's copy of `m` whose second column says how often it was played, instead
+/// of repeating the artist the whole page is about. Without a play count the column stays
+/// empty.
+fn plays_row(m: &Media) -> Media {
+    let plays = if !m.views_text.is_empty() {
+        m.views_text.replace(" views", " plays")
+    } else {
+        m.view_count
+            .map(|n| format!("{} plays", count(n)))
+            .unwrap_or_default()
+    };
+    Media {
+        creator: plays,
+        views_text: String::new(),
+        view_count: None,
+        published_text: String::new(),
+        upload_date: None,
+        section: String::new(),
+        ..m.clone()
+    }
+}
+
+/// True for a shelf of artists or channels, drawn as round portraits.
+fn is_people(shelf: &Shelf) -> bool {
+    !shelf.items.is_empty()
+        && shelf
+            .items
+            .iter()
+            .all(|m| matches!(m.kind, MediaKind::Artist | MediaKind::Channel))
+}
+
+/// Narrowest a portrait gets before the row drops a column, and the largest it grows.
+const CIRCLE_MIN: f32 = 136.0;
+const CIRCLE_MAX: f32 = 160.0;
+const CIRCLE_GAP: f32 = 24.0;
+
+/// Artists as YouTube Music lists them: round portraits (no media badges) with the name
+/// centred underneath, one row that fills the width, and "Show all" for the rest.
+fn circles(app: &App, route: &FeedRoute, shelf: &Shelf, width: f32) -> El {
+    let t = &app.theme;
+    let inner = (width - sz::PAGE_PAD * 2.0).max(320.0);
+    let cols = ((inner + CIRCLE_GAP) / (CIRCLE_MIN + CIRCLE_GAP))
+        .floor()
+        .max(1.0) as usize;
+    let d = ((inner - CIRCLE_GAP * (cols as f32 - 1.0)) / cols as f32).min(CIRCLE_MAX);
+    let open_key = format!("{}#people:{}", shelves::open_key(route), shelf.title);
+    let open = app.scratch.contains_key(&open_key);
+    let shown = if open { shelf.items.len() } else { cols };
+    let slug = crate::ui::browse::short_hash(&shelf.title);
+    let mut head = row()
+        .key(format!("people-head-{slug}"))
+        .w_full()
+        .px(sz::PAGE_PAD)
+        .h(40.0)
+        .center_y()
+        .child(text(&shelf.title).font(ty::SHELF).color(t.text))
+        .child(spacer());
+    if shelf.items.len() > cols {
+        let k = open_key.clone();
+        head = head.child(
+            button(
+                t,
+                if open { "Show less" } else { "Show all" },
+                None,
+                Kind::Ghost,
+            )
+            .key(format!("people-all-{slug}"))
+            .on_press(move |s: &mut App| {
+                if s.scratch.remove(&k).is_none() {
+                    s.scratch.insert(k.clone(), String::new());
+                }
+            }),
+        );
+    }
+    let siblings = Rc::new(shelf.items.clone());
+    let mut grid = col().w_full().px(sz::PAGE_PAD).gap(22.0);
+    for chunk in shelf.items[..shown.min(shelf.items.len())].chunks(cols) {
+        let mut r = row().gap(CIRCLE_GAP).items_start();
+        for m in chunk {
+            r = r.child(circle_tile(app, route, m, &siblings, d));
+        }
+        grid = grid.child(r);
+    }
+    col()
+        .key(format!("people-{slug}"))
+        .w_full()
+        .pb(30.0)
+        .gap(12.0)
+        .child(head)
+        .child(grid)
+}
+
+fn circle_tile(app: &App, route: &FeedRoute, m: &Media, siblings: &Rc<Vec<Media>>, d: f32) -> El {
+    let t = &app.theme;
+    let url = if m.channel_thumbnail.is_empty() {
+        thumb_url(m, Size::SQUARE)
+    } else {
+        m.channel_thumbnail.clone()
+    };
+    let size = if m.channel_thumbnail.is_empty() {
+        Size::SQUARE
+    } else {
+        Size::AVATAR
+    };
+    let mut face = el()
+        .size(d, d)
+        .radius(d / 2.0)
+        .clip_rounded(d / 2.0)
+        .fill(t.raised);
+    face = match app.images.get(&url, size).filter(|_| app.config.thumbnails) {
+        Some(img) => face.child(
+            el().w_full()
+                .h_full()
+                .pixels_fit(img.pixels(), SurfaceFit::Fill),
+        ),
+        None => face.child(widgets::art_fallback(t, m, 32.0)),
+    };
+    // A soft veil on hover, kept inside the circle.
+    face = face.child(
+        el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .fill(Color::BLACK.alpha(0.18))
+            .group_opacity(0.0, 1.0)
+            .inert(),
+    );
+    let (media, sib, tab) = (m.clone(), siblings.clone(), route.tab);
+    col()
+        .key(format!("person-{}", crate::ui::browse::short_hash(&m.url)))
+        .w(d)
+        .gap(10.0)
+        .items_center()
+        .hover_group()
+        .role("listitem")
+        .label(m.title.as_str())
+        .cursor(rune::Cursor::Pointer)
+        .on_press(move |s: &mut App| crate::player::actions::open_item(s, tab, &media, &sib))
+        .child(face)
+        .child(
+            text(&m.title)
+                .font(ty::BODY_STRONG)
+                .color(t.text)
+                .max_lines(2)
+                .align(rune::Align::Center),
+        )
+        .child(
+            text(if m.kind == MediaKind::Channel {
+                "Channel"
+            } else {
+                "Artist"
+            })
+            .font(ty::SMALL)
+            .color(t.muted),
+        )
 }

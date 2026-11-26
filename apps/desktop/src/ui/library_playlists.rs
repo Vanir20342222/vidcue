@@ -158,7 +158,7 @@ pub fn playlist_view(app: &App, _cx: &mut Cx<App>, id: &str) -> El {
     let total = n + 2;
     let pid = id.to_owned();
     let version = (signature(p, app), id.to_owned());
-    virtual_page("lib-scroll", total, 68.0, version, move |s: &App, i| {
+    let page = virtual_page("lib-scroll", total, 68.0, version, move |s: &App, i| {
         let Some(p) = s.library.playlists.iter().find(|p| p.id == pid) else {
             return el();
         };
@@ -169,7 +169,11 @@ pub fn playlist_view(app: &App, _cx: &mut Cx<App>, id: &str) -> El {
             return bottom_pad(s);
         }
         item_row(s, p, i - 1)
-    })
+    });
+    el().w_full()
+        .h_full()
+        .child(page)
+        .child(widgets::dock_scrim(app))
 }
 
 fn item_row(app: &App, p: &OfflinePlaylist, i: usize) -> El {

@@ -4,7 +4,7 @@
 
 use std::rc::Rc;
 
-use rune::{Color, El, SurfaceFit, col, el, row, spacer, text};
+use rune::{Color, El, SurfaceFit, col, el, row, text};
 use vidcue_core::{Media, MediaKind};
 
 use crate::app::{App, FeedRoute, Tab};
@@ -16,6 +16,10 @@ use crate::ui::widgets::{self, Kind, button};
 
 /// Songs shown beside a music search's Top result.
 const TOP_SONGS: usize = 4;
+/// Height of one track row (`widgets::track_row`).
+const SONG_ROW: f32 = 60.0;
+/// Content width from which the songs sit beside the Top result rather than under it.
+const SIDE_BY_SIDE: f32 = 860.0;
 
 /// True on a video search (any filter), which lists results instead of a card grid.
 pub fn is_video_search(route: &FeedRoute) -> bool {
@@ -314,9 +318,8 @@ pub fn special_shelf(
         return Some(top_result(app, route, shelf, songs, width));
     }
     if has_top && songs_at == Some(index) {
-        // On a wide page they are already beside the Top result (the Songs chip lists all);
-        // on a narrow one they follow as a plain track list.
-        return Some(rest_of_songs(app, route, shelf, width));
+        // Already beside or under the Top result; the Songs chip lists them all.
+        return Some(rest_of_songs());
     }
     None
 }
@@ -333,18 +336,19 @@ fn top_result(
         return el();
     };
     let inner = (width - sz::PAGE_PAD * 2.0).max(320.0);
-    let side_by_side = inner >= 860.0 && songs.is_some();
+    let side_by_side = inner >= SIDE_BY_SIDE && songs.is_some();
     let card_w = if side_by_side {
-        (inner * 0.4).clamp(340.0, 480.0)
+        (inner * 0.42).clamp(380.0, 520.0)
     } else {
         inner
     };
     let round = matches!(m.kind, MediaKind::Artist | MediaKind::Channel);
-    let d = 132.0;
+    let d = if side_by_side { 132.0 } else { 112.0 };
+    let r_art = if round { d / 2.0 } else { sz::R_CARD };
     let mut art = el()
         .size(d, d)
-        .radius(if round { d / 2.0 } else { sz::R_CARD })
-        .clip_rounded(if round { d / 2.0 } else { sz::R_CARD })
+        .radius(r_art)
+        .clip_rounded(r_art)
         .fill(t.raised)
         .shadow(10.0, 30.0, t.shadow);
     let url = if round && !m.channel_thumbnail.is_empty() {
@@ -377,11 +381,14 @@ fn top_result(
     let sib2 = sib.clone();
     let media2 = m.clone();
     let swatch = app.images.swatch(&url);
-    let mut card = col()
+    // A compact horizontal card: art on the left, the name, its kind and one primary action
+    // on the right. Beside the songs it is as tall as their rows, so both blocks end together.
+    let mut card = row()
         .key("top-result")
         .w(card_w)
-        .padding(22.0)
-        .gap(14.0)
+        .padding(20.0)
+        .gap(22.0)
+        .center_y()
         .radius(sz::R_PANEL)
         .clip_rounded(sz::R_PANEL)
         .fill(t.surface)
@@ -391,6 +398,9 @@ fn top_result(
         .label(m.title.as_str())
         .cursor(rune::Cursor::Pointer)
         .on_press(move |s: &mut App| crate::player::actions::open_item(s, tab, &media, &sib));
+    if side_by_side {
+        card = card.h(SONG_ROW * TOP_SONGS as f32);
+    }
     if let Some(sw) = swatch {
         let c = crate::theme::rgb((sw.0[0], sw.0[1], sw.0[2]));
         card = card.child(
@@ -399,95 +409,59 @@ fn top_result(
                 .inert(),
         );
     }
-    card = card
-        .child(art)
-        .child(
-            col()
-                .gap(4.0)
-                .child(text(&m.title).font(ty::H1).color(t.text).max_lines(2))
-                .child(
-                    text(if m.creator.is_empty() || round {
-                        kind.to_owned()
-                    } else {
-                        format!("{kind} · {}", m.creator)
-                    })
-                    .font(ty::BODY)
-                    .color(t.muted),
-                ),
-        )
-        .child(
-            row().gap(10.0).pt(4.0).child(
-                button(
-                    t,
-                    if round { "Open" } else { "Play" },
-                    Some(if round { &ic::FORWARD } else { &ic::PLAY }),
-                    Kind::Primary,
-                )
-                .key("top-result-open")
-                .on_press(move |s: &mut App| {
-                    crate::player::actions::open_item(s, tab, &media2, &sib2)
-                }),
-            ),
-        );
-    let mut r = row()
-        .key("top-result-row")
-        .w_full()
-        .px(sz::PAGE_PAD)
-        .pb(30.0)
-        .gap(28.0)
-        .items_start();
-    let mut left = col()
-        .gap(14.0)
-        .child(heading(app, "Top result"))
-        .child(card);
-    if !side_by_side {
-        left = left.w_full();
-    }
-    r = r.child(left);
-    if side_by_side && let Some(songs) = songs {
-        let list_w = inner - card_w - 28.0;
-        let siblings = Rc::new(songs.items.clone());
-        let mut list = col()
+    let sub = if m.creator.is_empty() || round {
+        kind.to_owned()
+    } else {
+        format!("{kind} · {}", m.creator)
+    };
+    card = card.child(art).child(
+        col()
             .grow(1.0)
             .shrink()
             .min_w(0.0)
-            .gap(14.0)
-            .child(row().w_full().child(heading(app, "Songs")).child(spacer()));
-        let mut rows = col().w_full().ml(-10.0);
-        for (i, s) in songs.items.iter().take(TOP_SONGS).enumerate() {
-            let (media, sib) = (s.clone(), siblings.clone());
-            rows = rows.child(
-                widgets::track_row(
-                    app,
-                    s,
-                    i,
-                    &format!("search-song-{i}-{}", crate::ui::browse::short_hash(&s.url)),
-                    list_w,
-                )
-                .on_press(move |st: &mut App| {
-                    crate::player::actions::open_item(st, tab, &media, &sib)
-                })
-                .cursor(rune::Cursor::Pointer),
-            );
-        }
-        list = list.child(rows);
-        r = r.child(list);
-    }
-    r
-}
-
-/// The Songs shelf after a Top result: rows beyond those already beside it, as a track list.
-fn rest_of_songs(app: &App, route: &FeedRoute, shelf: &Shelf, width: f32) -> El {
-    let inner = (width - sz::PAGE_PAD * 2.0).max(320.0);
-    // Beside the Top result when the page is wide enough; otherwise listed here.
-    if inner >= 860.0 {
-        return el().key("songs-rest");
-    }
-    let rest = shelf.items.iter().take(TOP_SONGS * 2);
-    let siblings = Rc::new(shelf.items.clone());
-    let tab = route.tab;
-    let mut rows = col().w_full().px(sz::PAGE_PAD - 10.0);
-    for (i, s) in rest.enumerate() {
+            .gap(4.0)
+            .child(
+                text(&m.title)
+                    .font(if side_by_side { ty::H1 } else { ty::H2 })
+                    .color(t.text)
+                    .max_lines(2),
+            )
+            .child(text(sub).font(ty::BODY).color(t.muted).max_lines(1))
+            .child(
+                row().gap(10.0).pt(10.0).child(
+                    button(
+                        t,
+                        if round { "Open" } else { "Play" },
+                        Some(if round { &ic::FORWARD } else { &ic::PLAY }),
+                        Kind::Primary,
+                    )
+                    .key("top-result-open")
+                    .on_press(move |s: &mut App| {
+                        crate::player::actions::open_item(s, tab, &media2, &sib2)
+                    }),
+                ),
+            ),
+    );
+    let left = col()
+        .gap(14.0)
+        .child(heading(app, "Top result"))
+        .child(card);
+    let Some(songs) = songs else {
+        return row()
+            .key("top-result-row")
+            .w_full()
+            .px(sz::PAGE_PAD)
+            .pb(30.0)
+            .child(left.w_full());
+    };
+    let list_w = if side_by_side {
+        inner - card_w - 28.0
+    } else {
+        inner
+    };
+    let siblings = Rc::new(songs.items.clone());
+    let mut rows = col().w_full().ml(-10.0);
+    for (i, s) in songs.items.iter().take(TOP_SONGS).enumerate() {
         let (media, sib) = (s.clone(), siblings.clone());
         rows = rows.child(
             widgets::track_row(
@@ -495,23 +469,48 @@ fn rest_of_songs(app: &App, route: &FeedRoute, shelf: &Shelf, width: f32) -> El 
                 s,
                 i,
                 &format!("search-song-{i}-{}", crate::ui::browse::short_hash(&s.url)),
-                inner,
+                list_w,
             )
             .on_press(move |st: &mut App| crate::player::actions::open_item(st, tab, &media, &sib))
             .cursor(rune::Cursor::Pointer),
         );
     }
-    col()
-        .key("songs-rest")
-        .w_full()
-        .pb(30.0)
-        .gap(8.0)
-        .child(el().px(sz::PAGE_PAD).child(heading(app, "Songs")))
-        .child(rows)
+    let list = col()
+        .key("top-songs-list")
+        .gap(14.0)
+        .child(heading(app, "Songs"))
+        .child(rows);
+    if side_by_side {
+        row()
+            .key("top-result-row")
+            .w_full()
+            .px(sz::PAGE_PAD)
+            .pb(30.0)
+            .gap(28.0)
+            .items_start()
+            .child(left)
+            .child(list.grow(1.0).shrink().min_w(0.0))
+    } else {
+        // Narrow: the songs follow straight under the card, so they stay in the first view.
+        col()
+            .key("top-result-row")
+            .w_full()
+            .px(sz::PAGE_PAD)
+            .pb(30.0)
+            .gap(22.0)
+            .child(left.w_full())
+            .child(list.w_full())
+    }
+}
+
+/// The Songs shelf after a Top result. Its first rows already sit beside (or under) the Top
+/// result at every width, and the Songs chip lists the rest, so it draws nothing here.
+fn rest_of_songs() -> El {
+    el().key("songs-rest")
 }
 
 fn heading(app: &App, title: &str) -> El {
     el().h(40.0)
         .center_y()
-        .child(text(title).font(ty::H2).color(app.theme.text))
+        .child(text(title).font(ty::SHELF).color(app.theme.text))
 }

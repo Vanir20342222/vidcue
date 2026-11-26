@@ -380,6 +380,22 @@ pub fn next_featured(app: &mut App) {
     app.movies.featured = app.movies.featured.wrapping_add(1);
 }
 
+/// Whether a search is showing (running, answered or failed): it replaces the browse page.
+pub fn search_active(app: &App) -> bool {
+    let m = &app.movies;
+    m.searching || m.searched.is_some() || m.search_error.is_some()
+}
+
+/// Leaves search and goes back to browsing.
+pub fn clear_search(app: &mut App) {
+    let m = &mut app.movies;
+    m.search.replace_text(String::new());
+    m.results.clear();
+    m.searched = None;
+    m.search_error = None;
+    m.searching = false;
+}
+
 /// Searches TMDB for the text in the search field.
 pub fn search(app: &mut App) {
     let q = app.movies.search.text.trim().to_owned();

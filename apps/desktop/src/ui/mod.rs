@@ -75,6 +75,17 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
         .min_w(0.0)
         .fill(t.bg)
         .child(page)
+        // Every page fades out under the capsule and stays solid beside it, so no title or
+        // row reads past its ends; it takes no input, so the fade zone stays clickable.
+        .child(if show_dock {
+            el().key("dock-scrim-layer")
+                .pin(Some(0.0), None, Some(0.0), Some(0.0))
+                .h(sz::DOCK + sz::DOCK_GAP + 72.0)
+                .inert()
+                .child(widgets::dock_scrim(app))
+        } else {
+            el().key("dock-scrim-layer")
+        })
         .child(topbar::view(app, cx))
         .child(if show_dock {
             dock::view(app, cx)

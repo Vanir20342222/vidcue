@@ -52,10 +52,72 @@ fn drop_index(i: usize, dy: f32, len: usize) -> usize {
     (i as i64 + shift).clamp(0, len.saturating_sub(1) as i64) as usize
 }
 
+/// The section names every queue view uses (the player's Up next panel too): what plays now,
+/// the manual queue, the rest of the list being played, and autoplay picks.
+pub(super) fn context_heading(app: &App) -> String {
+    if app.player.context["related"].as_bool().unwrap_or(false) {
+        return "Autoplay".into();
+    }
+    match ["title", "name"]
+        .iter()
+        .find_map(|k| app.player.context[*k].as_str())
+        .filter(|s| !s.trim().is_empty())
+    {
+        Some(name) => format!("Next from {name}"),
+        None => "Next from this list".into(),
+    }
+}
+
+/// The now-playing row, pinned above the page's scroll so it stays in view.
+pub(super) fn now_row(app: &App) -> Option<El> {
+    let now = app.player.now.as_ref()?;
+    if !app.page_match([now.media.title.as_str(), now.media.creator.as_str()]) {
+        return None;
+    }
+    let t = &app.theme;
+    Some(
+        col()
+            .key("q-now-pinned")
+            .w_full()
+            .child(section_title(t, "Now playing", None))
+            .child(media_row(
+                app,
+                &now.media,
+                Kind::Now,
+                "q-now",
+                wide_art(app),
+            ))
+            .child(
+                el().w_full()
+                    .px(sz::PAGE_PAD)
+                    .pt(14.0)
+                    .child(el().w_full().h(1.0).fill(t.hairline)),
+            ),
+    )
+}
+
+/// One art width for the whole page, so titles start on one line even in a mixed queue.
+fn wide_art(app: &App) -> bool {
+    app.player
+        .now
+        .iter()
+        .map(|n| &n.media)
+        .chain(app.player.queue.iter())
+        .chain(app.player.context_items().iter())
+        .any(|m| !square(m))
+}
+
 pub(super) fn body(app: &App) -> El {
     let t = &app.theme;
     let queue = &app.player.queue;
-    let context = app.player.context_items();
+    let now_url = app.player.now.as_ref().map(|n| n.media.url.as_str());
+    // An item shows once: the playing one is not "next", and queued items leave the list.
+    let context: Vec<Media> = app
+        .player
+        .context_items()
+        .into_iter()
+        .filter(|m| Some(m.url.as_str()) != now_url && !queue.iter().any(|q| q.url == m.url))
+        .collect();
     let mut page = col().w_full();
     if app.player.now.is_none() && queue.is_empty() && context.is_empty() {
         return page.child(widgets::empty_state(
@@ -65,25 +127,30 @@ pub(super) fn body(app: &App) -> El {
             "Add videos and songs from their ⋮ menu, or just start playing something.",
         ));
     }
-    // One art width for the whole page, so titles start on one line even in a mixed queue.
-    let wide_art = app
-        .player
-        .now
+    let filtering = !app.page_filter.is_empty();
+    let shown = |m: &Media| app.page_match([m.title.as_str(), m.creator.as_str()]);
+    let wide_art = wide_art(app);
+    let queued: Vec<(usize, &Media)> = queue
         .iter()
-        .map(|n| &n.media)
-        .chain(queue.iter())
-        .chain(context.iter())
-        .any(|m| !square(m));
-    if let Some(now) = &app.player.now {
-        page = page
-            .child(section_title(t, "Now playing", None))
-            .child(media_row(app, &now.media, Kind::Now, "q-now", wide_art));
+        .enumerate()
+        .filter(|(_, m)| Some(m.url.as_str()) != now_url && shown(m))
+        .collect();
+    let context: Vec<&Media> = context.iter().filter(|m| shown(m)).collect();
+    if filtering && queued.is_empty() && context.is_empty() {
+        return page.child(widgets::empty_state(
+            t,
+            &ic::SEARCH,
+            "No matches",
+            "Nothing in the queue matches that search.",
+        ));
     }
-    page = page.child(section_title(
-        t,
-        "Next in queue",
-        (!queue.is_empty()).then(|| plural(queue.len(), "item")),
-    ));
+    if !filtering || !queued.is_empty() {
+        page = page.child(section_title(
+            t,
+            "Next in queue",
+            (!queued.is_empty()).then(|| plural(queued.len(), "item")),
+        ));
+    }
     if queue.is_empty() {
         page = page.child(
             el().px(sz::PAGE_PAD).py(6.0).child(
@@ -94,8 +161,9 @@ pub(super) fn body(app: &App) -> El {
         );
     }
     let mut seen: Vec<&str> = Vec::new();
-    let dragging = drag(app);
-    for (i, m) in queue.iter().enumerate() {
+    // Dragging works on the whole queue; while the list is filtered the menu still reorders.
+    let dragging = if filtering { None } else { drag(app) };
+    for (i, m) in queued {
         let n = seen.iter().filter(|u| **u == m.url).count();
         seen.push(&m.url);
         let key = format!("q-{}-{n}", short_hash(&m.url));
@@ -119,8 +187,7 @@ pub(super) fn body(app: &App) -> El {
         );
     }
     if !context.is_empty() {
-        let related = app.player.context["related"].as_bool().unwrap_or(false);
-        // Autoplay sits apart: a divider, its own heading, and quieter rows.
+        // The rest of the list, or autoplay picks: apart, under a divider, in quieter rows.
         page = page
             .child(
                 el().w_full()
@@ -130,14 +197,10 @@ pub(super) fn body(app: &App) -> El {
             )
             .child(section_title(
                 t,
-                "Then autoplay",
-                Some(if related {
-                    format!("Related · {}", plural(context.len(), "item"))
-                } else {
-                    plural(context.len(), "item")
-                }),
+                &context_heading(app),
+                Some(plural(context.len(), "item")),
             ));
-        for (i, m) in context.iter().enumerate() {
+        for (i, m) in context.into_iter().enumerate() {
             let key = format!("ctx-{i}-{}", short_hash(&m.url));
             page = page.child(presence(media_row(app, m, Kind::Autoplay, &key, wide_art)));
         }

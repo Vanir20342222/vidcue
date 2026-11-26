@@ -29,7 +29,8 @@ pub struct LibraryUi {
     pub saved: Vec<Media>,
     pub history: Vec<Media>,
     pub playlists: Vec<OfflinePlaylist>,
-    /// The Saved tab's search field.
+    /// The top bar's field while it filters the page (Library pages, Downloads, Settings);
+    /// `App::page_filter` mirrors it.
     pub filter: rune::TextEdit,
     /// The playlist page's inline rename: the id being renamed, and its field.
     pub renaming: Option<String>,
@@ -357,7 +358,19 @@ pub fn view(app: &App, cx: &mut Cx<App>, tab: LibraryTab) -> El {
             .child(queue::body(app))
             .child(bottom_pad(app)),
     };
-    col().w_full().h_full().min_h(0.0).child(header).child(body)
+    // The queue keeps what is playing pinned under its title while the rest scrolls.
+    let pinned = match tab {
+        LibraryTab::Queue => queue::now_row(app),
+        _ => None,
+    };
+    col()
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .child(header)
+        .child(pinned.unwrap_or_else(|| el().key("q-now-none")))
+        .child(body)
+        .child(widgets::dock_scrim(app))
 }
 
 fn scroll_page(app: &App) -> El {
@@ -473,7 +486,7 @@ fn saved_body(app: &App, cx: &mut Cx<App>) -> El {
             "Save videos and songs from their ⋮ menu to keep them on this computer.",
         ));
     }
-    let query = app.library.filter.text.clone();
+    let query = app.page_filter.clone();
     let items = Rc::new(filter_media(&app.library.saved, &query));
     if items.is_empty() {
         return scroll_page(app).child(widgets::empty_state(
@@ -540,8 +553,18 @@ fn history_body(app: &App, _cx: &mut Cx<App>) -> El {
             "Videos and songs you play will show up here.",
         ));
     }
-    let n = app.library.history.len();
+    let items = Rc::new(filter_media(&app.library.history, &app.page_filter));
+    if items.is_empty() {
+        return scroll_page(app).child(widgets::empty_state(
+            t,
+            &ic::SEARCH,
+            "No matches",
+            "Nothing you played matches that search.",
+        ));
+    }
+    let n = items.len();
     let total = n + 3;
+    let list = items.clone();
     virtual_page(
         "lib-scroll",
         total,
@@ -549,7 +572,8 @@ fn history_body(app: &App, _cx: &mut Cx<App>) -> El {
         (
             n,
             notice.is_some(),
-            app.library.history.first().map(|m| short_hash(&m.url)),
+            app.page_filter.clone(),
+            items.first().map(|m| short_hash(&m.url)),
         ),
         move |s: &App, i| {
             let t = &s.theme;
@@ -561,7 +585,7 @@ fn history_body(app: &App, _cx: &mut Cx<App>) -> El {
                 1 => el().h(4.0),
                 i if i == total - 1 => bottom_pad(s),
                 i => {
-                    let Some(m) = s.library.history.get(i - 2) else {
+                    let Some(m) = list.get(i - 2) else {
                         return el();
                     };
                     let media = m.clone();

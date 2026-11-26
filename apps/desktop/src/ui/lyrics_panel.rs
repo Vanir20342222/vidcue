@@ -40,9 +40,9 @@ pub fn offset_text(offset_ms: i64) -> String {
 pub fn line_tone(i: usize, active: Option<usize>) -> (f32, bool) {
     match active {
         Some(a) if a == i => (1.0, true),
-        Some(a) if i < a => (0.42, false),
-        Some(_) => (0.68, false),
-        None => (0.68, false),
+        Some(a) if i < a => (0.28, false),
+        Some(_) => (0.46, false),
+        None => (0.72, false),
     }
 }
 
@@ -165,7 +165,6 @@ fn empty(app: &App, error: Option<&str>) -> El {
 }
 
 fn lines(app: &App, track: &Track, h: f32) -> El {
-    let t = &app.theme;
     let l = &app.player.lyrics;
     if track.instrumental {
         return empty(app, Some("This track is instrumental."));
@@ -174,7 +173,7 @@ fn lines(app: &App, track: &Track, h: f32) -> El {
     let pad = (h * 0.32).max(80.0);
     let mut list = col()
         .w_full()
-        .gap(if synced { 14.0 } else { 8.0 })
+        .gap(if synced { 18.0 } else { 10.0 })
         .pr(14.0)
         .pt(pad)
         .pb(pad);
@@ -190,8 +189,8 @@ fn lines(app: &App, track: &Track, h: f32) -> El {
         if !synced {
             list = list.child(
                 text(&line.text)
-                    .font(ty::BODY)
-                    .color(t.text.alpha(0.85))
+                    .font(ty::H2)
+                    .color(Color::WHITE.alpha(0.86))
                     .w_full()
                     .wrap()
                     .selectable(true),
@@ -201,7 +200,9 @@ fn lines(app: &App, track: &Track, h: f32) -> El {
         let (alpha, active) = line_tone(i, l.active);
         let at = line.at_ms;
         let off = l.offset_ms;
-        let font = ty::H2;
+        // Large, as YouTube Music's lyrics: the sung line in full white, the rest dimmed
+        // (sung lines most), always white on Now Playing's dark artwork wash.
+        let font = ty::H1;
         let mut e = el()
             .key(format!("lyric-{i}"))
             .w_full()
@@ -213,7 +214,7 @@ fn lines(app: &App, track: &Track, h: f32) -> El {
             .child(
                 text(&line.text)
                     .font(font)
-                    .color(if active { t.text } else { t.text.alpha(alpha) })
+                    .color(Color::WHITE.alpha(alpha))
                     .w_full()
                     .wrap(),
             );

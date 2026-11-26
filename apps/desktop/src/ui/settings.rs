@@ -168,9 +168,95 @@ fn section_label(sec: SettingsSection) -> &'static str {
         .unwrap_or("Settings")
 }
 
+/// The widest a settings or account form gets: one template for Settings and Accounts.
+pub const PAGE_MAX: f32 = 880.0;
+
+thread_local! {
+    /// The top bar's filter while a Settings view is being built (lower case, trimmed).
+    static FILTER: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    /// The current section or page name matched the filter: show the section whole.
+    static SECTION_HIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Row titles built since the last group, so a group can keep only the matching rows.
+    static ROW_TITLES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Groups shown in the section being built.
+    static SHOWN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether a settings label matches the filter: every word of it appears in the label,
+/// ignoring case. An empty filter matches everything.
+pub fn matches(filter: &str, label: &str) -> bool {
+    let label = label.to_lowercase();
+    filter
+        .split_whitespace()
+        .all(|w| label.contains(&w.to_lowercase()))
+}
+
+fn filter_on() -> bool {
+    FILTER.with(|f| !f.borrow().is_empty())
+}
+
+fn filter_hits(label: &str) -> bool {
+    FILTER.with(|f| matches(&f.borrow(), label))
+}
+
+/// Builds one section's body with the filter applied. `None` when nothing in it matches.
+fn filtered_body(app: &App, sec: SettingsSection, page_label: &str) -> Option<El> {
+    let hit = filter_hits(section_label(sec)) || filter_hits(page_label);
+    SECTION_HIT.with(|h| h.set(hit));
+    SHOWN.with(|n| n.set(0));
+    ROW_TITLES.with(|r| r.borrow_mut().clear());
+    let body = section_body(app, sec);
+    let shown = SHOWN.with(|n| n.get());
+    SECTION_HIT.with(|h| h.set(false));
+    (hit || shown > 0).then_some(body)
+}
+
+/// The small muted label over a group or card: the only heading level inside a page.
+pub fn group_label(t: &Theme, title: &str) -> El {
+    text(title.to_owned())
+        .font(ty::LABEL)
+        .color(t.muted)
+        .px(6.0)
+}
+
+/// A section's name over its groups on a page that holds two sections.
+fn part_heading(t: &Theme, sec: SettingsSection) -> El {
+    col()
+        .key(format!("st-part-{sec:?}"))
+        .w_full()
+        .gap(14.0)
+        .pt(10.0)
+        .child(el().w_full().h(1.0).fill(t.hairline))
+        .child(text(section_label(sec)).font(ty::H3).color(t.text))
+}
+
 pub fn view(app: &App, cx: &mut Cx<App>, section: SettingsSection) -> El {
     let t = &app.theme;
     let page = page_of(section);
+    let filter = app.page_filter.trim().to_lowercase();
+    FILTER.with(|f| *f.borrow_mut() = filter.clone());
+
+    // Build what shows first, so the list can leave out pages with nothing that matches.
+    let mut bodies: Vec<(SettingsSection, Vec<(SettingsSection, El)>)> = Vec::new();
+    if filter.is_empty() {
+        let parts = sections_on(page)
+            .iter()
+            .map(|sec| (*sec, section_body(app, *sec)))
+            .collect();
+        bodies.push((page, parts));
+    } else {
+        for (p, label) in PAGES {
+            let parts: Vec<_> = sections_on(p)
+                .iter()
+                .filter_map(|sec| filtered_body(app, *sec, label).map(|b| (*sec, b)))
+                .collect();
+            if !parts.is_empty() {
+                bodies.push((p, parts));
+            }
+        }
+    }
+    FILTER.with(|f| f.borrow_mut().clear());
+
     let mut nav = col().w(232.0).gap(2.0).child(
         text("Settings")
             .font(ty::H1)
@@ -180,34 +266,82 @@ pub fn view(app: &App, cx: &mut Cx<App>, section: SettingsSection) -> El {
     );
     let mut tabs = col().w_full().gap(2.0).role("tablist").focus_group();
     for (sec, label) in PAGES {
-        tabs = tabs.child(nav_row(t, sec, label, sec == page));
+        if !filter.is_empty() && !bodies.iter().any(|(p, _)| *p == sec) {
+            continue;
+        }
+        tabs = tabs.child(nav_row(t, sec, label, sec == page && filter.is_empty()));
     }
     nav = nav.child(tabs);
 
-    let label = PAGES
-        .iter()
-        .find(|(s, _)| *s == page)
-        .map(|(_, l)| *l)
-        .unwrap_or("Settings");
-    let parts = sections_on(page);
+    let page_label = |p: SettingsSection| {
+        PAGES
+            .iter()
+            .find(|(s, _)| *s == p)
+            .map(|(_, l)| *l)
+            .unwrap_or("Settings")
+    };
     let mut panel = col()
-        .key(format!("st-panel-{page:?}"))
+        .key(if filter.is_empty() {
+            format!("st-panel-{page:?}")
+        } else {
+            "st-panel-filter".to_owned()
+        })
         .w_full()
-        .max_w(760.0)
+        .max_w(PAGE_MAX)
         .gap(22.0)
-        .transition(Transition::blur_replace())
-        .child(widgets::page_title(t, label, Some(blurb(page))));
-    for (i, sec) in parts.iter().enumerate() {
-        if i > 0 {
-            panel = panel.child(
-                text(section_label(*sec))
-                    .font(ty::H2)
-                    .color(t.text)
-                    .pt(18.0)
-                    .key(format!("st-part-{sec:?}")),
-            );
+        .transition(Transition::blur_replace());
+    if filter.is_empty() {
+        panel = panel.child(widgets::page_title(t, page_label(page), Some(blurb(page))));
+        for (_, parts) in bodies {
+            let several = parts.len() > 1;
+            for (i, (sec, body)) in parts.into_iter().enumerate() {
+                if several && i > 0 {
+                    panel = panel.child(part_heading(t, sec));
+                }
+                panel = panel.child(body);
+            }
         }
-        panel = panel.child(section_body(app, *sec));
+    } else if bodies.is_empty() {
+        panel = panel
+            .child(widgets::page_title(t, "No matching settings", None))
+            .child(
+                text(format!(
+                    "Nothing in Settings matches “{}”.",
+                    app.page_filter.trim()
+                ))
+                .font(ty::BODY)
+                .color(t.muted),
+            );
+    } else {
+        panel = panel.child(widgets::page_title(
+            t,
+            "Search results",
+            Some(&format!("Settings matching “{}”", app.page_filter.trim())),
+        ));
+        for (i, (p, parts)) in bodies.into_iter().enumerate() {
+            let head = col()
+                .key(format!("st-hit-{p:?}"))
+                .w_full()
+                .gap(14.0)
+                .pt(if i > 0 { 10.0 } else { 0.0 });
+            let head = if i > 0 {
+                head.child(el().w_full().h(1.0).fill(t.hairline))
+            } else {
+                head
+            };
+            panel = panel.child(
+                head.child(
+                    row()
+                        .gap(10.0)
+                        .center_y()
+                        .child(icon(icon_for(p), 18.0).color(t.accent))
+                        .child(text(page_label(p)).font(ty::H3).color(t.text)),
+                ),
+            );
+            for (_, body) in parts {
+                panel = panel.child(body);
+            }
+        }
     }
     let scroll = col()
         .key("st-scroll")
@@ -219,7 +353,12 @@ pub fn view(app: &App, cx: &mut Cx<App>, section: SettingsSection) -> El {
         })
         .on_scroll_offset(crate::ui::topbar::track(app))
         .scroll_edge_fade(18.0)
-        .child(el().w_full().pr(8.0).pb(sz::DOCK_ROOM + 24.0).child(panel));
+        .child(
+            el().w_full()
+                .pr(8.0)
+                .pb(widgets::dock_inset(app))
+                .child(panel),
+        );
     let _ = cx;
     row()
         .w_full()
@@ -302,6 +441,27 @@ fn page_of_route(r: &Route) -> Option<SettingsSection> {
 
 /// A titled group of rows on a surface card, separated by hairlines.
 pub(super) fn group(t: &Theme, title: &str, rows: Vec<El>) -> El {
+    let titles = ROW_TITLES.with(|r| std::mem::take(&mut *r.borrow_mut()));
+    let rows = if filter_on() && !SECTION_HIT.with(|h| h.get()) && !filter_hits(title) {
+        let kept: Vec<El> = if titles.len() == rows.len() {
+            rows.into_iter()
+                .zip(&titles)
+                .filter(|(_, l)| filter_hits(l))
+                .map(|(r, _)| r)
+                .collect()
+        } else if titles.iter().any(|l| filter_hits(l)) {
+            rows
+        } else {
+            Vec::new()
+        };
+        if kept.is_empty() {
+            return el().key(format!("st-group-hidden-{title}"));
+        }
+        kept
+    } else {
+        rows
+    };
+    SHOWN.with(|n| n.set(n.get() + 1));
     let mut body = col().w_full().px(20.0).py(6.0);
     let n = rows.len();
     for (i, r) in rows.into_iter().enumerate() {
@@ -310,16 +470,12 @@ pub(super) fn group(t: &Theme, title: &str, rows: Vec<El>) -> El {
             body = body.child(el().w_full().h(1.0).fill(t.hairline));
         }
     }
-    col()
-        .w_full()
-        .gap(10.0)
-        .child(text(title).font(ty::LABEL).color(t.muted).px(6.0))
-        .child(
-            widgets::panel(t)
-                .w_full()
-                .clip_rounded(sz::R_PANEL)
-                .child(body),
-        )
+    col().w_full().gap(10.0).child(group_label(t, title)).child(
+        widgets::panel(t)
+            .w_full()
+            .clip_rounded(sz::R_PANEL)
+            .child(body),
+    )
 }
 
 /// A row with a switch on the right; the whole switch is the press target.
@@ -331,7 +487,7 @@ pub(super) fn toggle(
     on: bool,
     f: impl Fn(&mut App) + 'static,
 ) -> El {
-    widgets::setting_row(
+    setting_row(
         t,
         title,
         detail,
@@ -369,6 +525,7 @@ pub(super) fn opts(items: &[(&str, &str)]) -> Vec<(String, String)> {
 
 /// A setting whose control sits under its description (long controls: chip lists, fields).
 pub(super) fn stacked(t: &Theme, title: &str, detail: &str, control: El) -> El {
+    record(title);
     let mut c = col()
         .w_full()
         .py(12.0)
@@ -378,6 +535,19 @@ pub(super) fn stacked(t: &Theme, title: &str, detail: &str, control: El) -> El {
         c = c.child(text(detail).font(ty::SMALL).color(t.muted).wrap());
     }
     c.child(control)
+}
+
+/// Notes a row's title for the group that will hold it, so a filter can keep just that row.
+pub(super) fn record(title: &str) {
+    if filter_on() {
+        ROW_TITLES.with(|r| r.borrow_mut().push(title.to_owned()));
+    }
+}
+
+/// [`widgets::setting_row`], recorded for the settings filter.
+pub(super) fn setting_row(t: &Theme, title: &str, detail: &str, control: El) -> El {
+    record(title);
+    widgets::setting_row(t, title, detail, control)
 }
 
 /// A text field with a trailing action button.
@@ -998,7 +1168,7 @@ fn playback(app: &App) -> El {
                     app.prefs.captions,
                     |s| s.edit_prefs(|p| p.captions = !p.captions),
                 ),
-                widgets::setting_row(
+                setting_row(
                     t,
                     "Seek step",
                     "Seconds moved by J and L.",
@@ -1016,7 +1186,7 @@ fn playback(app: &App) -> El {
             t,
             "SponsorBlock",
             vec![
-                widgets::setting_row(
+                setting_row(
                     t,
                     "While playing",
                     "Skip segments, mark them on the seek bar, or leave playback alone.",

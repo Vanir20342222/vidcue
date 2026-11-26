@@ -26,25 +26,27 @@ pub fn view(app: &App, _cx: &mut Cx<App>) -> El {
         .dim(if app.forward.is_empty() { 0.35 } else { 1.0 });
 
     let scope = app.search_scope();
+    let page = app.page_scope();
     let placeholder = match scope {
         SearchScope::Catalog(Tab::Radio) => "Search radio stations",
         SearchScope::Catalog(Tab::Music) => "Search songs, albums and artists",
         SearchScope::Catalog(Tab::Home) => "Search videos, or paste a YouTube link",
         SearchScope::Movies => "Search films and series",
-        SearchScope::Saved => "Filter what you saved",
+        SearchScope::Page => page.as_ref().map_or("Search this page", |p| p.hint),
     };
-    // On Saved the field filters the page as you type (the page has no field of its own);
-    // every other scope searches on Return.
-    let saved = scope == SearchScope::Saved;
-    let edit = if saved {
+    // On a page with its own items (Library, Downloads, Settings) the field filters that page
+    // as you type; every other scope searches on Return.
+    let local = scope == SearchScope::Page;
+    let edit = if local {
         &app.library.filter
     } else {
         &app.search
     };
-    let field = if saved {
+    let field = if local {
         text_input(&app.library.filter, ty::BODY)
-            .key("search-saved")
+            .key("search-page")
             .on_edit(|s: &mut App| &mut s.library.filter)
+            .on_input_change(|s: &mut App, _tx: &mut Tx| s.sync_page_filter())
     } else {
         text_input(&app.search, ty::BODY)
             .key("search-field")
@@ -59,7 +61,7 @@ pub fn view(app: &App, _cx: &mut Cx<App>) -> El {
     })
     .color(t.text)
     .grow(1.0)
-    .label(if saved { "Filter saved" } else { "Search" });
+    .label(if local { placeholder } else { "Search" });
     let focused = edit.focused;
     let mut search = row()
         .key("search")
@@ -90,8 +92,14 @@ pub fn view(app: &App, _cx: &mut Cx<App>) -> El {
                 t.border
             },
         )
-        .motion(rune::tok::motion::SNAP)
-        .child(scope_chip(app, scope))
+        .motion(rune::tok::motion::SNAP);
+    // Accounts has nothing to filter and no catalog of its own: a plain search field there.
+    if app.route != Route::Account {
+        search = search.child(scope_chip(app, scope));
+    } else {
+        search = search.pl(14.0);
+    }
+    search = search
         .child(icon(&ic::SEARCH, 17.0).color(t.muted))
         .child(field);
     if !edit.text.is_empty() {
@@ -104,8 +112,8 @@ pub fn view(app: &App, _cx: &mut Cx<App>) -> El {
                 .label("Clear search")
                 .cursor(rune::Cursor::Pointer)
                 .on_press(move |s: &mut App| {
-                    if saved {
-                        s.library.filter.clear()
+                    if local {
+                        s.set_page_filter("")
                     } else {
                         s.search.clear()
                     }
@@ -194,7 +202,7 @@ pub fn view(app: &App, _cx: &mut Cx<App>) -> El {
         )
         .child(bar);
     if app.search.focused
-        && !saved
+        && !local
         && let Some(recents) = recents(app)
     {
         layer = layer.child(recents);
@@ -202,12 +210,12 @@ pub fn view(app: &App, _cx: &mut Cx<App>) -> El {
     layer
 }
 
-/// The scopes the chip offers here: the catalogs, Movies when it is on, and Saved on the
-/// Saved page.
+/// The scopes the chip offers here: this page's own items when it has some, the catalogs,
+/// and Movies when it is on.
 fn scopes(app: &App) -> Vec<SearchScope> {
     let mut v = Vec::new();
-    if app.route == Route::Library(crate::app::LibraryTab::Saved) {
-        v.push(SearchScope::Saved);
+    if app.page_scope().is_some() {
+        v.push(SearchScope::Page);
     }
     v.extend([
         SearchScope::Catalog(Tab::Home),
@@ -223,22 +231,27 @@ fn scopes(app: &App) -> Vec<SearchScope> {
 /// What the field searches, shown and picked at its left edge.
 fn scope_chip(app: &App, scope: SearchScope) -> El {
     let t = &app.theme;
+    let page = app.page_scope();
+    let name = |s: SearchScope| match (s, &page) {
+        (SearchScope::Page, Some(p)) => p.chip,
+        _ => s.label(),
+    };
     let items: Vec<MenuItem> = scopes(app)
         .into_iter()
         .map(|s| MenuItem {
-            label: s.label().into(),
+            label: name(s).into(),
             icon: Some(match s {
                 SearchScope::Catalog(Tab::Home) => &ic::HOME,
                 SearchScope::Catalog(Tab::Music) => &ic::MUSIC,
                 SearchScope::Catalog(Tab::Radio) => &ic::RADIO,
                 SearchScope::Movies => &ic::FILM,
-                SearchScope::Saved => &ic::BOOKMARK,
+                SearchScope::Page => page.as_ref().map_or(&ic::SEARCH, |p| p.icon),
             }),
             action: MenuAction::SearchScope(s),
             checked: s == scope,
         })
         .collect();
-    let label = format!("Search in: {}", scope.label());
+    let label = format!("Search in: {}", name(scope));
     row()
         .key("search-scope")
         .h(30.0)
@@ -258,7 +271,7 @@ fn scope_chip(app: &App, scope: SearchScope) -> El {
         .on_press(move |s: &mut App| {
             crate::ui::widgets::open_menu(s, "search-scope".into(), items.clone())
         })
-        .child(text(scope.label()).font(ty::BODY_STRONG).color(t.text))
+        .child(text(name(scope)).font(ty::BODY_STRONG).color(t.text))
         .child(icon(&ic::DOWN, 13.0).color(t.muted))
 }
 

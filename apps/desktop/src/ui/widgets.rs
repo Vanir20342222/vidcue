@@ -480,6 +480,29 @@ fn meta_parts(app: &App, m: &Media, with_age: bool) -> String {
     parts.join(" · ")
 }
 
+/// An album's or playlist's line under its title, as YouTube Music writes it: its kind once,
+/// then the artist (or owner), else the release year: "Album · Kitchen Atlas", "Album · 2024".
+pub fn collection_meta(m: &Media) -> String {
+    let mut parts = vec![kind_label(m.kind).to_owned()];
+    if !m.creator.is_empty() {
+        parts.push(m.creator.clone());
+    } else if let Some(y) = release_year(m) {
+        parts.push(y);
+    }
+    parts.join(" · ")
+}
+
+/// The release year, from the upload date ("20240131") or a bare year in the provider text.
+pub fn release_year(m: &Media) -> Option<String> {
+    let year = |s: &str| {
+        (s.len() >= 4 && s[..4].bytes().all(|b| b.is_ascii_digit())).then(|| s[..4].to_owned())
+    };
+    m.upload_date
+        .as_deref()
+        .and_then(year)
+        .or_else(|| year(m.published_text.trim()).filter(|_| m.published_text.trim().len() == 4))
+}
+
 fn kind_label(k: MediaKind) -> &'static str {
     match k {
         MediaKind::Playlist => "Playlist",
@@ -679,9 +702,11 @@ pub fn media_card(app: &App, m: &Media, cx: &CardCtx) -> El {
         );
     }
     // Every station is live, so a badge on each would only repeat itself down the grid.
-    if let Some(d) =
-        duration_text(m).filter(|_| app.config.card_info.duration && m.kind != MediaKind::Station)
-    {
+    // Albums and playlists name their kind once, in the line under the title, and carry no
+    // song-length badge; round (artist/channel) art never carries badges.
+    if let Some(d) = duration_text(m).filter(|_| {
+        app.config.card_info.duration && m.kind != MediaKind::Station && !m.collection() && !round
+    }) {
         let live = m.live;
         art = art.child(el().pin(None, None, Some(8.0), Some(8.0)).child(badge(
             &d,
@@ -693,18 +718,14 @@ pub fn media_card(app: &App, m: &Media, cx: &CardCtx) -> El {
             Color::WHITE,
         )));
     }
-    if m.collection() && !round {
-        art = art.child(el().pin(Some(8.0), None, None, Some(8.0)).child(badge(
-            kind_label(m.kind),
-            Color::BLACK.alpha(0.72),
-            Color::WHITE,
-        )));
-    }
     let more_key = format!("{key}-more");
     let menu_items = media_menu(app, m);
+    // On round art the button sits inside the circle (on the 45° chord), not in the clipped
+    // corner of its bounding square.
+    let inset = if round { radius * 0.293 } else { 8.0 };
     let more = el()
         .key(more_key.clone())
-        .pin(None, Some(8.0), Some(8.0), None)
+        .pin(None, Some(inset), Some(inset), None)
         .size(32.0, 32.0)
         .radius(16.0)
         .center()
@@ -752,7 +773,11 @@ pub fn media_card(app: &App, m: &Media, cx: &CardCtx) -> El {
             );
         }
     } else {
-        let meta = meta_parts(app, m, true);
+        let meta = if m.collection() {
+            collection_meta(m)
+        } else {
+            meta_parts(app, m, true)
+        };
         if !meta.is_empty() {
             words = words.child(text(meta).font(ty::SMALL).color(t.muted).max_lines(1));
         }
@@ -886,7 +911,20 @@ pub fn media_row(app: &App, m: &Media, key: &str, trailing: Option<El>) -> El {
         .now
         .as_ref()
         .is_some_and(|n| n.media.url == m.url);
-    let meta = meta_line(app, m);
+    // The art doubles as the play cue, as in YouTube Music's lists: a dimmed play mark on
+    // hover, an accent speaker on the one playing.
+    art = art.child(
+        el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .center()
+            .fill(Color::BLACK.alpha(0.45))
+            .group_opacity(if playing { 1.0 } else { 0.0 }, 1.0)
+            .child(icon(if playing { &ic::VOLUME } else { &ic::PLAY }, 18.0).color(Color::WHITE)),
+    );
+    let meta = if m.collection() {
+        collection_meta(m)
+    } else {
+        meta_line(app, m)
+    };
     let mut words = col().grow(1.0).shrink().gap(2.0).child(
         text(&m.title)
             .font(ty::BODY_STRONG)
@@ -916,12 +954,12 @@ pub fn media_row(app: &App, m: &Media, key: &str, trailing: Option<El>) -> El {
         })
         .child(art)
         .child(words);
-    if let Some(d) = duration_text(m) {
-        r = r.child(text(d).font(ty::NUM).color(t.muted));
-    }
     if let Some(tr) = trailing {
         r = r.child(tr);
     }
+    // One trailing layout for every list: the hover ⋮, then the duration right-aligned in a
+    // fixed column at the row's end, so durations line up down the list and sit flush right.
+    let duration = duration_text(m).filter(|_| !m.collection());
     r.child(
         el().key(more_key.clone())
             .size(32.0, 32.0)
@@ -931,10 +969,21 @@ pub fn media_row(app: &App, m: &Media, key: &str, trailing: Option<El>) -> El {
             .hover(t.hover)
             .role("button")
             .label("More actions")
+            .cursor(rune::Cursor::Pointer)
             .on_press(move |s: &mut App| open_menu(s, more_key.clone(), menu_items.clone()))
             .child(icon(&ic::MORE, 16.0).color(t.muted)),
     )
+    .child(
+        el().w(DURATION_COL).items_end().child(
+            text(duration.unwrap_or_default())
+                .font(ty::NUM)
+                .color(t.muted),
+        ),
+    )
 }
+
+/// Width of the right-aligned duration column every list row ends with.
+pub const DURATION_COL: f32 = 44.0;
 
 /// A track in a numbered list (albums, playlists, song results), on fixed columns as YouTube
 /// Music's album pages: number (a play mark on hover) and art, title, the artist in its own
@@ -975,7 +1024,7 @@ pub fn track_header(app: &App, width: f32) -> El {
         .w_full()
         .child(
             r.child(el().w(76.0)).child(
-                el().w(52.0)
+                el().w(DURATION_COL)
                     .items_end()
                     .child(icon(&ic::CLOCK, 14.0).color(t.faint)),
             ),
@@ -1129,10 +1178,14 @@ pub fn track_row(app: &App, m: &Media, index: usize, key: &str, width: f32) -> E
                 .child(icon(&ic::MORE, 16.0).color(t.muted)),
         );
     r.child(actions).child(
-        el().w(52.0).items_end().child(
-            text(duration_text(m).unwrap_or_default())
-                .font(ty::NUM)
-                .color(t.muted),
+        el().w(DURATION_COL).items_end().child(
+            text(
+                duration_text(m)
+                    .filter(|_| !m.collection())
+                    .unwrap_or_default(),
+            )
+            .font(ty::NUM)
+            .color(t.muted),
         ),
     )
 }
@@ -1248,13 +1301,14 @@ pub fn dock_scrim(app: &App) -> El {
         return el().key("dock-scrim");
     }
     let bg = app.theme.bg;
-    // A fade down to the capsule's middle, then solid page colour beside and under it, so
-    // nothing reads in the strips either side of the capsule.
-    let solid = sz::DOCK / 2.0 + sz::DOCK_GAP;
+    // Edge to edge of the content area: a fade that ends at the capsule's top edge, then solid
+    // page colour for the capsule's whole height and the gap under it, so nothing reads in
+    // the strips either side of the capsule.
+    let solid = sz::DOCK + sz::DOCK_GAP;
     col()
         .key("dock-scrim")
         .pin(Some(0.0), None, Some(0.0), Some(0.0))
-        .h(solid + sz::DOCK / 2.0 + 56.0)
+        .h(solid + 72.0)
         .child(el().w_full().grow(1.0).gradient(bg.alpha(0.0), bg))
         .child(el().w_full().h(solid).fill(bg))
 }

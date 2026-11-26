@@ -2,7 +2,7 @@
 
 use rune::{Color, El, Transition, col, el, icon, row, text};
 
-use super::{field_row, group, stacked};
+use super::{field_row, group, setting_row, stacked};
 use crate::app::{App, ToastKind};
 use crate::icons as ic;
 use crate::theme::{sz, ty};
@@ -82,7 +82,7 @@ pub(super) fn alpha(app: &App) -> El {
     out.child(group(
         t,
         "Movies",
-        vec![widgets::setting_row(
+        vec![setting_row(
             t,
             "Movies (Cinecat)",
             "Adds a Movies destination to the sidebar. Alpha: expect rough edges.",
@@ -224,7 +224,7 @@ pub(super) fn view(app: &App) -> El {
             t,
             "Updates",
             vec![
-                widgets::setting_row(
+                setting_row(
                     t,
                     "Check for updates",
                     "Reads the public release list. Nothing is installed until you press Update now.",
@@ -251,7 +251,7 @@ pub(super) fn view(app: &App) -> El {
         .child(group(
             t,
             "Welcome",
-            vec![widgets::setting_row(
+            vec![setting_row(
                 t,
                 "Onboarding",
                 "Take the first-run tour again.",

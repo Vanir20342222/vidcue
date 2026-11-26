@@ -7,7 +7,9 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 use vidcue_core::{Media, MediaKind};
 
-use super::{Probe, chips, field_row, group, opts, path_text, stacked, toast_result, toggle};
+use super::{
+    Probe, chips, field_row, group, opts, path_text, setting_row, stacked, toast_result, toggle,
+};
 use crate::app::{App, ToastKind};
 use crate::backend::op;
 use crate::icons as ic;
@@ -63,6 +65,7 @@ fn dir_row(
     path: &std::path::Path,
     audio: bool,
 ) -> El {
+    super::record(title);
     let pick = widgets::button(t, "Choose…", Some(&ic::FOLDER), Kind::Secondary).on_press_tx(
         move |_: &mut App, tx: &mut Tx| {
             let opts = rune::FileDialogOptions {
@@ -144,7 +147,7 @@ pub(super) fn downloads(app: &App) -> El {
             t,
             "Format",
             vec![
-                widgets::setting_row(
+                setting_row(
                     t,
                     "Video container",
                     "",
@@ -156,7 +159,7 @@ pub(super) fn downloads(app: &App) -> El {
                         |s, v| s.edit_config(|c| c.download.container = v),
                     ),
                 ),
-                widgets::setting_row(
+                setting_row(
                     t,
                     "Audio format",
                     "",
@@ -176,7 +179,7 @@ pub(super) fn downloads(app: &App) -> El {
                         |s, v| s.edit_config(|c| c.download.audio_container = v),
                     ),
                 ),
-                widgets::setting_row(
+                setting_row(
                     t,
                     "Audio quality",
                     "0 is best for variable bitrate; or a bitrate.",
@@ -195,7 +198,7 @@ pub(super) fn downloads(app: &App) -> El {
                         |s, v| s.edit_config(|c| c.download.audio_quality = v),
                     ),
                 ),
-                widgets::setting_row(
+                setting_row(
                     t,
                     "Engine",
                     "Auto tries the built-in extractor first and falls back to yt-dlp.",
@@ -277,7 +280,7 @@ pub(super) fn downloads(app: &App) -> El {
                         })
                     },
                 ),
-                widgets::setting_row(
+                setting_row(
                     t,
                     "Simultaneous downloads",
                     "How many files download at once.",
@@ -493,7 +496,7 @@ pub(super) fn privacy(app: &App) -> El {
                     app.config.playback_history,
                     |s| s.edit_config(|c| c.playback_history = !c.playback_history),
                 ),
-                widgets::setting_row(
+                setting_row(
                     t,
                     "Watch history",
                     "Forget what you watched, resume positions and recently played.",
@@ -504,7 +507,7 @@ pub(super) fn privacy(app: &App) -> El {
                         })
                     }),
                 ),
-                widgets::setting_row(
+                setting_row(
                     t,
                     "Recent searches",
                     "Video and radio search suggestions.",
@@ -522,7 +525,7 @@ pub(super) fn privacy(app: &App) -> El {
             t,
             "Caches",
             vec![
-                widgets::setting_row(
+                setting_row(
                     t,
                     "Image cache",
                     "Thumbnails and avatars saved on disk. They download again when needed.",
@@ -544,7 +547,7 @@ pub(super) fn privacy(app: &App) -> El {
                         );
                     }),
                 ),
-                widgets::setting_row(
+                setting_row(
                     t,
                     "Stream cache",
                     "Resolved stream details kept in memory.",
@@ -616,7 +619,7 @@ pub(super) fn advanced(app: &App) -> El {
     let cache = app.be.paths.cache.display().to_string();
     let path_row = |title: &str, p: String| {
         let copy = p.clone();
-        widgets::setting_row(
+        setting_row(
             t,
             title,
             &p,
@@ -635,7 +638,7 @@ pub(super) fn advanced(app: &App) -> El {
             t,
             "Playback engine",
             vec![
-                widgets::setting_row(
+                setting_row(
                     t,
                     "Playback backend",
                     "Streams are resolved by the built-in native extractor. yt-dlp is never started for playback unless you choose it.",

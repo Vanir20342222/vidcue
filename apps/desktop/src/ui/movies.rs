@@ -24,7 +24,7 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
     let mut body = col()
         .w_full()
         .pt(sz::TOPBAR + 24.0)
-        .pb(sz::DOCK_ROOM + 24.0)
+        .pb(widgets::dock_inset(app))
         .gap(28.0)
         .child(header(app));
     if !app.prefs.alpha_notice_accepted {
@@ -33,10 +33,11 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
         if m.id_open {
             body = body.child(finder(app));
         }
-        // Search runs with or without a TMDB key (the catalog answers without one), so its
-        // state always shows first, right under the header.
-        if m.searching || m.searched.is_some() || m.search_error.is_some() {
-            body = body.child(search_row(app));
+        // Search runs with or without a TMDB key (the catalog answers without one). While it
+        // shows, it replaces the browse page; × goes back to browsing.
+        if movies::search_active(app) {
+            body = body.child(search_results(app, width));
+            return page(app, body);
         }
         body = body.child(hero(app, width));
         let keyed = !app.prefs.tmdb_key.trim().is_empty();
@@ -49,6 +50,12 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
         }
         body = body.child(footnote(app));
     }
+    page(app, body)
+}
+
+/// The scrolling page around `body`, with the detail sheet over it.
+fn page(app: &App, body: El) -> El {
+    let m = &app.movies;
     let scroller = col()
         .key("movies-scroll")
         .w_full()
@@ -357,38 +364,96 @@ fn trending_row(app: &App) -> El {
     col().gap(14.0).child(head).child(skeleton_row(app))
 }
 
-fn search_row(app: &App) -> El {
+/// Search results in place of the browse page: a title with × to go back, then a wrapping
+/// grid of posters (or the searching, empty and failed states).
+fn search_results(app: &App, width: f32) -> El {
     let t = &app.theme;
     let m = &app.movies;
-    let q = m.searched.clone().unwrap_or_default();
+    let q = m
+        .searched
+        .clone()
+        .unwrap_or_else(|| m.search.text.trim().to_owned());
+    let title = if m.searching {
+        format!("Searching for “{q}”…")
+    } else {
+        format!("Results for “{q}”")
+    };
+    let head = row()
+        .key("mv-search-head")
+        .w_full()
+        .px(sz::PAGE_PAD)
+        .gap(12.0)
+        .center_y()
+        .child(
+            text(title)
+                .font(ty::SHELF)
+                .color(t.text)
+                .grow(1.0)
+                .shrink()
+                .truncate(),
+        )
+        .child(
+            button(t, "Back to browsing", Some(&ic::CLOSE), Kind::Secondary)
+                .key("mv-search-clear")
+                .label("Clear search and go back to browsing")
+                .on_press(|s: &mut App| movies::clear_search(s)),
+        );
+    let c = col().key("mv-search").w_full().gap(20.0).child(head);
     if m.searching {
-        return col()
-            .gap(14.0)
-            .child(
-                el().px(sz::PAGE_PAD)
-                    .child(widgets::section_header(t, "Searching…", None)),
-            )
-            .child(skeleton_row(app));
+        return c.child(skeleton_row(app));
     }
     if let Some(e) = &m.search_error {
-        return el()
-            .px(sz::PAGE_PAD)
-            .child(text(e).font(ty::SMALL).color(t.error));
-    }
-    if m.results.is_empty() {
-        return el().px(sz::PAGE_PAD).child(
-            text(format!("No films or series found for “{q}”."))
-                .font(ty::BODY)
-                .color(t.muted),
+        return c.child(
+            row()
+                .px(sz::PAGE_PAD)
+                .gap(12.0)
+                .center_y()
+                .child(icon(&ic::WARNING, 16.0).color(t.error))
+                .child(
+                    text("The search didn’t go through. Try again in a moment.")
+                        .font(ty::BODY)
+                        .color(t.text),
+                )
+                .child(
+                    button(t, "Retry", Some(&ic::REFRESH), Kind::Secondary)
+                        .key("mv-search-retry")
+                        .on_press(|s: &mut App| movies::search(s)),
+                )
+                .help(e.clone()),
         );
     }
-    poster_row(
-        app,
-        "results",
-        &format!("Results for “{q}”"),
-        None,
-        &m.results,
-    )
+    if m.results.is_empty() {
+        return c.child(
+            col()
+                .px(sz::PAGE_PAD)
+                .gap(6.0)
+                .child(
+                    text(format!("No films or series found for “{q}”."))
+                        .font(ty::BODY_STRONG)
+                        .color(t.text),
+                )
+                .child(
+                    text("Check the spelling, or try the original title.")
+                        .font(ty::SMALL)
+                        .color(t.muted),
+                ),
+        );
+    }
+    let inner = (width - sz::PAGE_PAD * 2.0).max(CARD_W);
+    let cols = (((inner + 16.0) / (CARD_W + 16.0)).floor() as usize).max(1);
+    let mut grid = col().w_full().px(sz::PAGE_PAD).gap(24.0);
+    for (r, chunk) in m.results.chunks(cols).enumerate() {
+        grid = grid.child(
+            row()
+                .gap(16.0)
+                .items_start()
+                .children(chunk.iter().enumerate().map(|(i, it)| {
+                    let n = r * cols + i;
+                    poster_card(app, "results", n, it).enter_delay((n.min(10) as f32) * 0.03)
+                })),
+        );
+    }
+    c.child(grid)
 }
 
 // ---- the hero ----
