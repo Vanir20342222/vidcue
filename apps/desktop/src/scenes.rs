@@ -971,8 +971,10 @@ fn song(a: &mut App, style: &str) {
 
 fn downloads(a: &mut App) {
     use vidcue_core::{Job, JobState, Progress};
-    let items = videos(6, 20);
+    let items = videos(9, 20);
     register(a, &items, false);
+    // Every state the table shows: two moving downloads (one audio), waiting, merging, a
+    // failure, paused, then three finished ones.
     let states = [
         JobState::Downloading,
         JobState::Downloading,
@@ -980,12 +982,15 @@ fn downloads(a: &mut App) {
         JobState::Merging,
         JobState::Error,
         JobState::Paused,
+        JobState::Done,
+        JobState::Done,
+        JobState::Done,
     ];
     for (i, m) in items.into_iter().enumerate() {
         let mut j = Job::new(
             m,
             vidcue_core::DownloadOptions {
-                audio: i == 1,
+                audio: i == 1 || i == 7,
                 ..Default::default()
             },
         );

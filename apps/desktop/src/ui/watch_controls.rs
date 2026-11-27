@@ -259,21 +259,34 @@ fn controls(app: &App, cx: &mut Cx<App>, w: f32, h: f32) -> El {
         p.snap.duration.map_or(0.0, |d| (p.snap.time / d) as f32),
     );
 
-    let play = overlay_button(
-        if p.snap.paused || p.snap.eof {
-            &ic::PLAY
-        } else {
-            &ic::PAUSE
-        },
-        if p.snap.paused {
-            "Play (k)"
-        } else {
-            "Pause (k)"
-        },
-        44.0,
-    )
-    .key("ctl-play")
-    .on_press(|s: &mut App| s.player.toggle_pause());
+    // The same primary slot as every player: Retry once the item failed, a spinner while it
+    // loads, otherwise play/pause.
+    let play = match crate::ui::music::primary_state(app) {
+        crate::ui::music::Primary::Retry => overlay_button(&ic::REFRESH, "Try again", 44.0)
+            .key("ctl-retry")
+            .on_press_tx(crate::ui::music::retry),
+        crate::ui::music::Primary::Loading => el()
+            .key("ctl-play")
+            .size(44.0, 44.0)
+            .center()
+            .label("Loading")
+            .child(spinner_sized(Color::WHITE, 22.0)),
+        st => overlay_button(
+            if st == crate::ui::music::Primary::Play {
+                &ic::PLAY
+            } else {
+                &ic::PAUSE
+            },
+            if st == crate::ui::music::Primary::Play {
+                "Play (k)"
+            } else {
+                "Pause (k)"
+            },
+            44.0,
+        )
+        .key("ctl-play")
+        .on_press(|s: &mut App| s.player.toggle_pause()),
+    };
     let prev = overlay_button(&ic::PREV, "Previous (p)", 38.0)
         .on_press(|s: &mut App| session::previous(s));
     let next =

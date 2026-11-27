@@ -67,6 +67,8 @@ pub fn view(app: &App, cx: &mut Cx<App>, route: &FeedRoute) -> El {
         .unwrap_or(1180.0);
     let empty = FeedState::default();
     let state = app.feeds.get(route).unwrap_or(&empty);
+    let page_w = cx.layout_size("feed-page").map(|s| s[0]).unwrap_or(width);
+    let split = collection_split(route, state, page_w);
     let square_hint = route.tab != Tab::Home;
     // Provider sections become shelves; "Show all" opens one shelf as a grid.
     let grouped = shelves::group(route, &state.items);
@@ -96,6 +98,14 @@ pub fn view(app: &App, cx: &mut Cx<App>, route: &FeedRoute) -> El {
                     .filter(|m| !shown.contains(&m.url))
                     .cloned()
                     .collect()
+            }
+            // Video results lead with the strongest match: a channel only tops the list
+            // when it is the one the query names.
+            None if crate::ui::search_view::is_video_search(route) => {
+                crate::ui::search_view::order_results(
+                    &crate::ui::search_view::query_of(route).unwrap_or_default(),
+                    &state.items,
+                )
             }
             None => state.items.clone(),
         },
@@ -131,7 +141,7 @@ pub fn view(app: &App, cx: &mut Cx<App>, route: &FeedRoute) -> El {
     } else {
         match layout {
             Layout::Grid { card_w, .. } => card_w * 9.0 / 16.0 + 96.0,
-            Layout::List if video_search => 190.0,
+            Layout::List if video_search => 152.0,
             Layout::List => 60.0,
         }
     };
@@ -157,7 +167,7 @@ pub fn view(app: &App, cx: &mut Cx<App>, route: &FeedRoute) -> El {
                 let empty = FeedState::default();
                 let state = s.feeds.get(&r).unwrap_or(&empty);
                 if i == 0 {
-                    header(s, &r, state, width)
+                    header(s, &r, state, width, split)
                 } else if i == total - 1 {
                     footer(s, &r, state)
                 } else if loading_first && shelf_skeleton {
@@ -192,6 +202,7 @@ pub fn view(app: &App, cx: &mut Cx<App>, route: &FeedRoute) -> El {
             version_open,
             genre.unwrap_or_default(),
             resume_sig,
+            split,
         ));
     let scroll = col()
         .key("feed-scroll")
@@ -209,6 +220,28 @@ pub fn view(app: &App, cx: &mut Cx<App>, route: &FeedRoute) -> El {
         })
         .child(rows);
     // The window places the one capsule scrim over every page (`ui::view`).
+    if split {
+        let t = &app.theme;
+        let wash = state
+            .items
+            .first()
+            .and_then(|m| {
+                let size = if route.tab == Tab::Music || m.kind == MediaKind::Song {
+                    Size::SQUARE
+                } else {
+                    Size::CARD
+                };
+                app.images.swatch(&thumb_url(m, size))
+            })
+            .map_or_else(el, |sw| widgets::wash(t, sw, 0.0, 0.0));
+        return el().key("feed-page").w_full().h_full().child(wash).child(
+            row()
+                .w_full()
+                .h_full()
+                .child(collection_side(app, route, state))
+                .child(el().grow(1.0).min_w(0.0).h_full().child(scroll)),
+        );
+    }
     el().key("feed-page").w_full().h_full().child(scroll)
 }
 
@@ -306,7 +339,12 @@ pub const FOOTER_SLOT: f32 = 44.0;
 pub(crate) fn footer(app: &App, route: &FeedRoute, state: &FeedState) -> El {
     let t = &app.theme;
     let r = route.clone();
-    let shown = state.footer();
+    let shown = match state.footer() {
+        // "Caught up" ends feeds that page (Home, search, subscriptions); a fixed catalog
+        // (stations, an album, an artist) simply ends.
+        feed::Footer::CaughtUp if !endless(route) => feed::Footer::Hidden,
+        f => f,
+    };
     let slot = match shown {
         feed::Footer::Hidden => el(),
         feed::Footer::LoadingMore => row()
@@ -371,6 +409,25 @@ pub(crate) fn footer(app: &App, route: &FeedRoute, state: &FeedState) -> El {
         })
 }
 
+/// Feeds that keep paging as you scroll, where reaching the end is news worth a line.
+fn endless(route: &FeedRoute) -> bool {
+    matches!(
+        route.request,
+        BrowseRequest::Home
+            | BrowseRequest::Subscriptions
+            | BrowseRequest::Search(_)
+            | BrowseRequest::MusicSearch { .. }
+            | BrowseRequest::RadioSearch(_)
+            | BrowseRequest::RadioTag(_)
+            | BrowseRequest::RadioCountry(_)
+            | BrowseRequest::Related(_)
+            | BrowseRequest::Continue(_)
+            | BrowseRequest::History
+            | BrowseRequest::Liked
+            | BrowseRequest::WatchLater
+    )
+}
+
 fn route_clone(r: &Route) -> Option<FeedRoute> {
     if let Route::Feed(f) = r {
         Some(f.clone())
@@ -379,7 +436,7 @@ fn route_clone(r: &Route) -> Option<FeedRoute> {
     }
 }
 
-fn header(app: &App, route: &FeedRoute, state: &FeedState, width: f32) -> El {
+fn header(app: &App, route: &FeedRoute, state: &FeedState, width: f32, split: bool) -> El {
     let t = &app.theme;
     let root = feed::is_chip(route);
     let mut h = col()
@@ -406,7 +463,7 @@ fn header(app: &App, route: &FeedRoute, state: &FeedState, width: f32) -> El {
         // Home, the stations you saved on Radio (with genre filters under them).
         if let Some(shelf) = lead_shelf(app, route) {
             h = h.child(if route.tab == Tab::Radio {
-                saved_strip(app, route, &shelf.items)
+                saved_strip(app, route, &shelf.items, width)
             } else {
                 shelves::shelf_row(app, route, &shelf, 98, width)
             });
@@ -459,7 +516,10 @@ fn header(app: &App, route: &FeedRoute, state: &FeedState, width: f32) -> El {
     } else if crate::ui::profile::channel_of(route).is_some() {
         h = h.child(crate::ui::profile::header(app, route, state, width));
     } else if collection {
-        h = h.child(collection_header(app, route, state, width));
+        // Split pages keep the details in their own column beside the tracks.
+        if !split {
+            h = h.child(collection_header(app, route, state, width));
+        }
         // Column labels over a track list, as music apps head an album's songs.
         if layout_for(&state.items, width, false, false) == Layout::List && state.error.is_none() {
             h = h.child(el().w_full().px(sz::PAGE_PAD - 10.0).pt(6.0).child(
@@ -853,7 +913,7 @@ fn resume_row(app: &App, items: &[(Media, u64)], width: f32) -> El {
                 .center_y()
                 .child(text("Continue watching").font(ty::SHELF).color(t.text)),
         )
-        .child(widgets::edge_strip("continue-strip", strip))
+        .child(widgets::edge_strip(app, "continue-strip", strip))
 }
 
 /// The tab's front page (Home's "For you", Music's home, Radio's channels).
@@ -973,98 +1033,38 @@ fn radio_chips(app: &App, route: &FeedRoute) -> El {
         )
 }
 
-/// The stations you saved, as one compact strip of pills (art and name; the playing one is
-/// ringed in the accent with its equaliser) under the
-/// filter row: a few saved stations no longer leave most of a shelf empty, and the strip
-/// scrolls sideways when there are many. "Saved" in the filter row opens them all.
-fn saved_strip(app: &App, route: &FeedRoute, items: &[Media]) -> El {
+/// The stations you saved, as a row of square art cards (the station card the grid below
+/// uses, so the playing one carries the same equaliser and "Playing" badge), like YouTube
+/// Music's "Listen again". The strip pages with ‹ › when there are more than fit; "Saved" in
+/// the filter row opens them all.
+fn saved_strip(app: &App, route: &FeedRoute, items: &[Media], width: f32) -> El {
     let t = &app.theme;
     let sib = Rc::new(items.to_vec());
-    let playing_url = app.player.now.as_ref().map(|n| n.media.url.clone());
-    let mut strip = row().gap(10.0).center_y();
+    let inner = (width - sz::PAGE_PAD * 2.0).max(320.0);
+    let card_w = widgets::grid_cols(inner, widgets::Aspect::Square).1;
+    let mut strip = row().gap(GAP).items_start();
     for (i, m) in items.iter().enumerate() {
-        let mut art = el()
-            .size(36.0, 36.0)
-            .radius(18.0)
-            .clip_rounded(18.0)
-            .fill(t.raised);
-        art = match app
-            .images
-            .get(&thumb_url(m, Size::SQUARE), Size::SQUARE)
-            .filter(|_| app.config.thumbnails)
-        {
-            Some(img) => art.child(
-                el().w_full()
-                    .h_full()
-                    .pixels_fit(img.pixels(), rune::SurfaceFit::Fill),
-            ),
-            None => art.child(widgets::art_fallback(t, m, 14.0)),
+        let cx = CardCtx {
+            key: format!("saved-station-{i}"),
+            width: card_w,
+            tab: route.tab,
+            siblings: sib.clone(),
         };
-        let playing = playing_url.as_deref() == Some(m.url.as_str());
-        // Hover shows a play mark over the logo; the playing station keeps a dimmed logo with
-        // its equalizer on top, so it reads as "on" from across the page.
-        art = art.child(
-            el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .center()
-                .fill(Color::BLACK.alpha(0.45))
-                .group_opacity(if playing { 1.0 } else { 0.0 }, 1.0)
-                .child(if playing {
-                    widgets::equalizer(Color::WHITE, 12.0)
-                } else {
-                    icon(&ic::PLAY, 14.0).color(Color::WHITE)
-                }),
-        );
-        let (media, tab, sib) = (m.clone(), route.tab, sib.clone());
-        strip = strip.child(
-            row()
-                .key(format!("saved-station-{i}"))
-                .label(m.title.as_str())
-                .role("button")
-                .h(48.0)
-                .pl(6.0)
-                .pr(16.0)
-                .gap(10.0)
-                .center_y()
-                .radius(sz::R_PILL)
-                .fill(if playing { t.accent_soft } else { t.surface })
-                .border(
-                    if playing { 1.5 } else { 1.0 },
-                    if playing { t.accent } else { t.hairline },
-                )
-                .hover(t.hover)
-                .hover_group()
-                .press_scale(0.97)
-                .cursor(rune::Cursor::Pointer)
-                .on_press(move |s: &mut App| {
-                    crate::player::actions::open_item(s, tab, &media, &sib)
-                })
-                .child(art)
-                .child(
-                    text(&m.title)
-                        .font(ty::BODY_STRONG)
-                        .color(t.text)
-                        .max_lines(1)
-                        .max_w(200.0),
-                )
-                .child(if playing {
-                    text("Playing").font(ty::SMALL_STRONG).color(t.accent)
-                } else {
-                    el().key("pill-idle")
-                }),
-        );
+        strip = strip.child(widgets::media_card(app, m, &cx));
     }
     col()
         .key("saved-stations")
         .w_full()
-        .gap(10.0)
+        .gap(14.0)
         .child(
             row()
                 .w_full()
+                .h(40.0)
                 .px(sz::PAGE_PAD)
                 .center_y()
-                .child(text("Your stations").font(ty::H2).color(t.text)),
+                .child(text("Your stations").font(ty::SHELF).color(t.text)),
         )
-        .child(widgets::edge_strip("saved-strip-scroll", strip))
+        .child(widgets::edge_strip(app, "saved-strip-scroll", strip))
 }
 
 /// A station's genre, lower-cased: cliamp names it in the creator slot ("cliamp radio" when it
@@ -1127,18 +1127,45 @@ pub fn play_button(app: &App) -> El {
         .child(text("Play").font(ty::BUTTON).color(Color::BLACK))
 }
 
-fn collection_header(app: &App, route: &FeedRoute, state: &FeedState, width: f32) -> El {
+/// Content width from which an album or playlist page splits into two columns, as YouTube
+/// Music's album pages do: the artwork and details stay put on the left while the tracks
+/// scroll on the right.
+const SPLIT_MIN: f32 = 1080.0;
+/// The details column's width in the split layout (its left padding included).
+const SIDE_W: f32 = 420.0;
+
+/// Whether `route` (at a page `page_w` wide) shows as two columns.
+fn collection_split(route: &FeedRoute, state: &FeedState, page_w: f32) -> bool {
+    matches!(
+        route.request,
+        BrowseRequest::Collection(_) | BrowseRequest::CliampTracks(_)
+    ) && crate::ui::profile::channel_of(route).is_none()
+        && state.error.is_none()
+        && !state.items.is_empty()
+        && page_w >= SPLIT_MIN
+}
+
+/// What an album or playlist page says about itself, laid out by the stacked header or the
+/// split layout's details column.
+struct CollectionParts {
+    art: El,
+    title: String,
+    meta: String,
+    play: El,
+    shuffle: El,
+    extras: Vec<El>,
+    swatch: Option<crate::images::Swatch>,
+}
+
+fn collection_parts(
+    app: &App,
+    route: &FeedRoute,
+    state: &FeedState,
+    art_w: f32,
+) -> CollectionParts {
     let t = &app.theme;
     let first = state.items.first();
     let square = route.tab == Tab::Music || first.is_some_and(|m| m.kind == MediaKind::Song);
-    // YouTube Music's album pages lead with big artwork; it scales down on narrow windows.
-    let big = width >= 1100.0;
-    let art_w = match (square, big) {
-        (true, true) => 264.0,
-        (true, false) => 220.0,
-        (false, true) => 360.0,
-        (false, false) => 300.0,
-    };
     let art_h = if square { art_w } else { art_w * 9.0 / 16.0 };
     let size = if square { Size::SQUARE } else { Size::CARD };
     let mut art = el()
@@ -1161,6 +1188,10 @@ fn collection_header(app: &App, route: &FeedRoute, state: &FeedState, width: f32
     } else {
         art = art.child(icon(&ic::QUEUE, 40.0).color(t.faint));
     }
+    let art = art.matched(format!(
+        "art-{}",
+        first.map(|m| m.url.as_str()).unwrap_or("")
+    ));
     let title = if state.title.is_empty() {
         route.title.clone()
     } else {
@@ -1176,62 +1207,74 @@ fn collection_header(app: &App, route: &FeedRoute, state: &FeedState, width: f32
         meta.push_str(" · more available");
     }
     let creator = first.map(|m| m.creator.clone()).unwrap_or_default();
+    // The kind leads the meta line instead of sitting above the title as a label.
+    let kind = if square { "Collection" } else { "Playlist" };
+    let meta = if creator.is_empty() {
+        format!("{kind} · {meta}")
+    } else {
+        format!("{kind} by {creator} · {meta}")
+    };
     let (r1, r2, r3) = (route.clone(), route.clone(), route.clone());
-    let items1 = state.items.clone();
-    let items2 = state.items.clone();
+    let (items1, items2) = (state.items.clone(), state.items.clone());
+    let play = play_button(app).on_press(move |s: &mut App| {
+        crate::player::actions::play_all(s, r1.tab, r1.request.clone(), &items1, false)
+    });
+    let shuffle =
+        button(t, "Shuffle", Some(&ic::SHUFFLE), Kind::Secondary).on_press(move |s: &mut App| {
+            crate::player::actions::play_all(s, r2.tab, r2.request.clone(), &items2, true)
+        });
+    let extras = vec![
+        widgets::icon_button(t, &ic::DOWNLOAD, "Download all", 38.0)
+            .on_press(move |s: &mut App| crate::downloads::add_collection(s, &r3)),
+        widgets::icon_button(t, &ic::QUEUE, "Add all to queue", 38.0).on_press({
+            let r = route.clone();
+            move |s: &mut App| crate::downloads::enqueue_collection(s, &r)
+        }),
+        follow_button(app, route, &title, first),
+    ];
+    let swatch = first.and_then(|m| app.images.swatch(&thumb_url(m, size)));
+    CollectionParts {
+        art,
+        title,
+        meta,
+        play,
+        shuffle,
+        extras,
+        swatch,
+    }
+}
+
+fn collection_header(app: &App, route: &FeedRoute, state: &FeedState, width: f32) -> El {
+    let t = &app.theme;
+    let first = state.items.first();
+    let square = route.tab == Tab::Music || first.is_some_and(|m| m.kind == MediaKind::Song);
+    // YouTube Music's album pages lead with big artwork; it scales down on narrow windows.
+    let big = width >= 1100.0;
+    let art_w = match (square, big) {
+        (true, true) => 264.0,
+        (true, false) => 220.0,
+        (false, true) => 360.0,
+        (false, false) => 300.0,
+    };
+    let p = collection_parts(app, route, state, art_w);
     let words = col()
         .grow(1.0)
         .shrink()
         .gap(10.0)
         .justify_end()
-        .child(text(&title).font(ty::DISPLAY).color(t.text).max_lines(2))
-        .child(
-            text({
-                // The kind leads the meta line instead of sitting above the title as a label.
-                let kind = if square { "Collection" } else { "Playlist" };
-                if creator.is_empty() {
-                    format!("{kind} · {meta}")
-                } else {
-                    format!("{kind} by {creator} · {meta}")
-                }
-            })
-            .font(ty::BODY)
-            .color(t.muted),
-        )
+        .child(text(&p.title).font(ty::DISPLAY).color(t.text).max_lines(2))
+        .child(text(&p.meta).font(ty::BODY).color(t.muted))
         .child(
             row()
                 .gap(10.0)
                 .pt(8.0)
-                .child(play_button(app).on_press(move |s: &mut App| {
-                    crate::player::actions::play_all(s, r1.tab, r1.request.clone(), &items1, false)
-                }))
-                .child(
-                    button(t, "Shuffle", Some(&ic::SHUFFLE), Kind::Secondary).on_press(
-                        move |s: &mut App| {
-                            crate::player::actions::play_all(
-                                s,
-                                r2.tab,
-                                r2.request.clone(),
-                                &items2,
-                                true,
-                            )
-                        },
-                    ),
-                )
-                .child(
-                    button(t, "Download all", Some(&ic::DOWNLOAD), Kind::Ghost)
-                        .on_press(move |s: &mut App| crate::downloads::add_collection(s, &r3)),
-                )
-                .child(
-                    widgets::icon_button(t, &ic::QUEUE, "Add all to queue", 38.0).on_press({
-                        let r = route.clone();
-                        move |s: &mut App| crate::downloads::enqueue_collection(s, &r)
-                    }),
-                )
-                .child(follow_button(app, route, &title, first)),
+                .center_y()
+                .child(p.play)
+                .child(p.shuffle)
+                .children(p.extras),
         );
     // A wash of the artwork's colours behind the header.
-    let wash = match first.and_then(|m| app.images.swatch(&thumb_url(m, size))) {
+    let wash = match p.swatch {
         Some(s) => widgets::wash(t, s, -sz::TOPBAR - 20.0, 0.0),
         None => el(),
     };
@@ -1241,12 +1284,43 @@ fn collection_header(app: &App, route: &FeedRoute, state: &FeedState, width: f32
             .px(sz::PAGE_PAD)
             .gap(28.0)
             .items_end()
-            .child(art.matched(format!(
-                "art-{}",
-                first.map(|m| m.url.as_str()).unwrap_or("")
-            )))
+            .child(p.art)
             .child(words),
     )
+}
+
+/// The split layout's details column: artwork, title, meta and actions, fixed beside the
+/// scrolling tracks.
+fn collection_side(app: &App, route: &FeedRoute, state: &FeedState) -> El {
+    let t = &app.theme;
+    let art_w = SIDE_W - sz::PAGE_PAD - 24.0;
+    let p = collection_parts(app, route, state, art_w);
+    col()
+        .key("collection-side")
+        .w(SIDE_W)
+        .h_full()
+        .pt(sz::TOPBAR + 24.0)
+        .pl(sz::PAGE_PAD)
+        .pr(24.0)
+        .gap(14.0)
+        .child(p.art)
+        .child(
+            text(&p.title)
+                .font(ty::DISPLAY)
+                .color(t.text)
+                .max_lines(3)
+                .pt(10.0),
+        )
+        .child(text(&p.meta).font(ty::BODY).color(t.muted).max_lines(2))
+        .child(
+            row()
+                .gap(10.0)
+                .pt(6.0)
+                .center_y()
+                .child(p.play)
+                .child(p.shuffle),
+        )
+        .child(row().gap(6.0).center_y().children(p.extras))
 }
 
 /// Follow or unfollow a channel page (kept in the engine's library and synced).

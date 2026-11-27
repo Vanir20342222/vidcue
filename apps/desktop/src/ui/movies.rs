@@ -20,37 +20,43 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
         .layout_size("movies-scroll")
         .map(|s| s[0])
         .unwrap_or(1180.0);
-    let m = &app.movies;
-    let mut body = col()
-        .w_full()
-        .pt(sz::TOPBAR + 24.0)
-        .pb(widgets::dock_inset(app))
-        .gap(28.0)
-        .child(header(app));
+    let body = col().w_full().pb(widgets::dock_inset(app));
     if !app.prefs.alpha_notice_accepted {
-        body = body.child(notice(app));
-    } else {
-        if m.id_open {
-            body = body.child(finder(app));
-        }
-        // Search runs with or without a TMDB key (the catalog answers without one). While it
-        // shows, it replaces the browse page; × goes back to browsing.
-        if movies::search_active(app) {
-            body = body.child(search_results(app, width));
-            return page(app, body);
-        }
-        body = body.child(hero(app, width));
-        let keyed = !app.prefs.tmdb_key.trim().is_empty();
-        if keyed {
-            body = body.child(trending_row(app));
-        }
-        body = body.child(poster_row(app, "shelf", "Curated picks", None, &m.shelf));
-        if !keyed {
-            body = body.child(key_hint(app));
-        }
-        body = body.child(footnote(app));
+        return page(app, body.pt(sz::TOPBAR + 24.0).gap(28.0).child(notice(app)));
     }
-    page(app, body)
+    // Search results are a page of their own, laid out like every catalog's results: the
+    // query as the title, then type chips, then the grid.
+    if movies::search_active(app) {
+        return page(
+            app,
+            body.pt(sz::TOPBAR + 20.0)
+                .gap(18.0)
+                .child(search_results(app, width)),
+        );
+    }
+    // Like Home and Music, the page opens on its content: here a full-width backdrop hero
+    // that runs under the top bar. No page title; the sidebar names the page.
+    let mut body = body.gap(28.0);
+    body = match hero(app, width) {
+        Some(h) => body.child(h),
+        None => body.pt(sz::TOPBAR + 12.0).child(
+            row()
+                .w_full()
+                .px(sz::PAGE_PAD)
+                .child(widgets::spacer_el())
+                .child(more_button(app)),
+        ),
+    };
+    let m = &app.movies;
+    let keyed = !app.prefs.tmdb_key.trim().is_empty();
+    if keyed {
+        body = body.child(trending_row(app));
+    }
+    body = body.child(poster_row(app, "shelf", "Curated picks", None, &m.shelf));
+    if !keyed {
+        body = body.child(key_hint(app));
+    }
+    page(app, body.child(footnote(app)))
 }
 
 /// The scrolling page around `body`, with the detail sheet over it.
@@ -71,36 +77,29 @@ fn page(app: &App, body: El) -> El {
     {
         page = page.child(sheet(app, sel));
     }
+    if app.prefs.alpha_notice_accepted && m.id_open {
+        page = page.child(finder(app));
+    }
     page
 }
 
-fn header(app: &App) -> El {
+/// The page's "…": tools that aren't browsing ("Open by TMDB ID"), out of the main flow.
+fn more_button(app: &App) -> El {
     let t = &app.theme;
-    let mut r = row()
-        .w_full()
-        .px(sz::PAGE_PAD)
-        .gap(12.0)
-        .center_y()
-        .child(text("Movies").font(ty::H1).color(t.text).grow(1.0));
-    if app.prefs.alpha_notice_accepted {
-        let open = app.movies.id_open;
-        r = r.child(
-            button(
-                t,
-                "Open by TMDB ID",
-                Some(if open { &ic::UP } else { &ic::KEY }),
-                if open { Kind::Secondary } else { Kind::Ghost },
+    icon_button(t, &ic::MORE, "More", 38.0)
+        .key("mv-more")
+        .on_press(|s: &mut App| {
+            widgets::open_menu(
+                s,
+                "mv-more".into(),
+                vec![crate::app::MenuItem {
+                    label: "Open by TMDB ID…".into(),
+                    icon: Some(&ic::KEY),
+                    action: crate::app::MenuAction::MovieOpenById,
+                    checked: false,
+                }],
             )
-            .key("mv-id-toggle")
-            .label(if open {
-                "Hide Open by TMDB ID"
-            } else {
-                "Open by TMDB ID"
-            })
-            .on_press(|s: &mut App| s.movies.id_open = !s.movies.id_open),
-        );
-    }
-    r
+        })
 }
 
 /// Without a TMDB key: one quiet line saying what a key adds.
@@ -304,6 +303,7 @@ fn poster_row(app: &App, id: &str, title: &str, subtitle: Option<&str>, items: &
                 .child(widgets::section_header(t, title, subtitle)),
         )
         .child(widgets::edge_strip(
+            app,
             format!("mv-row-{id}"),
             row().gap(16.0).pb(10.0).items_start().children(cards),
         ))
@@ -322,7 +322,7 @@ fn skeleton_row(app: &App) -> El {
                 ..widgets::PULSE
             })
     }));
-    widgets::edge_strip("mv-sk", strip)
+    widgets::clip_strip("mv-sk", strip)
 }
 
 fn trending_row(app: &App) -> El {
@@ -359,49 +359,42 @@ fn trending_row(app: &App) -> El {
     col().gap(14.0).child(head).child(skeleton_row(app))
 }
 
-/// Search results in place of the browse page: a title with × to go back, then a wrapping
-/// grid of posters (or the searching, empty and failed states).
+/// Search results as every catalog shows them: the query as the page title, type chips, then
+/// a grid of posters (or the searching, empty and failed states). Back and the sidebar leave.
 fn search_results(app: &App, width: f32) -> El {
     let t = &app.theme;
     let m = &app.movies;
     let q = m
         .searched
         .clone()
+        .or_else(|| match &app.route {
+            crate::app::Route::MovieSearch(q) => Some(q.clone()),
+            _ => None,
+        })
         .unwrap_or_else(|| m.search.text.trim().to_owned());
-    let title = if m.searching {
-        format!("Searching for “{q}”…")
-    } else {
-        format!("Results for “{q}”")
-    };
-    let head = row()
-        .key("mv-search-head")
+    let mut chips = row()
+        .key("mv-search-filters")
         .w_full()
         .px(sz::PAGE_PAD)
-        .gap(12.0)
-        .center_y()
-        .child(
-            text(title)
-                .font(ty::SHELF)
-                .color(t.text)
-                .grow(1.0)
-                .shrink()
-                .truncate(),
-        )
-        .child(
-            button(t, "Back to browsing", Some(&ic::CLOSE), Kind::Secondary)
-                .key("mv-search-clear")
-                .label("Clear search and go back to browsing")
-                .on_press(|s: &mut App| {
-                    // Results are a page of their own: step back to browsing when that is
-                    // where the search came from, else open it.
-                    if s.back.last() == Some(&crate::app::Route::Movies) {
-                        s.go_back();
-                    } else {
-                        s.go(crate::app::Route::Movies);
-                    }
-                }),
+        .gap(8.0)
+        .role("tablist")
+        .focus_group();
+    for (i, label) in ["All", "Films", "Series"].into_iter().enumerate() {
+        chips = chips.child(
+            chip(t, label, m.kind as usize == i)
+                .key(format!("mv-filter-{label}"))
+                .on_press(move |s: &mut App| s.movies.kind = i as u8),
         );
-    let c = col().key("mv-search").w_full().gap(20.0).child(head);
+    }
+    let c = col()
+        .key("mv-search")
+        .w_full()
+        .gap(18.0)
+        .child(
+            el().px(sz::PAGE_PAD)
+                .child(widgets::page_title(t, &q, None)),
+        )
+        .child(chips);
     if m.searching {
         return c.child(skeleton_row(app));
     }
@@ -425,13 +418,27 @@ fn search_results(app: &App, width: f32) -> El {
                 .help(e.clone()),
         );
     }
-    if m.results.is_empty() {
+    let shown: Vec<&Title> = m
+        .results
+        .iter()
+        .filter(|it| match m.kind {
+            1 => !it.tv,
+            2 => it.tv,
+            _ => true,
+        })
+        .collect();
+    if shown.is_empty() {
+        let what = match m.kind {
+            1 => "films",
+            2 => "series",
+            _ => "films or series",
+        };
         return c.child(
             col()
                 .px(sz::PAGE_PAD)
                 .gap(6.0)
                 .child(
-                    text(format!("No films or series found for “{q}”."))
+                    text(format!("No {what} found for “{q}”."))
                         .font(ty::BODY_STRONG)
                         .color(t.text),
                 )
@@ -445,7 +452,7 @@ fn search_results(app: &App, width: f32) -> El {
     let inner = (width - sz::PAGE_PAD * 2.0).max(CARD_W);
     let cols = (((inner + 16.0) / (CARD_W + 16.0)).floor() as usize).max(1);
     let mut grid = col().w_full().px(sz::PAGE_PAD).gap(24.0);
-    for (r, chunk) in m.results.chunks(cols).enumerate() {
+    for (r, chunk) in shown.chunks(cols).enumerate() {
         grid = grid.child(
             row()
                 .gap(16.0)
@@ -461,41 +468,38 @@ fn search_results(app: &App, width: f32) -> El {
 
 // ---- the hero ----
 
-fn hero(app: &App, width: f32) -> El {
+/// The featured title as a full-width backdrop that runs under the top bar and fades into the
+/// page, with the words over its lower left, like a streaming service's front page.
+fn hero(app: &App, width: f32) -> Option<El> {
     let t = &app.theme;
-    let Some(f) = app.movies.featured_title().cloned() else {
-        return el();
-    };
-    let w = (width - sz::PAGE_PAD * 2.0).max(320.0);
-    let h = (width * 0.3).clamp(320.0, 440.0);
+    let f = app.movies.featured_title().cloned()?;
+    let h = (width * 0.42).clamp(420.0, 560.0) + sz::TOPBAR;
     // Without a backdrop (no TMDB key), the poster blurred wide makes the stage.
     let (back, blur) = match app
         .images
         .get(&tmdb::image_url(&f.backdrop, "w1280"), Size::HERO)
     {
-        Some(i) => (Some(i), 10.0),
+        Some(i) => (Some(i), 0.0),
         None => (
             app.images
                 .get(&tmdb::image_url(&f.poster, "w342"), Size::POSTER),
             48.0,
         ),
     };
-    let mut stage = el()
-        .key("movies-hero")
-        .w(w)
-        .h(h)
-        .radius(sz::R_PANEL)
-        .clip_rounded(sz::R_PANEL)
-        .fill(t.surface);
+    let mut stage = el().key("movies-hero").w_full().h(h).clip_rounded(0.0);
     stage = match &back {
-        Some(i) => stage.child(
-            el().pin(Some(-24.0), Some(-24.0), Some(-24.0), Some(-24.0))
+        Some(i) => {
+            let mut img = el()
+                .pin(Some(-24.0), Some(-24.0), Some(-24.0), Some(-24.0))
                 .pixels_fit(i.pixels(), SurfaceFit::Fill)
-                .blur(blur)
-                .opacity(if blur > 20.0 { 0.75 } else { 1.0 })
-                .transition(Transition::opacity()),
-        ),
+                .transition(Transition::opacity());
+            if blur > 0.0 {
+                img = img.blur(blur).opacity(0.75);
+            }
+            stage.fill(t.surface).child(img)
+        }
         None => stage
+            .fill(t.surface)
             .child(crate::fx::mesh(f.tmdb as u32, 0.12).pin(
                 Some(0.0),
                 Some(0.0),
@@ -509,59 +513,50 @@ fn hero(app: &App, width: f32) -> El {
             ),
     };
     stage = stage
+        // Words stay legible on the left; the top darkens a little under the top bar.
         .child(
             el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                 .linear_gradient(
                     std::f32::consts::FRAC_PI_2,
                     [
-                        (0.0, Color::BLACK.alpha(0.78)),
-                        (0.6, Color::BLACK.alpha(0.25)),
+                        (0.0, Color::BLACK.alpha(0.72)),
+                        (0.55, Color::BLACK.alpha(0.2)),
                         (1.0, Color::TRANSPARENT),
                     ],
                 ),
         )
         .child(
-            el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .gradient(Color::TRANSPARENT, Color::BLACK.alpha(0.35)),
+            el().pin(Some(0.0), Some(0.0), Some(0.0), None)
+                .h(sz::TOPBAR + 40.0)
+                .gradient(Color::BLACK.alpha(0.35), Color::TRANSPARENT),
         )
-        .child(crate::fx::grain(0.06).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)));
-    if let Some(p) = app
-        .images
-        .get(&tmdb::image_url(&f.poster, "w342"), Size::POSTER)
-        && w > 900.0
-    {
-        stage = stage.child(
-            el().key("movies-hero-poster")
-                .pin(None, Some(((h - 270.0) / 2.0).max(16.0)), Some(48.0), None)
-                .w(180.0)
-                .h(270.0)
-                .radius(sz::R_CARD)
-                .clip_rounded(sz::R_CARD)
-                .shadow(24.0, 60.0, Color::BLACK.alpha(0.5))
-                .border(1.0, Color::WHITE.alpha(0.12))
-                .child(
-                    el().w_full()
-                        .h_full()
-                        .pixels_fit(p.pixels(), SurfaceFit::Fill),
-                ),
+        // The backdrop dissolves into the page, so the shelves continue it.
+        .child(
+            el().pin(Some(0.0), None, Some(0.0), Some(0.0))
+                .h(h * 0.45)
+                .gradient(t.bg.alpha(0.0), t.bg),
+        )
+        .child(crate::fx::grain(0.05).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
+        .child(
+            el().pin(None, Some(sz::TOPBAR + 8.0), Some(sz::PAGE_PAD), None)
+                .child(more_button(app)),
         );
-    }
     let meta = hero_meta(&f);
     let (play, more) = (f.clone(), f.clone());
     let mut words = col()
-        .pin(Some(40.0), None, None, Some(36.0))
-        .max_w((w * 0.5).max(360.0))
+        .pin(Some(sz::PAGE_PAD), None, None, Some(40.0))
+        .max_w((width * 0.46).clamp(360.0, 640.0))
         .gap(12.0)
         .child(
             text(&f.title)
-                .font(ty::DISPLAY)
+                .font(ty::HERO)
                 .color(Color::WHITE)
                 .max_lines(2),
         )
         .child(
             text(meta)
-                .font(ty::BODY)
-                .color(Color::WHITE.alpha(0.78))
+                .font(ty::BODY_STRONG)
+                .color(Color::WHITE.alpha(0.82))
                 .max_lines(1),
         );
     if !f.overview.is_empty() {
@@ -570,13 +565,14 @@ fn hero(app: &App, width: f32) -> El {
                 .font(ty::BODY)
                 .color(Color::WHITE.alpha(0.85))
                 .wrap()
-                .max_lines(2),
+                .max_lines(3),
         );
     }
     words = words.child(
         row()
             .gap(10.0)
             .pt(8.0)
+            .center_y()
             .child(
                 crate::ui::browse::play_button(app)
                     .key("movies-hero-play")
@@ -596,9 +592,7 @@ fn hero(app: &App, width: f32) -> El {
                     .on_press(|s: &mut App| movies::next_featured(s)),
             ),
     );
-    el().px(sz::PAGE_PAD)
-        .child(stage.child(words))
-        .transition(Transition::scale(0.98))
+    Some(stage.child(words).transition(Transition::opacity()))
 }
 
 /// Year · runtime · rating · genres; "Series" leads only for a series.
@@ -616,20 +610,46 @@ fn hero_meta(f: &Title) -> String {
 
 // ---- search and open by id ----
 
-/// "Open by TMDB ID": a small panel under the header, opened from the header button.
+/// "Open by TMDB ID": a small dialog over the page, opened from the page's "…" menu.
 fn finder(app: &App) -> El {
     let t = &app.theme;
     let m = &app.movies;
-    let mut c = widgets::panel(t)
+    let r = 24.0;
+    let mut c = col()
         .key("mv-id-panel")
-        .mx(sz::PAGE_PAD)
-        .padding(18.0)
-        .gap(12.0)
-        .transition(Transition::offset(0.0, -8.0).combined(Transition::opacity()))
+        .w(460.0)
+        .radius(r)
+        .clip_rounded(r)
+        .padding(24.0)
+        .gap(14.0)
+        .fill(t.surface.alpha(0.96))
+        .backdrop_blur(30.0)
+        .border(1.0, t.border)
+        .shadow(24.0, 80.0, t.shadow)
+        .role("dialog")
+        .label("Open by TMDB ID")
+        .transition(Transition::scale(0.95).combined(Transition::opacity()))
         .child(
-            text("Open a title by its TMDB ID")
-                .font(ty::BODY_STRONG)
-                .color(t.text),
+            row()
+                .w_full()
+                .center_y()
+                .child(
+                    text("Open by TMDB ID")
+                        .font(ty::H3)
+                        .color(t.text)
+                        .grow(1.0),
+                )
+                .child(
+                    icon_button(t, &ic::CLOSE, "Close", 32.0)
+                        .key("mv-id-close")
+                        .on_press(|s: &mut App| s.movies.id_open = false),
+                ),
+        )
+        .child(
+            text("For a title the shelves and search don’t show. The ID is in the title’s TMDB address.")
+                .font(ty::SMALL)
+                .color(t.muted)
+                .wrap(),
         );
     let mut ids = row().gap(8.0).items_end().flex_wrap();
     ids = ids
@@ -680,7 +700,13 @@ fn finder(app: &App) -> El {
     if let Some(e) = &m.id_error {
         c = c.child(text(e).font(ty::SMALL).color(t.error));
     }
-    c
+    el().key("mv-id-dialog")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .center()
+        .fill(t.scrim)
+        .transition(Transition::opacity())
+        .child(c)
+        .modal(false, |s: &mut App| s.movies.id_open = false)
 }
 
 // ---- the detail sheet ----

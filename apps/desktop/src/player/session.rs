@@ -1143,6 +1143,19 @@ pub fn play_next_item(app: &mut App, media: Media, queued: bool) {
     );
 }
 
+/// Plays manual queue entry `index` now. The engine commits the first entry with the playing
+/// URL, so the entry moves to the front first: a deliberate repeat elsewhere in the queue stays
+/// where it is.
+pub fn play_queue_entry(app: &mut App, index: usize) {
+    let Some(media) = app.player.queue.get(index).cloned() else {
+        return;
+    };
+    if index > 0 {
+        queue_move(app, index, 0);
+    }
+    play_next_item(app, media, true);
+}
+
 /// Restarts after 3 s; otherwise steps back through history.
 pub fn previous(app: &mut App) {
     if app.player.snap.time > 3.0 || app.player.now.is_none() {

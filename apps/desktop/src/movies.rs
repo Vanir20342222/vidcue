@@ -90,8 +90,10 @@ pub struct Movies {
     pub id_season: TextEdit,
     pub id_episode: TextEdit,
     pub id_tv: bool,
-    /// The "Open by TMDB id" footer is expanded.
+    /// The "Open by TMDB ID" dialog is showing (opened from the page's "…" menu).
     pub id_open: bool,
+    /// The search results' type filter: 0 all, 1 films, 2 series.
+    pub kind: u8,
     pub selected: Option<Title>,
     pub seasons: Vec<Season>,
     pub episodes: Vec<Episode>,
@@ -124,6 +126,7 @@ impl Default for Movies {
             id_episode: TextEdit::new("1"),
             id_tv: false,
             id_open: false,
+            kind: 0,
             selected: None,
             seasons: Vec::new(),
             episodes: Vec::new(),
@@ -399,6 +402,7 @@ pub fn clear_search(app: &mut App) {
 /// Searches TMDB for the text in the search field.
 pub fn search(app: &mut App) {
     let q = app.movies.search.text.trim().to_owned();
+    app.movies.kind = 0;
     if q.is_empty() {
         app.movies.results.clear();
         app.movies.searched = None;

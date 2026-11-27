@@ -1772,10 +1772,85 @@ pub const SCRIM_FADE: f32 = 24.0;
 /// A sideways strip that clips at the content edge: the page gutter stays clear on both sides,
 /// as it does for headings, heroes and grids. Every carousel, rail and chip strip uses it, so
 /// no row peeks past the gutter while another stops at it. `strip` carries no side padding.
-pub fn edge_strip(key: impl Into<String>, strip: El) -> El {
+///
+/// When the strip overflows, round ‹ › arrows sit over its ends and page it by one viewport;
+/// each fades out at its own end, so a strip that fits shows none. They take keyboard focus.
+pub fn edge_strip(app: &App, key: impl Into<String>, strip: El) -> El {
+    let key = key.into();
+    let pager = app.shelf_offsets.pager(&key);
+    el().w_full()
+        .px(sz::PAGE_PAD)
+        .child(
+            el().key(key.clone())
+                .w_full()
+                .scroll_x()
+                .on_scroll_offset(pager.track())
+                .child(strip),
+        )
+        .child(
+            el().pin(Some(sz::PAGE_PAD - 18.0), Some(0.0), None, Some(0.0))
+                .w(36.0)
+                .center()
+                .child(pager_arrow(app, &key, &pager, -1.0, None, true)),
+        )
+        .child(
+            el().pin(None, Some(0.0), Some(sz::PAGE_PAD - 18.0), Some(0.0))
+                .w(36.0)
+                .center()
+                .child(pager_arrow(app, &key, &pager, 1.0, None, true)),
+        )
+}
+
+/// [`edge_strip`] without arrows, for loading placeholders: clipped at the same gutter.
+pub fn clip_strip(key: impl Into<String>, strip: El) -> El {
     el().w_full()
         .px(sz::PAGE_PAD)
         .child(el().key(key.into()).w_full().scroll_x().child(strip))
+}
+
+/// A ‹ (`dir` −1) or › (`dir` 1) arrow that pages the strip `key` by `step` (default: 90% of
+/// its viewport). It fades out at its own end of the strip (the pager's live end flags), and
+/// takes focus so Enter or Space pages from the keyboard. `floating` draws it raised over
+/// artwork; otherwise it is an outlined heading button.
+pub fn pager_arrow(
+    app: &App,
+    key: &str,
+    pager: &crate::ui::shelves::Pager,
+    dir: f32,
+    step: Option<f32>,
+    floating: bool,
+) -> El {
+    let t = &app.theme;
+    let (glyph, label, end) = if dir < 0.0 {
+        (&ic::BACK, "Scroll back", pager.back.clone())
+    } else {
+        (&ic::FORWARD, "Scroll on", pager.fwd.clone())
+    };
+    let (key, p) = (key.to_owned(), pager.clone());
+    let mut b = el()
+        .key(format!("{key}-{}", if dir < 0.0 { "back" } else { "fwd" }))
+        .size(34.0, 34.0)
+        .radius(17.0)
+        .center()
+        .press_scale(0.9)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .cursor(rune::Cursor::Pointer)
+        .live_opacity(end.smooth(rune::Spring::new(0.18, 0.0)))
+        .on_press_tx(move |_s: &mut App, tx: &mut Tx| {
+            let page = step.unwrap_or_else(|| (p.viewport.get() * 0.9).max(120.0));
+            tx.scroll_to(key.clone(), (p.offset.get() + dir * page).max(0.0), 0.0);
+        });
+    b = if floating {
+        b.fill(t.raised.alpha(0.96))
+            .border(1.0, t.border)
+            .hover(t.hover)
+            .shadow(4.0, 14.0, Color::BLACK.alpha(0.35))
+    } else {
+        b.border(1.0, t.border).hover(t.hover)
+    };
+    b.child(icon(glyph, 16.0).color(t.text))
 }
 
 /// A fade at the foot of a scrolling page while the capsule player floats over it: content

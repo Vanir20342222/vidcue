@@ -314,6 +314,10 @@ pub enum MenuAction {
     QueueMove(usize, usize, String),
     /// Removes manual queue entry `index` (with Undo); the URL guards against a stale menu.
     QueueRemove(usize, String),
+    /// Plays manual queue entry `index` now (that entry, not another with the same URL).
+    QueuePlay(usize, String),
+    /// Movies' "…": the "Open by TMDB ID" dialog.
+    MovieOpenById,
 }
 
 pub struct App {
@@ -922,6 +926,15 @@ impl App {
                 if self.player.queue.get(index).is_some_and(|m| m.url == url) {
                     crate::player::session::queue_remove(self, index);
                 }
+            }
+            MenuAction::QueuePlay(index, url) => {
+                if self.player.queue.get(index).is_some_and(|m| m.url == url) {
+                    crate::player::session::play_queue_entry(self, index);
+                }
+            }
+            MenuAction::MovieOpenById => {
+                self.movies.id_error = None;
+                self.movies.id_open = true;
             }
             MenuAction::SearchScope(scope) => {
                 // On a results page the chip reruns the words in the field (as edited, not

@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use rune::{Color, Cx, El, ScrollSpec, Transition, Tx, col, el, icon, row, text};
+use rune::{Cx, El, ScrollSpec, Transition, Tx, col, el, row, text};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -15,7 +15,6 @@ use vidcue_core::{DownloadQueue, Job, JobEvent, JobState, Media, MediaKind};
 use crate::app::{App, FeedRoute, ToastAction, ToastKind};
 use crate::backend::{Backend, op};
 use crate::icons as ic;
-use crate::images::{Size, thumb_url};
 use crate::theme::{sz, ty};
 use crate::ui::widgets;
 
@@ -383,7 +382,7 @@ pub fn bytes(n: u64) -> String {
     }
 }
 
-pub fn view(app: &App, cx: &mut Cx<App>) -> El {
+pub fn view(app: &App, _cx: &mut Cx<App>) -> El {
     let t = &app.theme;
     let dir = {
         let mut c = app.config.clone();
@@ -391,9 +390,40 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
         c.download.directory.clone()
     };
     let open_dir = dir.clone();
-    // The Library header: title and count; filter and "…" (Open folder) on the right.
-    let filterable = !app.downloads.queue.jobs.is_empty() || !app.page_filter.is_empty();
-    let n = app.downloads.queue.jobs.len();
+    let jobs = &app.downloads.queue.jobs;
+    let shown = |j: &&Job| app.page_match([j.media.title.as_str(), j.media.creator.as_str()]);
+    let active: Vec<&Job> = jobs
+        .iter()
+        .filter(|j| j.state != JobState::Done)
+        .filter(shown)
+        .collect();
+    let done: Vec<&Job> = jobs
+        .iter()
+        .filter(|j| j.state == JobState::Done)
+        .filter(shown)
+        .rev()
+        .collect();
+    // The Library header: title and count; Pause all / Resume all, the filter, and "…" (Clear
+    // finished, Open folder) on the right.
+    let filterable = !jobs.is_empty() || !app.page_filter.is_empty();
+    let n = jobs.len();
+    let mut more = Vec::new();
+    if jobs.iter().any(|j| j.state == JobState::Done) {
+        more.push(crate::ui::library::MoreItem {
+            key: "clear-finished",
+            glyph: &ic::CHECK,
+            label: "Clear finished".into(),
+            danger: false,
+            run: std::rc::Rc::new(|s: &mut App, _: &mut Tx| clear_finished(s)),
+        });
+    }
+    more.push(crate::ui::library::MoreItem {
+        key: "open-folder",
+        glyph: &ic::FOLDER,
+        label: "Open downloads folder".into(),
+        danger: false,
+        run: std::rc::Rc::new(move |_: &mut App, tx: &mut Tx| open_folder(tx, &open_dir)),
+    });
     let head = crate::ui::library::page_header(
         app,
         "Downloads",
@@ -404,29 +434,19 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
                 format!("{n} items")
             }
         }),
-        None,
+        bulk_button(app),
         filterable.then(|| crate::ui::library::page_filter_field(app, "Filter downloads")),
-        vec![crate::ui::library::MoreItem {
-            key: "open-folder",
-            glyph: &ic::FOLDER,
-            label: "Open downloads folder".into(),
-            danger: false,
-            run: std::rc::Rc::new(move |_: &mut App, tx: &mut Tx| open_folder(tx, &open_dir)),
-        }],
+        more,
     );
-    let shown = |j: &&Job| app.page_match([j.media.title.as_str(), j.media.creator.as_str()]);
-    let jobs = &app.downloads.queue.jobs;
-    let active = jobs.iter().filter(shown).any(|j| j.state != JobState::Done);
-    let done = jobs.iter().filter(shown).any(|j| j.state == JobState::Done);
     let mut body = col().w_full().gap(28.0);
-    if !active && !done && !app.page_filter.is_empty() {
+    if active.is_empty() && done.is_empty() && !app.page_filter.is_empty() {
         body = body.child(widgets::empty_state(
             t,
             &ic::SEARCH,
             "No matches",
             "No download matches that filter.",
         ));
-    } else if !active && !done {
+    } else if active.is_empty() && done.is_empty() {
         body = body.child(widgets::empty_state(
             t,
             &ic::DOWNLOAD,
@@ -434,25 +454,15 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
             "Download a video or song from its ⋮ menu, or a whole playlist from its page.",
         ));
     } else {
-        if active {
-            body = body.child(
-                col()
-                    .w_full()
-                    .gap(12.0)
-                    .child(section(t, "In progress"))
-                    .child(transfers(app)),
-            );
+        if !active.is_empty() {
+            body = body.child(table(app, "In progress", "dl-active", &active));
         }
-        if done {
-            body = body.child(
-                col()
-                    .w_full()
-                    .gap(12.0)
-                    .child(section(t, "On this computer"))
-                    .child(library(app, cx)),
-            );
+        if !done.is_empty() {
+            body = body.child(table(app, "Completed", "dl-done", &done));
         }
     }
+    // One column for the header and the table, so the actions end where the rows end.
+    let column = crate::ui::library::column_box(crate::ui::library::LIST_MAX);
     let page = col()
         .key("downloads")
         .w_full()
@@ -464,6 +474,7 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
         .child(
             col()
                 .w_full()
+                .max_w(column)
                 .px(sz::PAGE_PAD)
                 .pt(sz::TOPBAR + 24.0)
                 .pb(crate::ui::widgets::dock_inset(app))
@@ -474,297 +485,364 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
     el().w_full().h_full().child(page)
 }
 
-fn section(t: &crate::theme::Theme, title: &str) -> El {
-    text(title).font(ty::H2).color(t.text)
+/// Pause all while anything runs or waits; Resume all once everything left is paused, failed
+/// or cancelled. Nothing when there's nothing to start or stop.
+fn bulk_button(app: &App) -> Option<El> {
+    let t = &app.theme;
+    let jobs = &app.downloads.queue.jobs;
+    let running = jobs
+        .iter()
+        .any(|j| j.state.active() || j.state == JobState::Queued);
+    let stopped = jobs.iter().any(|j| {
+        matches!(
+            j.state,
+            JobState::Paused | JobState::Error | JobState::Cancelled
+        )
+    });
+    if running {
+        Some(
+            widgets::button(
+                t,
+                "Pause all",
+                Some(&ic::PAUSE_OUTLINE),
+                widgets::Kind::Secondary,
+            )
+            .key("dl-pause-all")
+            .on_press(pause_all),
+        )
+    } else if stopped {
+        Some(
+            widgets::button(t, "Resume all", Some(&ic::PLAY), widgets::Kind::Secondary)
+                .key("dl-resume-all")
+                .on_press(resume_all),
+        )
+    } else {
+        None
+    }
 }
 
-fn transfers(app: &App) -> El {
-    let t = &app.theme;
-    let jobs: Vec<&Job> = app
+fn pause_all(app: &mut App) {
+    let ids: Vec<Uuid> = app
         .downloads
         .queue
         .jobs
         .iter()
-        .filter(|j| j.state != JobState::Done)
-        .filter(|j| app.page_match([j.media.title.as_str(), j.media.creator.as_str()]))
+        .filter(|j| j.state.active() || j.state == JobState::Queued)
+        .map(|j| j.id)
         .collect();
-    if jobs.is_empty() {
-        return widgets::empty_state(
-            t,
-            &ic::DOWNLOAD,
-            "No transfers",
-            "Download a video or song from its ⋮ menu, or a whole playlist from its page.",
+    for id in ids {
+        pause(app, id);
+    }
+}
+
+fn resume_all(app: &mut App) {
+    let ids: Vec<Uuid> = app
+        .downloads
+        .queue
+        .jobs
+        .iter()
+        .filter(|j| {
+            matches!(
+                j.state,
+                JobState::Paused | JobState::Error | JobState::Cancelled
+            )
+        })
+        .map(|j| j.id)
+        .collect();
+    for id in ids {
+        resume_job(app, id);
+    }
+}
+
+/// Takes finished items off the list; their files stay where they are.
+fn clear_finished(app: &mut App) {
+    let before = app.downloads.queue.jobs.len();
+    app.downloads
+        .queue
+        .jobs
+        .retain(|j| j.state != JobState::Done);
+    let n = before - app.downloads.queue.jobs.len();
+    app.downloads.dirty = true;
+    if n > 0 {
+        app.toast(
+            ToastKind::Info,
+            format!(
+                "Cleared {n} finished {} (files are kept)",
+                if n == 1 { "download" } else { "downloads" }
+            ),
         );
     }
-    let mut c = col().gap(10.0);
+}
+
+/// Column widths of the downloads table, on the Library's table width.
+const STATUS_W: f32 = 220.0;
+const SIZE_W: f32 = 84.0;
+const ACT_W: f32 = 36.0;
+const DL_ROW_H: f32 = 68.0;
+
+/// A section of the table: its heading and count, the column labels, then the rows.
+fn table(app: &App, title: &str, key: &str, jobs: &[&Job]) -> El {
+    let t = &app.theme;
+    let label = |s: &str| text(s).font(ty::LABEL).color(t.muted).max_lines(1);
+    let header = row()
+        .key(format!("{key}-cols"))
+        .w_full()
+        .h(30.0)
+        .px(10.0)
+        .gap(14.0)
+        .center_y()
+        .child(el().w(52.0))
+        .child(el().grow(1.0).shrink().child(label("Title")))
+        .child(el().w(STATUS_W).child(label("Status")))
+        .child(el().w(SIZE_W).items_end().child(label("Size")))
+        .child(el().w(ACT_W * 2.0 + 4.0));
+    let mut c = col()
+        .key(key.to_owned())
+        .w_full()
+        .child(
+            row()
+                .gap(10.0)
+                .center_y()
+                .pb(6.0)
+                .child(text(title).font(ty::H2).color(t.text))
+                .child(text(jobs.len().to_string()).font(ty::SMALL).color(t.muted)),
+        )
+        .child(el().w_full().mx(-10.0).child(header))
+        .child(el().w_full().h(1.0).fill(t.hairline));
     for j in jobs {
-        c = c.child(transfer_row(app, j));
+        c = c.child(el().w_full().mx(-10.0).child(job_row(app, j)));
     }
     c
 }
 
-fn transfer_row(app: &App, j: &Job) -> El {
-    let t = &app.theme;
-    let id = j.id;
-    let frac = j.progress.fraction().unwrap_or(0.0) as f32;
-    let size = if j.options.audio {
-        Size::SQUARE
-    } else {
-        Size::CARD
-    };
-    let mut art = el()
-        .w(if j.options.audio { 56.0 } else { 100.0 })
-        .h(56.0)
-        .radius(sz::R_MD)
-        .clip_rounded(sz::R_MD)
-        .fill(t.raised)
-        .center();
-    if let Some(img) = app.images.get(&thumb_url(&j.media, size), size) {
-        art = art.child(
-            el().w_full()
-                .h_full()
-                .pixels_fit(img.pixels(), rune::SurfaceFit::Fill),
-        );
-    } else {
-        art = art.child(
-            icon(
-                if j.options.audio {
-                    &ic::MUSIC
-                } else {
-                    &ic::PLAY
-                },
-                20.0,
-            )
-            .color(t.faint),
-        );
-    }
-    let failed = j.state == JobState::Error;
-    let status_color = if failed { t.error } else { t.muted };
-    let bar = el().w_full().h(4.0).radius(2.0).fill(t.overlay).child(
-        el().w_frac(frac.clamp(0.0, 1.0))
-            .h(4.0)
-            .radius(2.0)
-            .fill(if failed { t.error } else { t.accent })
-            .motion(rune::tok::motion::GLIDE),
-    );
-    let mut words = col()
-        .grow(1.0)
-        .shrink()
-        .gap(6.0)
-        .child(
-            row()
-                .gap(8.0)
-                .center_y()
-                .child(
-                    text(&j.media.title)
-                        .font(ty::BODY_STRONG)
-                        .color(t.text)
-                        .truncate()
-                        .shrink(),
-                )
-                .child(widgets::badge(
-                    if j.options.audio { "Audio" } else { "Video" },
-                    t.raised,
-                    t.muted,
-                )),
-        )
-        .child({
-            let mut status = text(state_label(j))
-                .font(ty::SMALL)
-                .color(status_color)
-                .max_lines(2);
-            if let (true, Some(raw)) = (failed, j.error.as_deref()) {
-                status = status.help(raw);
-            }
-            status
-        });
-    if let Some(g) = &j.group_title {
-        words = words.child(text(format!("From “{g}”")).font(ty::SMALL).color(t.faint));
-    }
-    if !failed && j.state != JobState::Paused {
-        words = words.child(bar);
-    }
-    let mut actions = row().gap(4.0).center_y();
-    match j.state {
-        JobState::Paused | JobState::Error | JobState::Cancelled => {
-            actions = actions.child(
-                widgets::icon_button(
-                    t,
-                    if failed { &ic::REFRESH } else { &ic::PLAY },
-                    if failed { "Retry" } else { "Resume" },
-                    36.0,
-                )
-                .on_press(move |s: &mut App| resume_job(s, id)),
-            );
-        }
-        _ => {
-            actions = actions.child(
-                widgets::icon_button(t, &ic::PAUSE_OUTLINE, "Pause", 36.0)
-                    .on_press(move |s: &mut App| pause(s, id)),
-            );
-        }
-    }
-    actions = actions.child(
-        widgets::icon_button(t, &ic::CLOSE, "Remove", 36.0)
-            .on_press(move |s: &mut App| remove(s, id, false)),
-    );
-    row()
-        .key(format!("job-{id}"))
-        .w_full()
-        .padding(12.0)
-        .gap(14.0)
-        .center_y()
-        .radius(sz::R_CARD)
-        .fill(t.surface)
-        .border(
-            1.0,
-            if failed {
-                t.error.alpha(0.3)
-            } else {
-                t.hairline
-            },
-        )
-        .transition(Transition::offset(0.0, 10.0).combined(Transition::opacity()))
-        // Square audio covers sit in the same slot as video thumbnails so titles line up.
-        .child(row().w(100.0).h(56.0).center_y().child(art))
-        .child(words)
-        .child(actions)
+/// The file a finished job wrote, when it's still there.
+fn file_of(j: &Job) -> Option<std::path::PathBuf> {
+    j.outputs.iter().find(|p| p.is_file()).cloned()
 }
 
-fn library(app: &App, cx: &mut Cx<App>) -> El {
+/// A finished job whose files are gone (older entries recorded no outputs: those aren't
+/// "missing", they just can't be opened from here).
+fn missing(j: &Job) -> bool {
+    j.state == JobState::Done && !j.outputs.is_empty() && file_of(j).is_none()
+}
+
+/// One row: art, title with creator and kind, the status (a real bar only while bytes move;
+/// a sweeping one while waiting, preparing or merging), the size, the main action and "…".
+fn job_row(app: &App, j: &Job) -> El {
     let t = &app.theme;
-    let done: Vec<&Job> = app
-        .downloads
-        .queue
-        .jobs
-        .iter()
-        .filter(|j| j.state == JobState::Done)
-        .filter(|j| app.page_match([j.media.title.as_str(), j.media.creator.as_str()]))
-        .rev()
-        .collect();
-    if done.is_empty() {
-        return widgets::empty_state(
-            t,
-            &ic::FOLDER,
-            "Nothing downloaded yet",
-            "Finished downloads appear here and play without a connection.",
-        );
+    let id = j.id;
+    let audio = j.options.audio;
+    let mut media = j.media.clone();
+    if audio {
+        media.kind = MediaKind::Song;
     }
-    let width = cx.layout_size("downloads").map(|s| s[0]).unwrap_or(1200.0) - sz::PAGE_PAD * 2.0;
-    // The shared grid rule: 16:9 tiles, gutter 16, stretched to fill the row exactly.
-    let (cols, card_w) = crate::ui::library::grid_fit(width.max(1.0), crate::ui::library::MIN_WIDE);
-    let mut cards: Vec<El> = Vec::new();
-    for j in done {
-        let mut media = j.media.clone();
-        let file = j.outputs.iter().find(|p| p.is_file()).cloned();
-        let missing = file.is_none();
-        let id = j.id;
-        let path = file.clone();
-        let audio = j.options.audio;
-        if audio {
-            media.kind = MediaKind::Song;
-        }
-        let size = if audio { Size::SQUARE } else { Size::CARD };
-        let mut art = el()
-            .w(card_w)
-            .aspect_ratio(16.0 / 9.0)
-            .radius(sz::R_CARD)
-            .clip_rounded(sz::R_CARD)
-            .fill(t.raised)
-            .center();
-        if let Some(img) = app.images.get(&thumb_url(&j.media, size), size) {
-            art = art.child(
-                el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                    .pixels_fit(img.pixels(), rune::SurfaceFit::Fill),
-            );
-        }
-        art = art.child(
-            el().pin(None, None, Some(8.0), Some(8.0))
-                .child(widgets::badge(
-                    if missing {
-                        "Missing"
-                    } else if audio {
-                        "Audio"
-                    } else {
-                        "Offline"
-                    },
-                    if missing {
-                        t.error
-                    } else {
-                        Color::BLACK.alpha(0.7)
-                    },
-                    Color::WHITE,
-                )),
-        );
-        let size_text = path
-            .as_deref()
-            .and_then(|p| std::fs::metadata(p).ok())
+    let done = j.state == JobState::Done;
+    let failed = j.state == JobState::Error || missing(j);
+    let file = file_of(j);
+    // Title, then creator · Audio/Video (and the playlist it came with).
+    let mut sub = format!(
+        "{} · {}",
+        j.media.creator,
+        if audio { "Audio" } else { "Video" }
+    );
+    if let Some(g) = &j.group_title {
+        sub.push_str(&format!(" · {g}"));
+    }
+    let title = col()
+        .grow(1.0)
+        .shrink()
+        .gap(2.0)
+        .child(
+            text(&j.media.title)
+                .font(ty::BODY_STRONG)
+                .color(t.text)
+                .max_lines(1),
+        )
+        .child(text(sub).font(ty::SMALL).color(t.muted).max_lines(1));
+    let status = status_cell(app, j);
+    let size = if let Some(p) = &file {
+        std::fs::metadata(p)
             .map(|m| bytes(m.len()))
-            .unwrap_or_default();
-        let open = path.clone();
-        let card = col()
-            .key(format!("dl-{id}"))
-            .w(card_w)
-            .gap(8.0)
-            .hover_group()
-            .press_scale(0.975)
-            .cursor(rune::Cursor::Pointer)
+            .unwrap_or_default()
+    } else if let Some(total) = j.progress.total.filter(|_| !done) {
+        bytes(total)
+    } else {
+        widgets::duration_text(&j.media).unwrap_or_default()
+    };
+    // The one action a row needs most, always in view: play what finished, pause what runs,
+    // retry or resume what stopped.
+    let main: El = if done {
+        let path = file.clone();
+        let m = media.clone();
+        widgets::icon_button(t, &ic::PLAY, "Play", ACT_W)
+            .key(format!("dl-play-{id}"))
+            .dim(if path.is_some() { 1.0 } else { 0.35 })
             .on_press(move |s: &mut App| {
                 if let Some(p) = &path {
-                    let mut m = media.clone();
+                    let mut m = m.clone();
                     m.url = p.to_string_lossy().into_owned();
                     play_local(s, m, audio);
                 }
             })
-            .child(art)
-            .child(
-                text(&j.media.title)
-                    .font(ty::TITLE)
-                    .color(t.text)
-                    .max_lines(2),
+    } else {
+        match j.state {
+            JobState::Paused | JobState::Error | JobState::Cancelled => widgets::icon_button(
+                t,
+                if failed { &ic::REFRESH } else { &ic::PLAY },
+                if failed { "Retry" } else { "Resume" },
+                ACT_W,
             )
-            .child(
-                row()
-                    .gap(6.0)
-                    .center_y()
-                    .child(
-                        text(format!("{} · {}", j.media.creator, size_text))
-                            .font(ty::SMALL)
-                            .color(t.muted)
-                            .grow(1.0)
-                            .truncate(),
-                    )
-                    .child(el().group_opacity(0.0, 1.0).child(
-                        widgets::icon_button(t, &ic::FOLDER, "Show in folder", 30.0).on_press_tx(
-                            move |_: &mut App, tx: &mut Tx| {
-                                if let Some(dir) = open.as_deref().and_then(Path::parent) {
-                                    open_folder(tx, dir);
-                                }
-                            },
-                        ),
-                    ))
-                    .child(
-                        el().group_opacity(0.0, 1.0).child(
-                            widgets::icon_button(t, &ic::TRASH, "Delete file", 30.0)
-                                .on_press(move |s: &mut App| remove(s, id, true)),
-                        ),
-                    ),
-            );
-        cards.push(card);
-    }
-    let mut grid = col().w_full().gap(24.0);
-    let mut cards = cards.into_iter().peekable();
-    while cards.peek().is_some() {
-        let mut r = row()
-            .w_full()
-            .gap(crate::ui::library::GRID_GAP)
-            .items_start();
-        for c in cards.by_ref().take(cols) {
-            r = r.child(c);
+            .key(format!("dl-resume-{id}"))
+            .on_press(move |s: &mut App| resume_job(s, id)),
+            _ => widgets::icon_button(t, &ic::PAUSE_OUTLINE, "Pause", ACT_W)
+                .key(format!("dl-pause-{id}"))
+                .on_press(move |s: &mut App| pause(s, id)),
         }
-        grid = grid.child(r);
+    };
+    let mut items = Vec::new();
+    if let Some(dir) = file
+        .as_deref()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+    {
+        items.push(crate::ui::library::MoreItem {
+            key: "folder",
+            glyph: &ic::FOLDER,
+            label: "Show in folder".into(),
+            danger: false,
+            run: std::rc::Rc::new(move |_: &mut App, tx: &mut Tx| open_folder(tx, &dir)),
+        });
     }
-    grid
+    items.push(crate::ui::library::MoreItem {
+        key: "remove",
+        glyph: &ic::CLOSE,
+        label: if done {
+            "Remove from list".into()
+        } else {
+            "Cancel and remove".into()
+        },
+        danger: false,
+        run: std::rc::Rc::new(move |s: &mut App, _: &mut Tx| remove(s, id, false)),
+    });
+    if file.is_some() {
+        items.push(crate::ui::library::MoreItem {
+            key: "delete",
+            glyph: &ic::TRASH,
+            label: "Delete file".into(),
+            danger: true,
+            run: std::rc::Rc::new(move |s: &mut App, _: &mut Tx| remove(s, id, true)),
+        });
+    }
+    let more = crate::ui::library::overflow(
+        app,
+        &format!("dl-more-{id}"),
+        "More download actions",
+        items,
+    );
+    let play_path = file.clone();
+    let play_media = media.clone();
+    let mut r = row()
+        .key(format!("job-{id}"))
+        .label(j.media.title.as_str())
+        .w_full()
+        .h(DL_ROW_H)
+        .px(10.0)
+        .gap(14.0)
+        .center_y()
+        .radius(sz::R_MD)
+        .hover(t.hover)
+        .hover_group()
+        .transition(Transition::offset(0.0, 10.0).combined(Transition::opacity()))
+        .child(crate::ui::library::row_art(app, &media, false))
+        .child(title)
+        .child(el().w(STATUS_W).child(status))
+        .child(
+            el().w(SIZE_W)
+                .items_end()
+                .child(text(size).font(ty::NUM).color(t.muted)),
+        )
+        .child(main)
+        .child(more)
+        .child(
+            el().key(format!("job-{id}-sep"))
+                .pin(Some(10.0), None, Some(10.0), Some(0.0))
+                .h(1.0)
+                .fill(t.hairline.alpha(0.6))
+                .inert(),
+        );
+    if done && play_path.is_some() {
+        r = r
+            .cursor(rune::Cursor::Pointer)
+            .on_press(move |s: &mut App| {
+                if let Some(p) = &play_path {
+                    let mut m = play_media.clone();
+                    m.url = p.to_string_lossy().into_owned();
+                    play_local(s, m, audio);
+                }
+            });
+    }
+    r
+}
+
+/// Whether a job is moving bytes it can measure: only then does it get a filling bar.
+fn measurable(j: &Job) -> bool {
+    j.state == JobState::Downloading && j.progress.fraction().is_some()
+}
+
+/// Whether a job is busy without a measure (waiting its turn, preparing, merging, converting):
+/// a sweeping bar says "working" without claiming a percentage.
+fn working(j: &Job) -> bool {
+    matches!(
+        j.state,
+        JobState::Queued | JobState::Resolving | JobState::Merging | JobState::Converting
+    ) || (j.state == JobState::Downloading && j.progress.fraction().is_none())
+}
+
+fn status_cell(app: &App, j: &Job) -> El {
+    let t = &app.theme;
+    let failed = j.state == JobState::Error || missing(j);
+    let label = if missing(j) {
+        "File missing".to_owned()
+    } else {
+        state_label(j)
+    };
+    let mut words = text(label)
+        .font(ty::SMALL)
+        .color(if failed { t.error } else { t.muted })
+        .max_lines(1);
+    if let (true, Some(raw)) = (j.state == JobState::Error, j.error.as_deref()) {
+        words = words.help(raw);
+    }
+    let mut c = col().w(STATUS_W).gap(6.0).child(words);
+    if measurable(j) {
+        let frac = j.progress.fraction().unwrap_or(0.0) as f32;
+        c = c.child(
+            el().w(STATUS_W - 12.0)
+                .h(4.0)
+                .radius(2.0)
+                .fill(t.overlay)
+                .child(
+                    el().w_frac(frac.clamp(0.0, 1.0))
+                        .h(4.0)
+                        .radius(2.0)
+                        .fill(t.accent)
+                        .motion(rune::tok::motion::GLIDE),
+                ),
+        );
+    } else if working(j) {
+        c = c.child(indeterminate(t, STATUS_W - 12.0, &j.id.to_string()));
+    }
+    c
+}
+
+/// Busy, no percentage: the whole track pulses softly, so it never reads as a part-filled bar.
+fn indeterminate(t: &crate::theme::Theme, w: f32, key: &str) -> El {
+    el().key(format!("dl-sweep-{key}"))
+        .w(w)
+        .h(4.0)
+        .radius(2.0)
+        .fill(t.accent.alpha(0.45))
+        .cycle(widgets::PULSE)
 }
 
 fn play_local(app: &mut App, media: Media, audio: bool) {

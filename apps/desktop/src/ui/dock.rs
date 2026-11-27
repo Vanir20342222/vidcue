@@ -102,25 +102,16 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
             t.error,
         ));
     }
-    // A failed item says so under its title with an inline retry (the full player's), so
+    // A failed item says so under its title; Retry takes the play button's place, so
     // recovering never leaves the page being browsed.
-    let second = if now.error.is_some() {
+    let second = if let Some(err) = &now.error {
         row()
             .key("dock-error")
             .gap(6.0)
             .center_y()
+            .help(err.clone())
             .child(icon(&ic::WARNING, 13.0).color(t.error))
-            .child(text("Couldn't play").font(ty::SMALL).color(t.muted))
-            .child(text("·").font(ty::SMALL).color(t.faint))
-            .child(
-                text("Try again")
-                    .key("dock-retry")
-                    .font(ty::SMALL_STRONG)
-                    .color(t.accent)
-                    .role("button")
-                    .cursor(rune::Cursor::Pointer)
-                    .on_press_tx(crate::ui::music::retry),
-            )
+            .child(text("Couldn't play this").font(ty::SMALL).color(t.muted))
     } else {
         row().child(text(sub).font(ty::SMALL).color(t.muted).truncate())
     };
@@ -136,20 +127,7 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
         .child(title_row)
         .child(second);
 
-    let playing = !p.snap.paused && p.snap.loaded;
-    let play = el()
-        .key("dock-play")
-        .size(40.0, 40.0)
-        .radius(20.0)
-        .center()
-        .fill(t.text)
-        .hover(t.text.mix(t.bg, 0.12))
-        .press_scale(0.9)
-        .role("button")
-        .label(if playing { "Pause" } else { "Play" })
-        .cursor(rune::Cursor::Pointer)
-        .on_press(|s: &mut App| s.player.toggle_pause())
-        .child(icon(if playing { &ic::PAUSE } else { &ic::PLAY }, 17.0).color(t.bg));
+    let play = crate::ui::music::primary_button(app, "dock", 40.0, 17.0, t.text, t.bg);
     // Previous, play and next only: shuffle and repeat live in Now Playing.
     let buttons = row()
         .gap(8.0)
@@ -407,9 +385,6 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
     let window_h = cx.layout_size("window").map(|s| s[1]).unwrap_or(900.0);
     if let Some(q) = crate::ui::watch::quick_queue(app, window_h) {
         layer = layer.child(q);
-        if let Some(m) = crate::ui::watch::queue_menu(app) {
-            layer = layer.child(m);
-        }
     }
     layer
 }

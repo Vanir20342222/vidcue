@@ -738,40 +738,48 @@ pub(crate) fn page_header(
     if more.is_empty() {
         return r.child(el().key("lib-more-slot").w(MORE_SLOT));
     }
-    let open = app.scratch.contains_key(MORE_KEY);
-    r = r.child(
-        el().key(MORE_KEY)
-            .size(MORE_SLOT, MORE_SLOT)
-            .radius(MORE_SLOT / 2.0)
-            .center()
-            .fill(if open {
-                t.hover
-            } else {
-                rune::Color::TRANSPARENT
-            })
-            .hover(t.hover)
-            .role("button")
-            .label("More page actions")
-            .help("More")
-            .focusable(true)
-            .cursor(rune::Cursor::Pointer)
-            .on_press(|s: &mut App| {
-                if s.scratch.remove(MORE_KEY).is_none() {
-                    s.scratch.insert(MORE_KEY.into(), String::new());
-                }
-            })
-            .child(icon(&ic::MORE, 18.0).color(t.muted)),
-    );
-    if open {
-        r = r.child(more_menu(app, more));
-    }
-    r
+    r.child(overflow(app, MORE_KEY, "More page actions", more))
 }
 
-fn more_menu(app: &App, items: Vec<MoreItem>) -> El {
+/// A "…" button and, while open, its menu of `items`, anchored under it. `key` names the
+/// button and holds the open state in `App::scratch`, so a page change can't strand it. Pages
+/// and rows (Downloads) share it.
+pub(crate) fn overflow(app: &App, key: &str, label: &str, items: Vec<MoreItem>) -> El {
+    let t = &app.theme;
+    let open = app.scratch.contains_key(key);
+    let k = key.to_owned();
+    let button = el()
+        .key(key.to_owned())
+        .size(MORE_SLOT, MORE_SLOT)
+        .radius(MORE_SLOT / 2.0)
+        .center()
+        .fill(if open {
+            t.hover
+        } else {
+            rune::Color::TRANSPARENT
+        })
+        .hover(t.hover)
+        .role("button")
+        .label(label)
+        .help("More")
+        .focusable(true)
+        .cursor(rune::Cursor::Pointer)
+        .on_press(move |s: &mut App| {
+            if s.scratch.remove(&k).is_none() {
+                s.scratch.insert(k.clone(), String::new());
+            }
+        })
+        .child(icon(&ic::MORE, 18.0).color(t.muted));
+    if !open {
+        return button;
+    }
+    row().child(button).child(more_menu(app, key, items))
+}
+
+fn more_menu(app: &App, key: &str, items: Vec<MoreItem>) -> El {
     let t = &app.theme;
     let mut list = col()
-        .key("lib-more-menu")
+        .key(format!("{key}-menu"))
         .w(220.0)
         .padding(6.0)
         .gap(1.0)
@@ -785,9 +793,10 @@ fn more_menu(app: &App, items: Vec<MoreItem>) -> El {
     for item in items {
         let run = item.run.clone();
         let tone = if item.danger { t.error } else { t.text };
+        let k = key.to_owned();
         list = list.child(
             row()
-                .key(format!("lib-more-{}", item.key))
+                .key(format!("{key}-{}", item.key))
                 .h(38.0)
                 .px(12.0)
                 .gap(12.0)
@@ -799,17 +808,18 @@ fn more_menu(app: &App, items: Vec<MoreItem>) -> El {
                 .label(item.label.as_str())
                 .cursor(rune::Cursor::Pointer)
                 .on_press_tx(move |s: &mut App, tx: &mut rune::Tx| {
-                    s.scratch.remove(MORE_KEY);
+                    s.scratch.remove(&k);
                     run(s, tx);
                 })
                 .child(icon(item.glyph, 16.0).color(if item.danger { t.error } else { t.muted }))
                 .child(text(item.label).font(ty::BODY).color(tone).grow(1.0)),
         );
     }
-    list.anchored(MORE_KEY, rune::Side::Bottom, rune::Align::End, 6.0)
+    let k = key.to_owned();
+    list.anchored(key, rune::Side::Bottom, rune::Align::End, 6.0)
         .transition(Transition::scale(0.94).combined(Transition::opacity()))
-        .modal(true, |s: &mut App| {
-            s.scratch.remove(MORE_KEY);
+        .modal(true, move |s: &mut App| {
+            s.scratch.remove(&k);
         })
 }
 
@@ -856,7 +866,7 @@ const MORE_W: f32 = 32.0;
 const ROW_GAP: f32 = 14.0;
 /// The widest a list's rows get: past this, columns would drift apart on a wide window and a
 /// duration would sit far from its title. Lists read as one tight table at any window width.
-pub(super) const LIST_MAX: f32 = 880.0;
+pub(crate) const LIST_MAX: f32 = 880.0;
 
 /// How a list lays out its item.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -880,21 +890,9 @@ pub(super) struct ListCols {
     pub third: Option<f32>,
 }
 
-/// A mixed list has no data columns (kind and creator sit under the title), so it stops
-/// sooner: its durations stay within reach of their titles.
-pub(super) const MIXED_MAX: f32 = 720.0;
-
 /// The width a list's rows take inside `inner` (the page's width inside its padding).
 pub(super) fn list_width(inner: f32) -> f32 {
     inner.min(LIST_MAX)
-}
-
-/// [`list_width`] for a list laid out as `layout`.
-pub(super) fn list_width_for(inner: f32, layout: Layout) -> f32 {
-    match layout {
-        Layout::Table => list_width(inner),
-        Layout::Mixed => inner.min(MIXED_MAX),
-    }
 }
 
 /// `width`: the row's width (see [`list_width`]); `lead`: a leading slot (the queue's drag
@@ -930,23 +928,9 @@ pub(super) fn list_cols(width: f32, lead: bool, layout: Layout, has_third: bool)
     }
 }
 
-/// How a list row reads: the one playing, an ordinary row, or a quieter autoplay pick.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Tone {
-    Now,
-    Normal,
-    Quiet,
-}
-
 /// What a list row carries besides its item.
+#[derive(Clone, Copy)]
 pub(super) struct RowOpts {
-    /// The queue's drag handle or playing mark; `None` leaves no slot.
-    pub lead: Option<El>,
-    /// The ⋮ menu (the item's own actions when `None`).
-    pub menu: Option<Vec<crate::app::MenuItem>>,
-    /// The ⋮ always shows (the queue, where it carries moves), not only on hover.
-    pub more_always: bool,
-    pub tone: Tone,
     pub layout: Layout,
     /// A table's third column (plays or views); off when no item in the list has one.
     pub third: bool,
@@ -955,10 +939,6 @@ pub(super) struct RowOpts {
 impl Default for RowOpts {
     fn default() -> Self {
         Self {
-            lead: None,
-            menu: None,
-            more_always: false,
-            tone: Tone::Normal,
             layout: Layout::Mixed,
             third: true,
         }
@@ -967,7 +947,7 @@ impl Default for RowOpts {
 
 /// A row's art in the square slot: the cover, a video's thumbnail cropped square, or a round
 /// face for artists and channels. The play cue (or the equaliser while playing) shows over it.
-fn row_art(app: &App, m: &Media, playing: bool) -> El {
+pub(crate) fn row_art(app: &App, m: &Media, playing: bool) -> El {
     let t = &app.theme;
     let round = matches!(m.kind, MediaKind::Artist | MediaKind::Channel);
     let wide = matches!(m.kind, MediaKind::Video | MediaKind::Playlist);
@@ -1127,22 +1107,17 @@ pub(super) fn list_header(app: &App, width: f32, lead: bool, third: Option<&str>
 /// column edge, then the ⋮. `width` is the list's inner width; rows stop at [`LIST_MAX`].
 pub(super) fn list_row(app: &App, m: &Media, key: &str, width: f32, opts: RowOpts) -> El {
     let t = &app.theme;
-    let width = list_width_for(width, opts.layout);
-    let cols = list_cols(width, opts.lead.is_some(), opts.layout, opts.third);
-    let playing = opts.tone == Tone::Now
-        || app
-            .player
-            .now
-            .as_ref()
-            .is_some_and(|n| n.media.url == m.url);
+    let width = list_width(width);
+    let cols = list_cols(width, false, opts.layout, opts.third);
+    let playing = app
+        .player
+        .now
+        .as_ref()
+        .is_some_and(|n| n.media.url == m.url);
     let mut title = col().w(cols.title).gap(2.0).child(
         text(&m.title)
             .font(ty::BODY_STRONG)
-            .color(match opts.tone {
-                _ if playing => t.accent,
-                Tone::Quiet => t.text.mix(t.muted, 0.35),
-                _ => t.text,
-            })
+            .color(if playing { t.accent } else { t.text })
             .max_lines(1),
     );
     let sub = match opts.layout {
@@ -1165,16 +1140,9 @@ pub(super) fn list_row(app: &App, m: &Media, key: &str, width: f32, opts: RowOpt
         .radius(sz::R_MD)
         .hover(t.hover)
         .hover_group()
-        .fill(if opts.tone == Tone::Now {
-            t.accent_soft
-        } else {
-            rune::Color::TRANSPARENT
-        })
-        .cursor(rune::Cursor::Pointer);
-    if let Some(lead) = opts.lead {
-        r = r.child(el().w(LEAD_W).center().child(lead));
-    }
-    r = r.child(row_art(app, m, playing)).child(title);
+        .cursor(rune::Cursor::Pointer)
+        .child(row_art(app, m, playing))
+        .child(title);
     if let Some(w) = cols.artist {
         let artist = match m.kind {
             MediaKind::Artist | MediaKind::Channel if m.creator.is_empty() => kind_word(m).into(),
@@ -1199,13 +1167,13 @@ pub(super) fn list_row(app: &App, m: &Media, key: &str, width: f32, opts: RowOpt
         .filter(|_| !m.collection())
         .unwrap_or_else(|| if m.live { "Live".into() } else { String::new() });
     let more_key = format!("{key}-more");
-    let items = opts.menu.unwrap_or_else(|| widgets::media_menu(app, m));
+    let items = widgets::media_menu(app, m);
     let more = el()
         .key(more_key.clone())
         .size(MORE_W, MORE_W)
         .radius(MORE_W / 2.0)
         .center()
-        .group_opacity(if opts.more_always { 1.0 } else { 0.0 }, 1.0)
+        .group_opacity(0.0, 1.0)
         .hover(t.hover)
         .role("button")
         .label("More actions")
@@ -1214,17 +1182,14 @@ pub(super) fn list_row(app: &App, m: &Media, key: &str, width: f32, opts: RowOpt
         .cursor(rune::Cursor::Pointer)
         .on_press(move |s: &mut App| widgets::open_menu(s, more_key.clone(), items.clone()))
         .child(icon(&ic::MORE, 16.0).color(t.muted));
-    // A hairline between rows ties a title to its columns across the table (not under the
-    // highlighted playing row).
-    if opts.tone != Tone::Now {
-        r = r.child(
-            el().key(format!("{key}-sep"))
-                .pin(Some(10.0), None, Some(10.0), Some(0.0))
-                .h(1.0)
-                .fill(t.hairline.alpha(0.6))
-                .inert(),
-        );
-    }
+    // A hairline between rows ties a title to its columns across the table.
+    r = r.child(
+        el().key(format!("{key}-sep"))
+            .pin(Some(10.0), None, Some(10.0), Some(0.0))
+            .h(1.0)
+            .fill(t.hairline.alpha(0.6))
+            .inert(),
+    );
     // The spare width (rounding) goes before the duration, so durations sit at the edge.
     r.child(el().grow(1.0))
         .child(
@@ -1254,11 +1219,7 @@ fn list_rows(
                 m,
                 &format!("{key}-{i}-{}", short_hash(&m.url)),
                 width,
-                RowOpts {
-                    layout,
-                    third,
-                    ..RowOpts::default()
-                },
+                RowOpts { layout, third },
             )
             .on_press(move |s: &mut App| {
                 crate::player::actions::open_item(s, Tab::Home, &media, &sib)
@@ -1412,6 +1373,29 @@ fn filterable(app: &App, tab: LibraryTab) -> bool {
     }
 }
 
+/// How wide a table page's rows are (`None` on grid and shelf pages, which take the full
+/// width). The header, the chips and Play / Shuffle share that column, so Play ends where the
+/// table it plays ends.
+fn page_column(app: &App, tab: LibraryTab, inner: f32) -> Option<f32> {
+    match tab {
+        LibraryTab::Queue => Some(list_width(inner)),
+        LibraryTab::Saved => {
+            let kinds = kinds_in(&saved_items(app));
+            (kinds == [KindFilter::Songs] || kinds == [KindFilter::Videos])
+                .then(|| list_width(inner))
+        }
+        // Mixed or one kind, Recently played is one list on the table's column.
+        LibraryTab::History => (!app.library.history.is_empty()).then(|| list_width(inner)),
+        _ => None,
+    }
+}
+
+/// The box (page padding included) whose content edges are a `width` list's content edges:
+/// rows sit 10 pt outside the padding and keep 10 pt inside, so text lines up on both sides.
+pub(crate) fn column_box(width: f32) -> f32 {
+    width + sz::PAGE_PAD * 2.0 - 20.0
+}
+
 pub fn view(app: &App, cx: &mut Cx<App>, tab: LibraryTab) -> El {
     // Row 1, the same on every Library page: title and count; sort, filter and "…" on the right.
     // The top bar's field stays a catalog search on every page.
@@ -1436,6 +1420,11 @@ pub fn view(app: &App, cx: &mut Cx<App>, tab: LibraryTab) -> El {
         header = header.child(confirm);
     }
     let inner = cx.layout_size("lib-scroll").map(|s| s[0]).unwrap_or(1180.0) - sz::PAGE_PAD * 2.0;
+    // Table pages: the header column stops where the table stops.
+    let column = page_column(app, tab, inner).map(column_box);
+    if let Some(w) = column {
+        header = header.max_w(w);
+    }
     let body = match tab {
         LibraryTab::Saved => saved_body(app, cx),
         LibraryTab::History => history_body(app, cx),
@@ -1465,7 +1454,11 @@ pub fn view(app: &App, cx: &mut Cx<App>, tab: LibraryTab) -> El {
     let under = match tab {
         LibraryTab::Queue => queue::now_row(app, inner),
         _ => action_row(app, tab),
-    };
+    }
+    .map(|u| match column {
+        Some(w) => u.max_w(w),
+        None => u,
+    });
     // The capsule's fade is drawn once for every page (ui/mod.rs), not here.
     col()
         .w_full()
@@ -1951,7 +1944,6 @@ fn saved_body(app: &App, cx: &mut Cx<App>) -> El {
                         RowOpts {
                             layout: Layout::Table,
                             third: third.is_some(),
-                            ..RowOpts::default()
                         },
                     )
                     .on_press(move |s: &mut App| {
@@ -2135,7 +2127,6 @@ fn history_body(app: &App, cx: &mut Cx<App>) -> El {
                         RowOpts {
                             layout,
                             third: third.is_some(),
-                            ..RowOpts::default()
                         },
                     )
                     .on_press(move |s: &mut App| {

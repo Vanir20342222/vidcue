@@ -10,7 +10,7 @@ use crate::images::{Size, thumb_url};
 use crate::player::mpv::{BAR_H, BAR_MUSIC};
 use crate::player::session::{self, Now, Repeat, Source};
 use crate::theme::ty;
-use crate::ui::widgets::{self, Kind};
+use crate::ui::widgets;
 
 #[path = "music_visuals.rs"]
 mod visuals;
@@ -217,38 +217,12 @@ fn info_block(
         None => c.child(head),
     };
 
-    if let Some(err) = &now.error {
-        return c.child(
-            col()
-                .gap(10.0)
-                .child(
-                    row()
-                        .gap(8.0)
-                        .center_y()
-                        .child(icon(&ic::WARNING, 18.0).color(t.error))
-                        .child(
-                            text("This can't play right now")
-                                .font(ty::BODY_STRONG)
-                                .color(white),
-                        ),
-                )
-                .child(
-                    text(err)
-                        .font(ty::SMALL)
-                        .color(white.alpha(0.75))
-                        .wrap()
-                        .max_lines(if np { 2 } else { 4 }),
-                )
-                .child(
-                    widgets::button(t, "Try again", Some(&ic::REFRESH), Kind::Glass)
-                        .key("music-retry")
-                        .on_press_tx(retry),
-                ),
-        );
-    }
+    let failed = now.error.as_deref().map(|e| failed_status(app, e, true));
     let busy = now.resolving || (!p.snap.loaded && p.unavailable.is_none()) || p.snap.buffering;
     if np {
-        let status: Option<El> = if busy {
+        let status: Option<El> = if failed.is_some() {
+            failed
+        } else if busy {
             let mut r = row()
                 .gap(8.0)
                 .center_y()
@@ -278,7 +252,9 @@ fn info_block(
         }
         return c.child(np_transport(app, w, live, split));
     }
-    if busy {
+    if let Some(f) = failed {
+        c = c.child(f);
+    } else if busy {
         let mut status = row()
             .gap(12.0)
             .center_y()
@@ -294,7 +270,7 @@ fn info_block(
     } else if let Some(u) = p.unavailable.as_ref().filter(|_| !app.offline()) {
         c = c.child(text(u).font(ty::SMALL).color(white.alpha(0.75)).wrap());
     }
-    if !live {
+    if !live && now.error.is_none() {
         c = c.child(seek_bar(app, w));
     }
 
@@ -314,34 +290,11 @@ fn info_block(
         Repeat::All => (&ic::REPEAT, "Repeat all"),
         Repeat::Off => (&ic::REPEAT, "Repeat off"),
     };
-    let play = el()
-        .key("music-play")
-        .size(68.0, 68.0)
-        .radius(34.0)
-        .center()
-        .fill(white)
-        .press_scale(0.92)
-        .hover(Color::WHITE.mix(t.accent, 0.12))
-        .cursor(rune::Cursor::Pointer)
-        .role("button")
-        .label(if p.snap.paused {
-            "Play (k)"
-        } else {
-            "Pause (k)"
-        })
-        .shadow(6.0, 18.0, rune::Color::BLACK.alpha(0.35))
-        .child(
-            icon(
-                if p.snap.paused || p.snap.eof {
-                    &ic::PLAY
-                } else {
-                    &ic::PAUSE
-                },
-                30.0,
-            )
-            .color(Color::BLACK),
-        )
-        .on_press(|s: &mut App| s.player.toggle_pause());
+    let play = primary_button(app, "music", 68.0, 30.0, white, Color::BLACK).shadow(
+        6.0,
+        18.0,
+        rune::Color::BLACK.alpha(0.35),
+    );
     let mut transport = row().key(TRANSPORT_KEY).gap(14.0).center_y().w_full();
     if !live {
         transport = transport.child(
@@ -412,13 +365,87 @@ pub fn retry(s: &mut App, tx: &mut Tx) {
     session::retry(s, tx)
 }
 
+/// What the transport's primary slot (where play/pause sits) shows. A failed item gets Retry
+/// there, a retry or a new load in flight gets a spinner, so the big button is never a
+/// play/pause that can't do anything. The full player, the compact player and the capsule all
+/// follow this one rule.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Primary {
+    Play,
+    Pause,
+    Loading,
+    Retry,
+}
+
+pub fn primary_state(app: &App) -> Primary {
+    let p = &app.player;
+    match &p.now {
+        Some(n) if n.error.is_some() => Primary::Retry,
+        Some(n) if n.resolving => Primary::Loading,
+        _ if p.snap.paused || p.snap.eof => Primary::Play,
+        _ => Primary::Pause,
+    }
+}
+
+/// The primary slot as a `d`-pt disc in `fill` with a `glyph`-pt mark in `fg`. Keyed
+/// `{prefix}-play`, or `{prefix}-retry` while it offers Retry.
+pub fn primary_button(app: &App, prefix: &str, d: f32, glyph: f32, fill: Color, fg: Color) -> El {
+    let state = primary_state(app);
+    let b = el()
+        .size(d, d)
+        .radius(d / 2.0)
+        .center()
+        .fill(fill)
+        .role("button")
+        .cursor(rune::Cursor::Pointer);
+    match state {
+        Primary::Retry => b
+            .key(format!("{prefix}-retry"))
+            .label("Try again")
+            .help("Try again")
+            .press_scale(0.92)
+            .hover(fill.mix(app.theme.accent, 0.12))
+            .on_press_tx(retry)
+            .child(icon(&ic::REFRESH, glyph * 0.9).color(fg)),
+        Primary::Loading => b
+            .key(format!("{prefix}-play"))
+            .label("Loading")
+            .child(super::watch_controls::spinner_sized(fg, (glyph * 1.05).round()).inert()),
+        Primary::Play | Primary::Pause => {
+            let play = state == Primary::Play;
+            b.key(format!("{prefix}-play"))
+                .label(if play { "Play (k)" } else { "Pause (k)" })
+                .press_scale(0.92)
+                .hover(fill.mix(app.theme.accent, 0.12))
+                .on_press(|s: &mut App| s.player.toggle_pause())
+                .child(icon(if play { &ic::PLAY } else { &ic::PAUSE }, glyph).color(fg))
+        }
+    }
+}
+
+/// The one-line status for a failed item: "Couldn't play this", the engine's reason on hover.
+pub fn failed_status(app: &App, err: &str, on_glass: bool) -> El {
+    let t = &app.theme;
+    row()
+        .key("np-failed")
+        .gap(8.0)
+        .center_y()
+        .help(err.to_owned())
+        .child(icon(&ic::WARNING, 15.0).color(t.error))
+        .child(
+            text("Couldn't play this")
+                .font(ty::SMALL_STRONG)
+                .color(if on_glass { Color::WHITE } else { t.text })
+                .max_lines(1),
+        )
+}
+
 /// Width of the transport's middle: shuffle, previous, play, next, repeat.
 const NP_CENTER_W: f32 = 40.0 + 46.0 + 68.0 + 46.0 + 40.0 + 4.0 * 12.0;
 
 /// Now Playing's transport row: volume on the left, shuffle · previous · play · next · repeat
 /// centred on the block, the labelled Up next control on the right.
 fn np_transport(app: &App, w: f32, live: bool, split: bool) -> El {
-    let t = &app.theme;
     let p = &app.player;
     let white = Color::WHITE;
     let zone = ((w - NP_CENTER_W) / 2.0).max(0.0).floor();
@@ -438,34 +465,11 @@ fn np_transport(app: &App, w: f32, live: bool, split: bool) -> El {
         Repeat::All => (&ic::REPEAT, "Repeat all"),
         Repeat::Off => (&ic::REPEAT, "Repeat off"),
     };
-    let play = el()
-        .key("music-play")
-        .size(68.0, 68.0)
-        .radius(34.0)
-        .center()
-        .fill(white)
-        .press_scale(0.92)
-        .hover(Color::WHITE.mix(t.accent, 0.12))
-        .cursor(rune::Cursor::Pointer)
-        .role("button")
-        .label(if p.snap.paused {
-            "Play (k)"
-        } else {
-            "Pause (k)"
-        })
-        .shadow(6.0, 18.0, rune::Color::BLACK.alpha(0.35))
-        .child(
-            icon(
-                if p.snap.paused || p.snap.eof {
-                    &ic::PLAY
-                } else {
-                    &ic::PAUSE
-                },
-                30.0,
-            )
-            .color(Color::BLACK),
-        )
-        .on_press(|s: &mut App| s.player.toggle_pause());
+    let play = primary_button(app, "music", 68.0, 30.0, white, Color::BLACK).shadow(
+        6.0,
+        18.0,
+        rune::Color::BLACK.alpha(0.35),
+    );
     let slot = |e: El| el().w(40.0).h(40.0).center().child(e);
     let center = row()
         .w(NP_CENTER_W)
@@ -517,7 +521,8 @@ fn np_transport(app: &App, w: f32, live: bool, split: bool) -> El {
             slider_w,
         )));
     }
-    // Below about 128 pt the zone holds the control as an icon with its count.
+    // Below about 128 pt the control drops its count from the label (a badge carries it), but
+    // it always stays a labelled control.
     let up_next = super::watch::up_next_button(app, split, true, zone < 128.0);
     row()
         .key(TRANSPORT_KEY)
@@ -606,15 +611,6 @@ pub fn immersive(app: &App, size_w: f32, h: f32, actions: El, split: bool) -> El
                     split,
                 )),
         )
-}
-
-/// How wide the block drawn by [`immersive`] is for the same `size_w` × `h`: the wider of
-/// the visual slot and the info area. Callers use it to see how much room the panel may take.
-pub fn block_width(size_w: f32, h: f32) -> f32 {
-    let s = slot_side(size_w, h);
-    (s * SLOT_RATIO)
-        .min(size_w)
-        .max(s.max(INFO_MIN_W).min(size_w))
 }
 
 /// The slot's height for a `w` × `h` room: as tall as the room allows above the info area,
@@ -773,32 +769,7 @@ pub fn mini_player(app: &App, w: f32) -> El {
     let white = Color::WHITE;
     let live = matches!(now.source, Source::Radio) || now.live;
     let cover = 56.0;
-    let play = el()
-        .key("mini-play")
-        .size(52.0, 52.0)
-        .radius(26.0)
-        .center()
-        .fill(white)
-        .press_scale(0.92)
-        .cursor(rune::Cursor::Pointer)
-        .role("button")
-        .label(if p.snap.paused {
-            "Play (k)"
-        } else {
-            "Pause (k)"
-        })
-        .child(
-            icon(
-                if p.snap.paused || p.snap.eof {
-                    &ic::PLAY
-                } else {
-                    &ic::PAUSE
-                },
-                24.0,
-            )
-            .color(Color::BLACK),
-        )
-        .on_press(|s: &mut App| s.player.toggle_pause());
+    let play = primary_button(app, "mini", 52.0, 24.0, white, Color::BLACK);
     let mut words = col().grow(1.0).shrink().min_w(0.0).gap(2.0).child(
         text(&now.media.title)
             .font(ty::BODY_STRONG)
@@ -842,31 +813,16 @@ pub fn mini_player(app: &App, w: f32) -> El {
         .backdrop_blur(30.0)
         .border(1.0, white.alpha(0.10))
         .child(top);
-    if now.error.is_some() {
-        // A failed item says so where the seek bar was, with the full player's retry, so the
-        // open sheet survives the recovery.
-        let t = &app.theme;
+    if let Some(err) = &now.error {
+        // A failed item says so where the seek bar was; Retry takes the play button's place,
+        // so the open sheet survives the recovery.
         c = c.child(
             row()
                 .key("mini-error")
                 .w_full()
                 .h(30.0)
-                .gap(8.0)
                 .center_y()
-                .child(icon(&ic::WARNING, 16.0).color(t.error))
-                .child(
-                    text("Couldn't play this")
-                        .font(ty::SMALL_STRONG)
-                        .color(white)
-                        .max_lines(1)
-                        .shrink(),
-                )
-                .child(spacer())
-                .child(
-                    widgets::button(t, "Try again", Some(&ic::REFRESH), Kind::Glass)
-                        .key("mini-retry")
-                        .on_press_tx(retry),
-                ),
+                .child(failed_status(app, err, true)),
         );
     } else if !live {
         c = c.child(seek_bar(app, w - 36.0));

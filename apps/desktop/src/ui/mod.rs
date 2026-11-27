@@ -10,6 +10,7 @@ pub mod movies;
 pub mod music;
 pub mod onboarding;
 pub mod profile;
+pub mod queue_row;
 pub mod search_view;
 pub mod settings;
 pub mod shelves;

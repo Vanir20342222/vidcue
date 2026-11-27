@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use rune::{Color, El, Live, ScrollPos, Tx, col, el, icon, row, spacer, text};
+use rune::{Color, El, Live, ScrollPos, col, el, row, spacer, text};
 use vidcue_core::{BrowseRequest, Media, MediaKind};
 
 use crate::app::{App, FeedRoute, Tab};
@@ -125,20 +125,53 @@ pub fn open_key(route: &FeedRoute) -> String {
     format!("shelf-open:{}", route.key())
 }
 
-/// Where each carousel is scrolled to, so the arrows can page it.
+/// Where each sideways strip is scrolled to and whether it overflows either way, so its ‹ ›
+/// arrows can page it and fade out at the ends. Every strip in the app keeps its pager here.
 #[derive(Default)]
-pub struct Offsets(RefCell<HashMap<String, Live<f32>>>);
+pub struct Offsets(RefCell<HashMap<String, Pager>>);
+
+/// One strip's scroll state, published as live values: the arrows read them without the view
+/// re-running as the strip scrolls.
+#[derive(Clone)]
+pub struct Pager {
+    pub offset: Live<f32>,
+    pub viewport: Live<f32>,
+    /// 1 while there is content before the visible part (the ‹ arrow shows), else 0.
+    pub back: Live<f32>,
+    /// 1 while there is content after the visible part (the › arrow shows), else 0.
+    pub fwd: Live<f32>,
+}
+
+impl Pager {
+    fn new() -> Self {
+        Self {
+            offset: Live::new(0.0),
+            viewport: Live::new(0.0),
+            back: Live::new(0.0),
+            fwd: Live::new(0.0),
+        }
+    }
+
+    /// The strip's scroll handler: keeps the offset and both ends' arrows current.
+    pub fn track(&self) -> impl Fn(ScrollPos) + 'static {
+        let p = self.clone();
+        move |at: ScrollPos| {
+            let (x, max) = (at.offset[0], at.max[0]);
+            p.offset.set(x);
+            p.viewport.set(at.viewport[0]);
+            p.back.set(if x > 1.0 { 1.0 } else { 0.0 });
+            p.fwd.set(if max - x > 1.0 { 1.0 } else { 0.0 });
+        }
+    }
+}
 
 impl Offsets {
-    fn live(&self, key: &str) -> Live<f32> {
+    pub fn pager(&self, key: &str) -> Pager {
         self.0
             .borrow_mut()
             .entry(key.to_owned())
-            .or_insert_with(|| Live::new(0.0))
+            .or_insert_with(Pager::new)
             .clone()
-    }
-    fn get(&self, key: &str) -> f32 {
-        self.0.borrow().get(key).map_or(0.0, |l| l.get())
     }
 }
 
@@ -180,27 +213,16 @@ fn heading(app: &App, route: &FeedRoute, shelf: &Shelf, scroll_key: &str, step: 
                 }),
         );
     }
-    for (glyph, label, dir) in [
-        (&ic::BACK, "Scroll back", -1.0f32),
-        (&ic::FORWARD, "Scroll on", 1.0),
-    ] {
-        let key = scroll_key.to_owned();
-        r = r.child(
-            el().size(34.0, 34.0)
-                .radius(17.0)
-                .center()
-                .border(1.0, t.border)
-                .hover(t.hover)
-                .press_scale(0.9)
-                .role("button")
-                .label(label)
-                .cursor(rune::Cursor::Pointer)
-                .on_press_tx(move |s: &mut App, tx: &mut Tx| {
-                    let at = s.shelf_offsets.get(&key);
-                    tx.scroll_to(key.clone(), (at + dir * step).max(0.0), 0.0);
-                })
-                .child(icon(glyph, 16.0).color(t.text)),
-        );
+    let pager = app.shelf_offsets.pager(scroll_key);
+    for dir in [-1.0f32, 1.0] {
+        r = r.child(widgets::pager_arrow(
+            app,
+            scroll_key,
+            &pager,
+            dir,
+            Some(step),
+            false,
+        ));
     }
     r
 }
@@ -215,7 +237,7 @@ pub fn shelf_row(app: &App, route: &FeedRoute, shelf: &Shelf, index: usize, widt
     } else {
         carousel(app, route, shelf, index, &siblings, inner)
     };
-    let live = app.shelf_offsets.live(&scroll_key);
+    let pager = app.shelf_offsets.pager(&scroll_key);
     col()
         .w_full()
         .pb(30.0)
@@ -228,9 +250,7 @@ pub fn shelf_row(app: &App, route: &FeedRoute, shelf: &Shelf, index: usize, widt
                 el().key(scroll_key)
                     .w_full()
                     .scroll_x()
-                    .on_scroll_offset(move |at: ScrollPos| {
-                        live.set(at.offset[0]);
-                    })
+                    .on_scroll_offset(pager.track())
                     .child(strip),
             ),
         )
@@ -384,7 +404,7 @@ pub fn skeleton_shelf(app: &App, index: usize, width: f32, songs: bool) -> El {
         .pb(30.0)
         .gap(14.0)
         .child(head)
-        .child(widgets::edge_strip(
+        .child(widgets::clip_strip(
             format!("shelf-skeleton-{index}"),
             strip,
         ))

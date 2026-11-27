@@ -39,14 +39,52 @@ pub fn is_video_search(route: &FeedRoute) -> bool {
     route.tab == Tab::Home && crate::feed::search_query(&route.request).is_some()
 }
 
-/// Thumbnail width of a result row for a page of `inner` width. Sized so three results fit
-/// in the first view at 1440×900 (and two at 1000×760) under the query and its filter chips.
+/// Thumbnail width of a result row for a page of `inner` width. Compact enough that four to
+/// five results fit in the first view at 1440×900 (three at 1000×760), so results can be
+/// compared at a glance.
 fn thumb_w(inner: f32) -> f32 {
-    (inner * 0.3).clamp(220.0, 320.0)
+    (inner * 0.24).clamp(200.0, 240.0)
 }
 
-/// Avatar size of a channel result.
+/// Avatar size of a channel result: large for a strong match (the channel you searched for),
+/// row-sized otherwise.
 const CHANNEL_AVATAR: f32 = 72.0;
+const CHANNEL_AVATAR_SMALL: f32 = 44.0;
+
+fn norm(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Whether a channel result is the channel the query names (exactly, or nearly: "kitchen
+/// atlas" for "Kitchen Atlas Official"), which earns it the large card at the top.
+pub fn strong_channel_match(query: &str, m: &Media) -> bool {
+    let (q, t) = (norm(query), norm(&m.title));
+    !q.is_empty() && (q == t || (t.starts_with(&q) && q.len() * 10 >= t.len() * 7))
+}
+
+/// Video results in the order they are shown: the strongest match leads. A channel only
+/// stays on top when it is the channel the query names; otherwise it moves below the first
+/// two playable results, as a compact row among them.
+pub fn order_results(query: &str, items: &[Media]) -> Vec<Media> {
+    let mut out = items.to_vec();
+    if let Some(first) = out.first()
+        && matches!(first.kind, MediaKind::Channel | MediaKind::Artist)
+        && !strong_channel_match(query, first)
+    {
+        let ch = out.remove(0);
+        let at = out
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| !matches!(m.kind, MediaKind::Channel | MediaKind::Artist))
+            .nth(1)
+            .map_or(out.len(), |(i, _)| i + 1);
+        out.insert(at, ch);
+    }
+    out
+}
 
 /// One video-search result row.
 pub fn result_row(
@@ -69,7 +107,12 @@ pub fn result_row(
     if round {
         // A channel: one compact row (avatar, name and count, then Follow right beside the
         // name) so it doesn't push the first playable results down the page.
-        let d = CHANNEL_AVATAR;
+        let strong = i == 0 && query_of(route).is_some_and(|q| strong_channel_match(&q, m));
+        let d = if strong {
+            CHANNEL_AVATAR
+        } else {
+            CHANNEL_AVATAR_SMALL
+        };
         let url = if m.channel_thumbnail.is_empty() {
             thumb_url(m, Size::AVATAR)
         } else {
@@ -89,7 +132,7 @@ pub fn result_row(
             ),
             None => av.child(
                 text(m.title.chars().take(1).collect::<String>().to_uppercase())
-                    .font(ty::H1)
+                    .font(if strong { ty::H1 } else { ty::H3 })
                     .color(t.accent),
             ),
         };
@@ -108,7 +151,12 @@ pub fn result_row(
             .min_w(0.0)
             .max_w((inner * 0.5).max(260.0))
             .gap(4.0)
-            .child(text(&m.title).font(ty::H3).color(t.text).max_lines(1));
+            .child(
+                text(&m.title)
+                    .font(if strong { ty::H3 } else { ty::BODY_STRONG })
+                    .color(t.text)
+                    .max_lines(1),
+            );
         if !meta.is_empty() {
             words = words.child(
                 text(meta.join("  ·  "))
@@ -121,15 +169,15 @@ pub fn result_row(
             .key(key)
             .w_full()
             .px(sz::PAGE_PAD - 10.0)
-            .pb(8.0)
+            .pb(if strong { 8.0 } else { 2.0 })
             .gap(8.0)
             .center_y()
             .child(
                 row()
                     .shrink()
                     .min_w(0.0)
-                    .padding(10.0)
-                    .gap(18.0)
+                    .padding(if strong { 10.0 } else { 8.0 })
+                    .gap(if strong { 18.0 } else { 14.0 })
                     .center_y()
                     .radius(sz::R_CARD)
                     .hover(t.hover)
@@ -147,7 +195,7 @@ pub fn result_row(
                         t,
                         if following { "Following" } else { "Follow" },
                         Some(if following { &ic::CHECK } else { &ic::PLUS }),
-                        if following {
+                        if following || !strong {
                             Kind::Secondary
                         } else {
                             Kind::Primary
@@ -223,41 +271,23 @@ pub fn result_row(
     {
         stats.push(age);
     }
+    // Title (two lines), then one meta line (channel · views · age), then a one-line
+    // snippet: a compact row, so four or five results compare in the first view.
+    if !m.creator.is_empty() {
+        stats.insert(0, m.creator.clone());
+    }
     let mut words = col()
         .grow(1.0)
         .shrink()
         .min_w(0.0)
-        .gap(6.0)
-        .pt(2.0)
+        .gap(5.0)
         .child(text(&m.title).font(ty::H3).color(t.text).max_lines(2));
     if !stats.is_empty() {
-        words = words.child(text(stats.join(" · ")).font(ty::SMALL).color(t.muted));
-    }
-    if !m.creator.is_empty() {
-        let initial: String = m.creator.chars().take(1).collect::<String>().to_uppercase();
-        let face = match Some(m.channel_thumbnail.as_str())
-            .filter(|u| !u.is_empty())
-            .and_then(|u| app.images.get(u, Size::AVATAR))
-        {
-            Some(img) => el()
-                .size(24.0, 24.0)
-                .radius(12.0)
-                .clip_rounded(12.0)
-                .pixels_fit(img.pixels(), SurfaceFit::Fill),
-            None => el()
-                .size(24.0, 24.0)
-                .radius(12.0)
-                .fill(t.accent_soft)
-                .center()
-                .child(text(initial).font(ty::BADGE).color(t.accent)),
-        };
         words = words.child(
-            row()
-                .gap(8.0)
-                .pt(4.0)
-                .center_y()
-                .child(face)
-                .child(text(&m.creator).font(ty::SMALL).color(t.muted).max_lines(1)),
+            text(stats.join(" · "))
+                .font(ty::SMALL)
+                .color(t.muted)
+                .max_lines(1),
         );
     }
     if !m.description.is_empty() {
@@ -265,7 +295,7 @@ pub fn result_row(
             text(&m.description)
                 .font(ty::SMALL)
                 .color(t.faint)
-                .max_lines(2)
+                .max_lines(1)
                 .pt(2.0),
         );
     }
@@ -288,8 +318,8 @@ pub fn result_row(
         row()
             .key(key)
             .w_full()
-            .padding(10.0)
-            .gap(20.0)
+            .padding(8.0)
+            .gap(18.0)
             .items_start()
             .radius(sz::R_CARD)
             .hover(t.hover)

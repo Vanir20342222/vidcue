@@ -489,16 +489,21 @@ fn now_playing_panel_collapses_and_the_chevron_closes_the_player() {
         rt.find("np-panel").is_some(),
         "Up next shows beside the song"
     );
-    let toggle = rt.find("np-side-toggle").expect("the panel toggle");
-    click(&mut rt, "np-side-toggle");
+    // One control shows and hides the panel: the labelled "Up next" by the transport.
+    assert!(
+        rt.find("np-side-toggle").is_none(),
+        "no second panel toggle"
+    );
+    let toggle = rt.find("np-up-next").expect("the panel toggle");
+    click(&mut rt, "np-up-next");
     assert!(rt.state.player.side_hidden);
     assert!(rt.find("np-panel").is_none(), "the panel folds away");
+    let moved = rt.find("np-up-next").expect("the toggle stays");
     assert_eq!(
-        rt.find("np-side-toggle"),
-        Some(toggle),
-        "the toggle stays put when the panel hides"
+        moved.1, toggle.1,
+        "the toggle keeps its height when the panel hides"
     );
-    click(&mut rt, "np-side-toggle");
+    click(&mut rt, "np-up-next");
     assert!(
         !rt.state.player.side_hidden,
         "the same toggle brings it back"
@@ -511,7 +516,8 @@ fn now_playing_panel_collapses_and_the_chevron_closes_the_player() {
 fn video_up_next_column_collapses_to_give_the_video_the_width() {
     let mut rt = runtime(Some("watch"));
     let narrow_stage = rect_of(&rt, "stage");
-    let control = rect_of(&rt, "watch-up-next");
+    // The column is on screen, so the actions row doesn't repeat it with an Up next control.
+    assert!(rt.find("watch-up-next").is_none());
     click(&mut rt, "np-hide");
     assert!(rt.state.player.side_hidden);
     assert!(rt.find("np-panel").is_none());
@@ -529,7 +535,7 @@ fn video_up_next_column_collapses_to_give_the_video_the_width() {
         (mid - (page[0] + page[2] / 2.0)).abs() < 2.0,
         "the video recentres across the page"
     );
-    assert_eq!(rect_of(&rt, "watch-up-next")[3], control[3]);
+    // With the column hidden, the labelled control joins the actions row and brings it back.
     click(&mut rt, "watch-up-next");
     assert!(
         !rt.state.player.side_hidden,
@@ -598,6 +604,59 @@ fn queue_shows_a_deliberate_repeat_of_the_playing_item() {
 }
 
 #[test]
+fn a_repeated_queue_entry_is_its_own_row_not_the_playing_one() {
+    let mut rt = runtime(Some("song-queue"));
+    let now = rt.state.player.now.clone().unwrap();
+    // Put the scene's queue into the engine, then queue the playing song twice more: once it
+    // plays, each copy is a separate entry.
+    rt.update(|s, _| {
+        if let Some(n) = &mut s.player.now {
+            n.committed = true;
+        }
+    });
+    let items = std::mem::take(&mut rt.state.player.queue);
+    for m in items.iter().chain([&now.media, &now.media]) {
+        rt.state.enqueue(m);
+        settle(&mut rt);
+    }
+    let len = rt.state.player.queue.len();
+    let (a, b) = (len - 2, len - 1);
+    for i in [a, b] {
+        assert!(
+            rt.find(&format!("q-{i}")).is_some(),
+            "entry {i} has its own row"
+        );
+        assert!(
+            rt.find(&format!("q-{i}-grip")).is_some(),
+            "and its own handle"
+        );
+    }
+    // Neither copy is styled as playing just because it shares the playing song's link.
+    let accent = rt.state.theme.accent;
+    let playing_titles = rt
+        .elements()
+        .into_iter()
+        .filter(|e| {
+            e.text.as_deref() == Some(now.media.title.as_str()) && e.text_color == Some(accent)
+        })
+        .count();
+    assert_eq!(
+        playing_titles, 0,
+        "repeats aren't marked as the playing entry"
+    );
+    // Each copy's menu addresses that entry: removing the last leaves the other.
+    click(&mut rt, &format!("q-{b}-more"));
+    click_where(&mut rt, "Remove from queue", |e| {
+        e.text.as_deref() == Some("Remove from queue")
+    });
+    assert_eq!(rt.state.player.queue.len(), len - 1);
+    assert_eq!(
+        rt.state.player.queue[a].url, now.media.url,
+        "the other copy stays"
+    );
+}
+
+#[test]
 fn a_failed_song_offers_try_again_in_the_capsule_and_the_compact_player() {
     // The offline test engine can't resolve, so a retry fails again with its own message:
     // that new message is the evidence the retry ran, in place, without leaving the page.
@@ -659,29 +718,20 @@ fn now_playing_controls_stay_put_across_styles_and_the_panel() {
             assert_eq!(&rect_of(&rt, k), r, "{k} moved in the {style} style");
         }
     }
-    // Lyrics widen the panel for long lines: the block moves aside but keeps its size and
-    // height, so nothing in it jumps vertically or rescales.
+    // One fixed split: Lyrics use the same panel as Up next, so switching tabs moves nothing.
+    let panel = rect_of(&rt, "np-panel");
     click(&mut rt, "np-tab-Lyrics");
     assert!(rt.state.prefs.show_lyrics);
     for (k, r) in anchors.iter().zip(&first) {
-        let now = rect_of(&rt, k);
-        assert_eq!(
-            [now[1], now[2], now[3]],
-            [r[1], r[2], r[3]],
-            "{k} resized or lifted with lyrics on"
-        );
+        assert_eq!(&rect_of(&rt, k), r, "{k} moved when Lyrics opened");
     }
-    let up_next_w = {
-        click(&mut rt, "np-tab-Up next");
-        rect_of(&rt, "np-panel")[2]
-    };
-    click(&mut rt, "np-tab-Lyrics");
-    assert!(
-        rect_of(&rt, "np-panel")[2] > up_next_w + 100.0,
-        "the lyrics panel is wider than Up next"
+    assert_eq!(
+        rect_of(&rt, "np-panel"),
+        panel,
+        "Lyrics share Up next's panel"
     );
     // Hiding the panel recentres the block sideways but never resizes or lifts it.
-    click(&mut rt, "np-side-toggle");
+    click(&mut rt, "np-up-next");
     let play = rect_of(&rt, "music-play");
     assert_eq!(play[1], first[0][1], "the transport keeps its height");
     assert_eq!(play[2], first[0][2]);
@@ -706,14 +756,25 @@ fn up_next_queue_rows_reorder_and_remove_with_undo() {
     }
     let before = urls(&rt);
     assert_eq!(before.len(), 3, "the engine holds the queue");
-    click(&mut rt, "q-1-up");
+    assert!(
+        rt.find("q-1-up").is_none(),
+        "no ▲▼ chevrons: drag or the menu"
+    );
+    assert!(
+        rt.find("q-1-grip").is_some(),
+        "queued rows have a drag handle"
+    );
+    click(&mut rt, "q-1-more");
+    click_where(&mut rt, "Move up", |e| e.text.as_deref() == Some("Move up"));
     assert_eq!(
         urls(&rt),
         vec![before[1].clone(), before[0].clone(), before[2].clone()],
-        "the visible move button reorders the queue"
+        "the row's menu reorders the queue"
     );
     click(&mut rt, "q-2-more");
-    click(&mut rt, "np-qmenu-Remove from queue");
+    click_where(&mut rt, "Remove from queue", |e| {
+        e.text.as_deref() == Some("Remove from queue")
+    });
     assert_eq!(rt.state.player.queue.len(), 2, "Remove drops the row");
     assert!(text_present(&rt, "Undo"), "removal offers Undo");
     click_where(&mut rt, "Undo", |e| e.text.as_deref() == Some("Undo"));
@@ -1047,7 +1108,10 @@ fn the_capsule_queue_button_opens_up_next_and_up_next_shows_each_item_once() {
         rt.find("np-now-row").is_some(),
         "the playing item is pinned on top"
     );
-    assert!(rt.find("q-0-up").is_some(), "queued rows reorder in place");
+    assert!(
+        rt.find("q-0-grip").is_some(),
+        "queued rows reorder in place"
+    );
     assert!(rt.find("qq-full").is_some(), "one way on to the full queue");
     // The overflow no longer repeats the queue page.
     press(&mut rt, Key::Escape);
@@ -1136,7 +1200,6 @@ fn the_sung_line_rests_at_forty_percent_of_the_lyrics_viewport() {
 fn a_feed_footer_shows_exactly_one_paging_state_through_every_change() {
     use crate::feed::Footer;
     let mut rt = runtime(Some("radio"));
-    let key = FeedRoute::root(Tab::Radio).key();
     // Footer states drawn this frame (not still fading out from the last one).
     let shown = |rt: &Runtime<App>| -> Vec<String> {
         rt.elements()
@@ -1146,6 +1209,31 @@ fn a_feed_footer_shows_exactly_one_paging_state_through_every_change() {
             .filter(|k| k.starts_with("feed-footer-") && k != "feed-footer-slot")
             .collect()
     };
+    // A fixed catalog (the station list) simply ends: no "caught up" line under it.
+    assert_eq!(
+        shown(&rt),
+        vec!["feed-footer-Hidden".to_owned()],
+        "a fixed catalog ends quietly"
+    );
+    // The same stations as a genre feed, which pages: its end says so.
+    let tag = FeedRoute {
+        tab: Tab::Radio,
+        request: vidcue_core::BrowseRequest::RadioTag("jazz".into()),
+        title: "Jazz".into(),
+    };
+    let key = tag.key();
+    rt.update(|s, _| {
+        let page = s
+            .feeds
+            .pages
+            .remove(&FeedRoute::root(Tab::Radio).key())
+            .expect("radio page");
+        s.feeds.pages.insert(tag.key(), page);
+        s.route = Route::Feed(tag.clone());
+    });
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
     assert_eq!(shown(&rt), vec!["feed-footer-CaughtUp".to_owned()]);
     let steps: [(&str, fn(&mut crate::feed::FeedState)); 4] = [
         ("LoadingMore", |p| p.loading_more = true),
@@ -1179,5 +1267,58 @@ fn a_feed_footer_shows_exactly_one_paging_state_through_every_change() {
             };
             assert_eq!(rt.state.feeds.pages[&key].footer(), expect);
         }
+    }
+}
+
+#[test]
+fn movies_follow_the_catalog_template_and_tmdb_id_lives_in_the_overflow() {
+    // Browsing opens on the backdrop hero, with no page title or inline TMDB form.
+    let mut rt = runtime(Some("movies"));
+    assert!(rt.find("movies-hero").is_some(), "the hero leads the page");
+    assert!(
+        rt.find("mv-id-toggle").is_none() && rt.find("mv-id-panel").is_none(),
+        "no TMDB ID control in the main flow"
+    );
+    assert!(
+        rt.find("movies-hero-poster").is_none(),
+        "the hero doesn't repeat the poster"
+    );
+    // "…" offers "Open by TMDB ID…", which opens a dialog that closes again.
+    click(&mut rt, "mv-more");
+    assert!(rt.state.menu.is_some(), "the overflow menu opens");
+    click(&mut rt, "menu-0");
+    assert!(rt.state.movies.id_open, "the TMDB ID dialog opens");
+    assert!(rt.find("mv-id-panel").is_some());
+    click(&mut rt, "mv-id-close");
+    assert!(!rt.state.movies.id_open, "and closes");
+
+    // Results: the query is the page title, type chips filter in place, and there is no
+    // page-level "back to browsing" (Back and the sidebar leave).
+    let mut rt = runtime(Some("movies-search"));
+    assert!(text_present(&rt, "night"), "the query titles the page");
+    assert!(rt.find("mv-search-clear").is_none());
+    assert!(rt.find("mv-search-filters").is_some());
+    let all = rt.state.movies.results.len();
+    let films = rt.state.movies.results.iter().filter(|t| !t.tv).count();
+    click(&mut rt, "mv-filter-Films");
+    assert_eq!(rt.state.movies.kind, 1);
+    let cards = rt
+        .elements()
+        .iter()
+        .filter(|e| {
+            e.key
+                .as_deref()
+                .is_some_and(|k| k.starts_with("mv-results-") && !k.ends_with("-art"))
+                && e.opacity > 0.01
+                && !e.exiting
+        })
+        .count();
+    assert_eq!(cards, films, "Films shows only films ({films} of {all})");
+    click(&mut rt, "mv-filter-Series");
+    if films == all {
+        assert!(
+            text_present(&rt, "No series found for “night”."),
+            "an empty filter says so"
+        );
     }
 }
