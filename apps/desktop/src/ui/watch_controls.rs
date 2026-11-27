@@ -205,12 +205,40 @@ pub fn spinner_sized(c: Color, d: f32) -> El {
         )
 }
 
+/// Over the video while playback is blocked: what went wrong in plain words, then the one
+/// labelled Retry (and Next when there is somewhere to go). It stays up until playback
+/// recovers; it never hides with the controls.
 fn error_card(app: &App, msg: &str) -> El {
-    col()
+    let reason = crate::ui::music::failure_reason(msg);
+    let mut actions = row().key("watch-recover").gap(10.0).center_y().child(
+        crate::ui::widgets::button(
+            &app.theme,
+            "Retry",
+            Some(&ic::REFRESH),
+            crate::ui::widgets::Kind::Primary,
+        )
+        .key("watch-retry")
+        .on_press_tx(crate::ui::music::retry),
+    );
+    if crate::ui::music::has_next(app) {
+        actions = actions.child(
+            crate::ui::widgets::button(
+                &app.theme,
+                "Next",
+                Some(&ic::NEXT),
+                crate::ui::widgets::Kind::Glass,
+            )
+            .key("watch-recover-next")
+            .on_press(|s: &mut App| session::next(s, false)),
+        );
+    }
+    let mut c = col()
+        .key("watch-error")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .center()
         .gap(12.0)
         .px(40.0)
+        .fill(Color::BLACK.alpha(0.35))
         .child(
             el().size(56.0, 56.0)
                 .radius(28.0)
@@ -219,34 +247,23 @@ fn error_card(app: &App, msg: &str) -> El {
                 .child(icon(&ic::WARNING, 26.0).color(app.theme.error)),
         )
         .child(
-            text("This can't play right now")
+            text(reason.unwrap_or("Couldn't play this"))
                 .font(ty::H3)
                 .color(Color::WHITE),
-        )
-        .child(
+        );
+    // The engine's own words only when they add something the plain reason doesn't.
+    if reason.is_none() && !msg.trim().is_empty() {
+        c = c.child(
             text(msg)
                 .font(ty::SMALL)
-                .color(Color::WHITE.alpha(0.75))
+                .color(Color::WHITE.alpha(0.7))
                 .max_w(520.0)
                 .wrap()
                 .align(Align::Center)
-                .max_lines(4),
-        )
-        .child(
-            crate::ui::widgets::button(
-                &app.theme,
-                "Try again",
-                Some(&ic::REFRESH),
-                crate::ui::widgets::Kind::Glass,
-            )
-            .on_press_tx(|s: &mut App, tx: &mut Tx| {
-                if let Some(n) = &mut s.player.now {
-                    n.error = None;
-                    n.renewed = false;
-                }
-                session::retry(s, tx)
-            }),
-        )
+                .max_lines(2),
+        );
+    }
+    c.child(actions.pt(4.0))
 }
 
 fn controls(app: &App, cx: &mut Cx<App>, w: f32, h: f32) -> El {
@@ -262,9 +279,14 @@ fn controls(app: &App, cx: &mut Cx<App>, w: f32, h: f32) -> El {
     // The same primary slot as every player: Retry once the item failed, a spinner while it
     // loads, otherwise play/pause.
     let play = match crate::ui::music::primary_state(app) {
-        crate::ui::music::Primary::Retry => overlay_button(&ic::REFRESH, "Try again", 44.0)
-            .key("ctl-retry")
-            .on_press_tx(crate::ui::music::retry),
+        // The card over the video holds the one Retry; the bar's slot rests, dimmed.
+        crate::ui::music::Primary::Retry => el()
+            .key("ctl-play")
+            .size(44.0, 44.0)
+            .center()
+            .label("Can't play")
+            .opacity(0.35)
+            .child(icon(&ic::PLAY, 22.0).color(Color::WHITE)),
         crate::ui::music::Primary::Loading => el()
             .key("ctl-play")
             .size(44.0, 44.0)

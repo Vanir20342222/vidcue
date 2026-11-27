@@ -98,6 +98,13 @@ pub(super) fn body(app: &App, inner: f32) -> El {
         .filter(|(_, m)| shown(m))
         .collect();
     let context: Vec<&Media> = context.iter().filter(|m| shown(m)).collect();
+    // What plays after the current item: the manual queue first; otherwise the rest of the
+    // list, or (autoplay picks) only while Autoplay is on.
+    let related = app.player.context["related"].as_bool().unwrap_or(false);
+    let queue_next = !app.player.visible_queue().is_empty();
+    let context_next = !queue_next
+        && !app.player.context_items().is_empty()
+        && (!related || app.config.autoplay_related);
     if filtering && queued.is_empty() && context.is_empty() {
         return page.child(widgets::empty_state(
             t,
@@ -107,7 +114,10 @@ pub(super) fn body(app: &App, inner: f32) -> El {
         ));
     }
     if !filtering || !queued.is_empty() {
-        page = page.child(next_heading(app, queued.len(), inner));
+        page = page.child(next_heading(app, queued.len(), inner, queue_next));
+        if app.scratch.contains_key(CONFIRM_KEY) && !app.player.queue.is_empty() {
+            page = page.child(confirm_clear(app, queued.len(), inner));
+        }
     }
     if queue.is_empty() {
         page = page.child(
@@ -133,14 +143,16 @@ pub(super) fn body(app: &App, inner: f32) -> El {
                         .fill(t.hairline),
                 ),
             )
-            .child(
+            .child(with_marker(
+                t,
                 section_title(
                     t,
                     &context_heading(app),
                     Some(plural(context.len(), "item")),
                 )
                 .w(super::column_box(super::list_width(inner))),
-            );
+                context_next,
+            ));
         let mut rows = rows_box(inner);
         for (n, m) in context.into_iter().enumerate() {
             rows = rows.child(presence(queue_row(
@@ -200,33 +212,128 @@ fn entry_row(app: &App, i: usize, m: &Media) -> El {
     })
 }
 
-/// "Next in queue" with its count, and Clear on the section it empties. Clear takes the whole
-/// manual queue, also what a filter hides; its tooltip says so while a filter is on.
-fn next_heading(app: &App, shown: usize, inner: f32) -> El {
+/// While Clear's confirmation shows (in `App::scratch`, so leaving the page drops it).
+const CONFIRM_KEY: &str = "queue-clear-confirm";
+
+/// A small "Plays next" pill after a section's heading: which section supplies the next item.
+fn with_marker(t: &crate::theme::Theme, heading: El, on: bool) -> El {
+    if !on {
+        return heading;
+    }
+    heading.child(
+        rune::row()
+            .key("queue-plays-next")
+            .h(22.0)
+            .px(9.0)
+            .gap(5.0)
+            .center_y()
+            .radius(sz::R_PILL)
+            .fill(t.accent_soft)
+            .child(rune::icon(&ic::PLAY, 10.0).color(t.accent))
+            .child(text("Plays next").font(ty::LABEL).color(t.accent)),
+    )
+}
+
+/// The page's own Autoplay switch: the same setting as the player's Up next footer and the
+/// capsule's quick queue, so the full page shows what decides the tail.
+pub(super) fn autoplay_switch(app: &App) -> El {
+    let t = &app.theme;
+    let on = app.config.autoplay_related;
+    rune::row()
+        .key("queue-autoplay")
+        .gap(8.0)
+        .center_y()
+        .help("Play suggested items when the queue and the list run out")
+        .child(
+            text("Autoplay")
+                .font(ty::SMALL_STRONG)
+                .color(if on { t.text } else { t.muted }),
+        )
+        .child(
+            widgets::switch(t, "queue-autoplay-switch", on)
+                .on_press(move |s: &mut App| s.edit_config(|c| c.autoplay_related = !on)),
+        )
+}
+
+/// "Next in queue" with its count, and Clear on the section it empties. Clear asks first,
+/// saying how many it takes (and how many of those a filter hides), then offers Undo.
+fn next_heading(app: &App, shown: usize, inner: f32, plays_next: bool) -> El {
     let t = &app.theme;
     let total = app.player.queue.len();
     // The heading spans the table, so Clear sits over the rows it empties.
-    let mut heading = section_title(
+    let mut heading = with_marker(
         t,
-        "Next in queue",
-        (shown > 0).then(|| plural(shown, "item")),
-    )
-    .w(super::column_box(super::list_width(inner)));
+        section_title(
+            t,
+            "Next in queue",
+            (shown > 0).then(|| plural(shown, "item")),
+        )
+        .w(super::column_box(super::list_width(inner))),
+        plays_next,
+    );
     if total > 0 {
-        // One label in every state; with a filter on, the tooltip says it takes everything.
         let label = queue_row::clear_label(total);
         heading = heading.child(el().grow(1.0)).child(
             widgets::button(t, &label, Some(&ic::TRASH), widgets::Kind::Ghost)
                 .key("queue-clear")
-                .help(if app.page_filter.is_empty() {
-                    "Remove everything you queued (Now playing and the list keep going)"
-                } else {
-                    "Remove everything you queued, including items the filter hides"
-                })
-                .on_press(clear),
+                .on_press(|s: &mut App| {
+                    if s.scratch.remove(CONFIRM_KEY).is_none() {
+                        s.scratch.insert(CONFIRM_KEY.into(), String::new());
+                    }
+                }),
         );
     }
     heading
+}
+
+/// Clear's confirmation, under the heading: the scope in words before anything goes.
+fn confirm_clear(app: &App, shown: usize, inner: f32) -> El {
+    let t = &app.theme;
+    let total = app.player.queue.len();
+    let hidden = total.saturating_sub(shown);
+    let mut words = format!("Clear all {}?", plural(total, "queued item"));
+    if !app.page_filter.is_empty() && hidden > 0 {
+        words = format!(
+            "Clear all {}, including {} hidden by the filter?",
+            plural(total, "queued item"),
+            hidden
+        );
+    }
+    el().w_full().px(sz::PAGE_PAD).pb(8.0).child(
+        rune::row()
+            .key("queue-clear-confirm")
+            .w(super::list_width(inner) - 20.0)
+            .px(14.0)
+            .py(10.0)
+            .gap(10.0)
+            .center_y()
+            .radius(sz::R_MD)
+            .fill(t.raised)
+            .border(1.0, t.border)
+            .child(rune::icon(&ic::TRASH, 16.0).color(t.error))
+            .child(
+                text(words)
+                    .font(ty::BODY_STRONG)
+                    .color(t.text)
+                    .grow(1.0)
+                    .shrink(),
+            )
+            .child(
+                widgets::button(t, "Cancel", None, widgets::Kind::Ghost)
+                    .key("queue-clear-cancel")
+                    .on_press(|s: &mut App| {
+                        s.scratch.remove(CONFIRM_KEY);
+                    }),
+            )
+            .child(
+                widgets::button(t, "Clear", Some(&ic::TRASH), widgets::Kind::Danger)
+                    .key("queue-clear-go")
+                    .on_press(|s: &mut App| {
+                        s.scratch.remove(CONFIRM_KEY);
+                        clear(s);
+                    }),
+            ),
+    )
 }
 
 /// Empties the manual queue, last item first, one engine call at a time so each index and

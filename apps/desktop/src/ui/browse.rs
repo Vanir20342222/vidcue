@@ -99,6 +99,21 @@ pub fn view(app: &App, cx: &mut Cx<App>, route: &FeedRoute) -> El {
                     .cloned()
                     .collect()
             }
+            // Radio's grid leaves out the stations already in "Your stations" above it, so
+            // each saved station shows once.
+            None if route.tab == Tab::Radio && is_front(route) => {
+                let saved: std::collections::HashSet<String> = app
+                    .feeds
+                    .get(&favorites_route())
+                    .map(|f| f.items.iter().map(|m| m.url.clone()).collect())
+                    .unwrap_or_default();
+                state
+                    .items
+                    .iter()
+                    .filter(|m| !saved.contains(&m.url))
+                    .cloned()
+                    .collect()
+            }
             // Video results lead with the strongest match: a channel only tops the list
             // when it is the one the query names.
             None if crate::ui::search_view::is_video_search(route) => {
@@ -938,7 +953,7 @@ fn radio_genre(app: &App, route: &FeedRoute) -> Option<String> {
         .flatten()
 }
 
-/// Radio's one filter row, at the top of the page: All, Saved, then the commonest genres
+/// Radio's one filter row, at the top of the page: All, then the commonest genres
 /// among the channels (they narrow the station grid in place), then pinned countries, with
 /// Refresh at the end. The row also asks for the saved stations once it shows, so the strip
 /// of saved stations under it fills in on the first visit.
@@ -983,15 +998,6 @@ fn radio_chips(app: &App, route: &FeedRoute) -> El {
                     s.scratch.remove(GENRE_KEY);
                     go_front(s);
                 }),
-        )
-        .child(
-            chip(t, "Saved", route.request == BrowseRequest::Favorites)
-                .key("chip-saved")
-                .on_press(|s: &mut App| {
-                    let saved = favorites_route();
-                    s.route = Route::Feed(saved.clone());
-                    feed::ensure(s, &saved, false);
-                }),
         );
     if counts.len() >= 2 {
         for (g, _) in counts.into_iter().take(8) {
@@ -1035,8 +1041,8 @@ fn radio_chips(app: &App, route: &FeedRoute) -> El {
 
 /// The stations you saved, as a row of square art cards (the station card the grid below
 /// uses, so the playing one carries the same equaliser and "Playing" badge), like YouTube
-/// Music's "Listen again". The strip pages with ‹ › when there are more than fit; "Saved" in
-/// the filter row opens them all.
+/// Music's "Listen again". The strip pages with ‹ › when there are more than fit; it is the
+/// one place saved stations show (the grid below leaves them out).
 fn saved_strip(app: &App, route: &FeedRoute, items: &[Media], width: f32) -> El {
     let t = &app.theme;
     let sib = Rc::new(items.to_vec());
@@ -1203,9 +1209,6 @@ fn collection_parts(
     if total > 0 {
         meta.push_str(&format!(" · {}", human_duration(total)));
     }
-    if state.continuation.is_some() {
-        meta.push_str(" · more available");
-    }
     let creator = first.map(|m| m.creator.clone()).unwrap_or_default();
     // The kind leads the meta line instead of sitting above the title as a label.
     let kind = if square { "Collection" } else { "Playlist" };
@@ -1223,14 +1226,40 @@ fn collection_parts(
         button(t, "Shuffle", Some(&ic::SHUFFLE), Kind::Secondary).on_press(move |s: &mut App| {
             crate::player::actions::play_all(s, r2.tab, r2.request.clone(), &items2, true)
         });
+    // One row: Play is the only primary; Follow (channels) keeps its label; the rest are
+    // equal round secondary pills, ending with ⋮.
+    let link = collection_url(route);
+    let more_key = format!("coll-more-{}", route.key().len());
+    let more_items = vec![
+        crate::app::MenuItem {
+            label: "Copy link".into(),
+            icon: Some(&ic::LINK),
+            action: crate::app::MenuAction::CopyLink(link.clone()),
+            checked: false,
+        },
+        crate::app::MenuItem {
+            label: "Open in browser".into(),
+            icon: Some(&ic::EXTERNAL),
+            action: crate::app::MenuAction::OpenInBrowser(link),
+            checked: false,
+        },
+    ];
     let extras = vec![
-        widgets::icon_button(t, &ic::DOWNLOAD, "Download all", 38.0)
-            .on_press(move |s: &mut App| crate::downloads::add_collection(s, &r3)),
-        widgets::icon_button(t, &ic::QUEUE, "Add all to queue", 38.0).on_press({
-            let r = route.clone();
-            move |s: &mut App| crate::downloads::enqueue_collection(s, &r)
-        }),
         follow_button(app, route, &title, first),
+        widgets::icon_pill(t, &ic::QUEUE, "Add all to queue")
+            .key("coll-queue")
+            .on_press({
+                let r = route.clone();
+                move |s: &mut App| crate::downloads::enqueue_collection(s, &r)
+            }),
+        widgets::icon_pill(t, &ic::DOWNLOAD, "Download all")
+            .key("coll-download")
+            .on_press(move |s: &mut App| crate::downloads::add_collection(s, &r3)),
+        widgets::icon_pill(t, &ic::MORE, "More")
+            .key(more_key.clone())
+            .on_press(move |s: &mut App| {
+                widgets::open_menu(s, more_key.clone(), more_items.clone())
+            }),
     ];
     let swatch = first.and_then(|m| app.images.swatch(&thumb_url(m, size)));
     CollectionParts {
@@ -1314,13 +1343,35 @@ fn collection_side(app: &App, route: &FeedRoute, state: &FeedState) -> El {
         .child(text(&p.meta).font(ty::BODY).color(t.muted).max_lines(2))
         .child(
             row()
-                .gap(10.0)
+                .gap(8.0)
                 .pt(6.0)
                 .center_y()
                 .child(p.play)
-                .child(p.shuffle),
+                .child(p.shuffle)
+                .children(p.extras),
         )
-        .child(row().gap(6.0).center_y().children(p.extras))
+}
+
+/// A web link for a collection page: playlists, albums and channels by their id.
+pub(crate) fn collection_url(route: &FeedRoute) -> String {
+    let BrowseRequest::Collection(id) = &route.request else {
+        return String::new();
+    };
+    if id.starts_with("http") {
+        id.clone()
+    } else if is_channel_id(id) {
+        format!("https://www.youtube.com/channel/{id}")
+    } else if id.starts_with("MPRE") || id.starts_with("MPLA") {
+        format!("https://music.youtube.com/browse/{id}")
+    } else {
+        let list = id.strip_prefix("VL").unwrap_or(id);
+        let host = if route.tab == Tab::Music {
+            "music.youtube.com"
+        } else {
+            "www.youtube.com"
+        };
+        format!("https://{host}/playlist?list={list}")
+    }
 }
 
 /// Follow or unfollow a channel page (kept in the engine's library and synced).
@@ -1341,11 +1392,8 @@ pub fn follow_button(app: &App, route: &FeedRoute, title: &str, first: Option<&M
         t,
         if following { "Following" } else { "Follow" },
         Some(if following { &ic::CHECK } else { &ic::PLUS }),
-        if following {
-            Kind::Secondary
-        } else {
-            Kind::Primary
-        },
+        // Play is a page's one primary action; Follow sits with the secondaries.
+        Kind::Secondary,
     )
     .key("follow-channel")
     .on_press(move |s: &mut App| crate::ui::library_local::toggle_follow(s, &id, &title, &thumb))

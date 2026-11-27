@@ -17,6 +17,15 @@ use crate::ui::widgets;
 
 /// Every queue row is this tall, so a drag moves by whole rows.
 pub const ROW_H: f32 = 68.0;
+/// The artwork-led rows' height ([`Opts::wide`]).
+pub const WIDE_ROW_H: f32 = 102.0;
+/// The artwork-led rows' thumbnail.
+const WIDE_ART: (f32, f32) = (160.0, 90.0);
+
+/// How tall rows drawn with `opts` are.
+pub fn row_h(opts: &Opts) -> f32 {
+    if opts.wide { WIDE_ROW_H } else { ROW_H }
+}
 
 /// Scratch key: the row being dragged, as `prefix|index|dy`.
 const DRAG_KEY: &str = "qrow-drag";
@@ -41,6 +50,9 @@ pub struct Opts<'a> {
     pub dim: bool,
     /// Over Now Playing's artwork wash rather than a page or popover.
     pub on_glass: bool,
+    /// Artwork-led, as YouTube's up-next column: a 160 × 90 thumbnail, two title lines and
+    /// "channel · views" on one line. The drag handle sits on the artwork.
+    pub wide: bool,
 }
 
 impl Default for Opts<'_> {
@@ -51,6 +63,7 @@ impl Default for Opts<'_> {
             playing: false,
             dim: false,
             on_glass: false,
+            wide: false,
         }
     }
 }
@@ -73,24 +86,40 @@ pub fn queue_row(app: &App, entry: Option<usize>, m: &Media, opts: Opts) -> El {
         m.kind,
         MediaKind::Song | MediaKind::Album | MediaKind::Station | MediaKind::Artist
     );
-    let (aw, ah) = if square { (52.0, 52.0) } else { (92.0, 52.0) };
+    let wide = opts.wide;
+    let (aw, ah) = if wide {
+        WIDE_ART
+    } else if square {
+        (52.0, 52.0)
+    } else {
+        (92.0, 52.0)
+    };
     let size = if square { Size::SQUARE } else { Size::CARD };
+    let radius = if wide { sz::R_MD } else { sz::R_SM };
     let mut art = el()
         .w(aw)
         .h(ah)
-        .radius(sz::R_SM)
-        .clip_rounded(sz::R_SM)
+        .radius(radius)
+        .clip_rounded(radius)
         .fill(t.raised);
     if let Some(img) = app
         .images
         .get(&thumb_url(m, size), size)
         .filter(|_| app.config.thumbnails)
     {
-        art = art.child(
-            el().w_full()
-                .h_full()
-                .pixels_fit(img.pixels(), rune::SurfaceFit::Fill),
-        );
+        // A square cover in the wide slot sits centred on its own dimmed fill.
+        art = if wide && square {
+            art.center().child(
+                el().size(ah, ah)
+                    .pixels_fit(img.pixels(), rune::SurfaceFit::Fill),
+            )
+        } else {
+            art.child(
+                el().w_full()
+                    .h_full()
+                    .pixels_fit(img.pixels(), rune::SurfaceFit::Fill),
+            )
+        };
     }
     if opts.playing {
         art = art.child(
@@ -101,7 +130,7 @@ pub fn queue_row(app: &App, entry: Option<usize>, m: &Media, opts: Opts) -> El {
         );
     }
     let duration = widgets::duration_text(m);
-    if !square
+    if (wide || !square)
         && !opts.playing
         && let Some(d) = &duration
     {
@@ -121,22 +150,38 @@ pub fn queue_row(app: &App, entry: Option<usize>, m: &Media, opts: Opts) -> El {
             .wrap()
             .max_lines(2),
     );
-    if !m.creator.is_empty() {
-        words = words.child(text(&m.creator).font(ty::SMALL).color(t.muted).max_lines(1));
+    let meta = if wide {
+        channel_views(m)
+    } else {
+        m.creator.clone()
+    };
+    if !meta.is_empty() {
+        words = words.child(text(meta).font(ty::SMALL).color(t.muted).max_lines(1));
     }
     // The lead slot: the drag handle for queue entries, the same width empty otherwise, so
-    // every row's art lines up.
-    let lead = match entry {
-        Some(i) => handle(app, opts.prefix, i, &key),
-        None => el().w(LEAD_W),
+    // every row's art lines up. Artwork-led rows carry the handle on the artwork instead, so
+    // the thumbnails start at the column's edge.
+    let lead = match (wide, entry) {
+        (true, _) => el(),
+        (false, Some(i)) => handle(app, opts.prefix, i, &key, row_h(&opts)),
+        (false, None) => el().w(LEAD_W),
     };
+    if wide && let Some(i) = entry {
+        art = art.child(
+            el().pin(Some(4.0), Some(4.0), None, None)
+                .radius(sz::R_SM)
+                .fill(Color::BLACK.alpha(0.6))
+                .child(handle(app, opts.prefix, i, &key, row_h(&opts)).h(28.0)),
+        );
+    }
     let mut r = row()
         .key(key.clone())
         .label(m.title.as_str())
         .w_full()
-        .h(ROW_H)
+        .h(row_h(&opts))
         .pr(4.0)
-        .gap(10.0)
+        .pl(if wide { 4.0 } else { 0.0 })
+        .gap(if wide { 12.0 } else { 10.0 })
         .center_y()
         .radius(sz::R_MD)
         .hover(if opts.on_glass {
@@ -153,7 +198,10 @@ pub fn queue_row(app: &App, entry: Option<usize>, m: &Media, opts: Opts) -> El {
         .child(lead)
         .child(art)
         .child(words);
-    if square && let Some(d) = duration {
+    if square
+        && !wide
+        && let Some(d) = duration
+    {
         r = r.child(text(d).font(ty::NUM).color(t.muted));
     }
     let more_key = format!("{key}-more");
@@ -183,16 +231,32 @@ pub fn queue_row(app: &App, entry: Option<usize>, m: &Media, opts: Opts) -> El {
         r = r.opacity(0.5);
     }
     // While an entry is dragged it follows the pointer and the rows it passes step aside.
-    let offset = entry.map_or(0.0, |i| drag_offset(app, opts.prefix, i));
+    let offset = entry.map_or(0.0, |i| drag_offset(app, opts.prefix, i, row_h(&opts)));
     r.offset(0.0, offset)
         .transition(Transition::offset(12.0, 0.0).combined(Transition::opacity()))
+}
+
+/// "Channel · 978K views": the artwork-led rows' one meta line.
+fn channel_views(m: &Media) -> String {
+    let views = if !m.views_text.is_empty() {
+        m.views_text.clone()
+    } else {
+        m.view_count
+            .map(|v| format!("{} views", widgets::count(v)))
+            .unwrap_or_default()
+    };
+    [m.creator.clone(), views]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 /// The lead slot's width (the handle).
 pub const LEAD_W: f32 = 24.0;
 
 /// The drag handle: always visible on queue entries; it moves the entry by whole rows.
-fn handle(app: &App, prefix: &str, i: usize, key: &str) -> El {
+fn handle(app: &App, prefix: &str, i: usize, key: &str, h: f32) -> El {
     let t = &app.theme;
     let prefix = prefix.to_owned();
     el().key(format!("{key}-grip"))
@@ -209,7 +273,7 @@ fn handle(app: &App, prefix: &str, i: usize, key: &str) -> El {
             tx.instant();
             if d.phase == Phase::Up {
                 s.scratch.remove(DRAG_KEY);
-                let to = drop_index(i, d.dy, s.player.queue.len());
+                let to = drop_index_h(i, d.dy, s.player.queue.len(), h);
                 if to != i {
                     session::queue_move(s, i, to);
                 }
@@ -233,26 +297,32 @@ fn dragging(app: &App, prefix: &str) -> Option<(usize, f32)> {
 
 /// Where entry `i` is drawn while another is dragged: the dragged one follows the pointer, the
 /// ones between its place and the drop step aside by a row.
-fn drag_offset(app: &App, prefix: &str, i: usize) -> f32 {
+fn drag_offset(app: &App, prefix: &str, i: usize, h: f32) -> f32 {
     let Some((from, dy)) = dragging(app, prefix) else {
         return 0.0;
     };
     if i == from {
         return dy;
     }
-    let to = drop_index(from, dy, app.player.queue.len());
+    let to = drop_index_h(from, dy, app.player.queue.len(), h);
     if from < to && i > from && i <= to {
-        -ROW_H
+        -h
     } else if to < from && i >= to && i < from {
-        ROW_H
+        h
     } else {
         0.0
     }
 }
 
 /// Where an entry dropped `dy` points from index `i` lands, in a queue of `len`.
+#[cfg(test)]
 pub fn drop_index(i: usize, dy: f32, len: usize) -> usize {
-    let shift = (dy / ROW_H).round() as i64;
+    drop_index_h(i, dy, len, ROW_H)
+}
+
+/// [`drop_index`] for rows `h` tall.
+fn drop_index_h(i: usize, dy: f32, len: usize, h: f32) -> usize {
+    let shift = (dy / h).round() as i64;
     (i as i64 + shift).clamp(0, len.saturating_sub(1) as i64) as usize
 }
 

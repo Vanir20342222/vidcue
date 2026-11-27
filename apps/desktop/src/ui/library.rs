@@ -1576,6 +1576,10 @@ fn action_row(app: &App, tab: LibraryTab) -> Option<El> {
 
 /// The header's sort control, on pages with an order to choose and more than one item.
 fn sort_for_page(app: &App, tab: LibraryTab) -> Option<El> {
+    // The Queue has no order to pick; its slot holds the Autoplay switch that decides its tail.
+    if tab == LibraryTab::Queue {
+        return Some(queue::autoplay_switch(app));
+    }
     let sorts = sorts_for(tab);
     let many = match tab {
         LibraryTab::Saved => app.library.saved.len() > 1,
@@ -1835,7 +1839,10 @@ fn saved_shelves(app: &App, items: &[Media], inner: f32) -> El {
         let n = group.len();
         let mut shelf = col().w_full().gap(12.0);
         if k == KindFilter::Songs {
+            // The songs shelf is a table: its heading (and Play) share the table's column, so
+            // the actions end where the rows end rather than at the page edge.
             shelf = shelf
+                .max_w(column_box(list_width(inner)))
                 .child(shelf_heading(app, k, &group, n > SHELF_SONGS))
                 .child(list_rows(
                     app,

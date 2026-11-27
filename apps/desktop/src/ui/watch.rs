@@ -15,7 +15,7 @@ use crate::ui::watch_controls;
 use crate::ui::widgets::{self, Kind, button};
 
 /// The side panel beside a video, as YouTube's up-next column.
-const VIDEO_SIDE_W: f32 = 380.0;
+const VIDEO_SIDE_W: f32 = 420.0;
 
 /// Collapse Now Playing back to the page it came from.
 static CHEVRON_DOWN: Icon = Icon {
@@ -260,6 +260,8 @@ const THEATER_ROOM: f32 = 156.0;
 /// Below this window width music Now Playing stacks its cover over the controls and opens Up
 /// next and Lyrics as a sheet; from it, they sit in a column beside the block.
 pub const NARROW_W: f32 = 1000.0;
+/// Now Playing's panel never gets narrower than this; below it the panel becomes the sheet.
+const PANEL_MIN_W: f32 = 340.0;
 
 /// Shows or hides the side panel: a column on wide windows, a sheet on narrow ones.
 fn toggle_side(s: &mut App, narrow: bool) {
@@ -280,7 +282,13 @@ fn immersive(app: &App, cx: &mut Cx<App>, now: &session::Now, w: f32, h: f32) ->
     let (pad, top) = (32.0, 68.0);
     // One fixed split: the panel takes about 44% of the window (Up next and Lyrics alike), the
     // hero centres in the rest. Switching tabs never moves the artwork.
-    let side_w = (w * 0.44).clamp(400.0, 660.0).floor();
+    // The hero keeps at least the room its title block and transport need; the panel takes
+    // the rest (never under PANEL_MIN_W), so at 1000-1200 pt the current track wins.
+    let side_w = (w * 0.44)
+        .clamp(400.0, 660.0)
+        .min(w - pad * 2.0 - crate::ui::music::INFO_MIN_W)
+        .max(PANEL_MIN_W)
+        .floor();
     // A column from 1000 pt; below that Up next and Lyrics open as a sheet over the cover.
     let narrow = w < NARROW_W;
     let show_side = !narrow && !p.side_hidden;
@@ -298,7 +306,14 @@ fn immersive(app: &App, cx: &mut Cx<App>, now: &session::Now, w: f32, h: f32) ->
     let panel_w = side_w;
     let fill_all = |e: El| e.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
 
-    let block = crate::ui::music::immersive(app, size_w, room_h, music_actions(app, now), !narrow);
+    let compact = crate::ui::music::is_compact(size_w, !narrow);
+    let block = crate::ui::music::immersive(
+        app,
+        size_w,
+        room_h,
+        music_actions(app, now, compact),
+        !narrow,
+    );
 
     let top_bar = row()
         .key("np-top")
@@ -755,17 +770,30 @@ pub fn heart_button(app: &App, m: &Media, d: f32, on_glass: bool) -> El {
 }
 
 /// Beside a song's or station's title: the heart (Save to library) on its own, then download,
-/// add to queue, copy link and the artist as smaller icons.
-fn music_actions(app: &App, now: &session::Now) -> El {
+/// add to queue, copy link and the artist as smaller icons. A `compact` hero keeps the heart
+/// and folds the rest into "…", so the title has the room.
+fn music_actions(app: &App, now: &session::Now, compact: bool) -> El {
     let t = &app.theme;
     let m = &now.media;
-    let (q_m, dl_m, link) = (m.clone(), m.clone(), m.url.clone());
+    let downloadable =
+        now.source != Source::Radio && !now.live && !matches!(now.source, Source::Movie(_));
     let mut r = row()
         .gap(2.0)
         .center_y()
         .child(heart_button(app, m, 46.0, true).key("watch-save"))
         .child(el().w(1.0).h(22.0).mx(8.0).fill(Color::WHITE.alpha(0.16)));
-    if now.source != Source::Radio && !now.live && !matches!(now.source, Source::Movie(_)) {
+    if compact {
+        let items = secondary_items(m, downloadable);
+        return r.child(
+            widgets::icon_button(t, &ic::MORE, "More actions", 36.0)
+                .key("np-actions-more")
+                .on_press(move |s: &mut App| {
+                    widgets::open_menu(s, "np-actions-more".into(), items.clone())
+                }),
+        );
+    }
+    let (q_m, dl_m, link) = (m.clone(), m.clone(), m.url.clone());
+    if downloadable {
         r = r.child(
             widgets::icon_button(t, &ic::DOWNLOAD, "Download", 36.0).on_press(
                 move |s: &mut App| {
@@ -795,6 +823,43 @@ fn music_actions(app: &App, now: &session::Now) -> El {
         );
     }
     r
+}
+
+/// The compact hero's "…": the same secondary actions as the full row of icons.
+fn secondary_items(m: &Media, downloadable: bool) -> Vec<crate::app::MenuItem> {
+    use crate::app::{MenuAction, MenuItem};
+    let item = |label: &str, glyph: &'static rune::Icon, action: MenuAction| MenuItem {
+        label: label.into(),
+        icon: Some(glyph),
+        action,
+        checked: false,
+    };
+    let mut items = Vec::new();
+    if downloadable {
+        items.push(item(
+            "Download",
+            &ic::DOWNLOAD,
+            MenuAction::Download(Box::new(m.clone()), true),
+        ));
+    }
+    items.push(item(
+        "Add to queue",
+        &QUEUE_ADD,
+        MenuAction::Enqueue(Box::new(m.clone())),
+    ));
+    items.push(item(
+        "Copy link",
+        &ic::LINK,
+        MenuAction::CopyLink(m.url.clone()),
+    ));
+    if !m.channel_id.is_empty() {
+        items.push(item(
+            "Go to artist",
+            &ic::USER,
+            MenuAction::OpenChannel(Box::new(m.clone())),
+        ));
+    }
+    items
 }
 
 fn chapters(app: &App, m: &Media, w: f32) -> El {
@@ -1282,20 +1347,31 @@ fn up_next(app: &App, w: f32, on_glass: bool) -> El {
     let p = &app.player;
     let mut c = col().key("up-next").w(w).gap(2.0);
     let autoplay = app.config.autoplay_related;
+    // Section headers are light dividers: a small label and a hairline, so the artwork leads.
+    let line = if on_glass {
+        Color::WHITE.alpha(0.10)
+    } else {
+        t.hairline
+    };
     let section = |label: String| {
-        text(label)
-            .font(ty::LABEL)
-            .color(t.muted)
-            .pt(8.0)
+        row()
+            .w_full()
+            .pt(10.0)
             .pb(4.0)
             .px(8.0)
+            .gap(10.0)
+            .center_y()
+            .child(text(label).font(ty::LABEL).color(t.faint))
+            .child(el().h(1.0).grow(1.0).fill(line))
     };
     // The same sections as the Queue page: Next in queue, Next from the list being played,
     // then Suggested. Rows are queue ENTRIES: a song queued twice is two rows, and none is
     // styled as playing because it shares the playing song's link.
     let now_url = p.now.as_ref().map(|n| n.media.url.as_str()).unwrap_or("");
+    // Videos' column is artwork-led, as YouTube's; music's panel keeps compact rows.
     let opts = Opts {
         on_glass,
+        wide: !on_glass,
         ..Opts::default()
     };
     // Deliberate repeats of the playing item stay listed; only its own pending entry hides.
@@ -1317,9 +1393,9 @@ fn up_next(app: &App, w: f32, on_glass: bool) -> El {
             .px(8.0)
             .gap(10.0)
             .center_y()
-            .child(icon(&ic::SPARKLES, 14.0).color(if autoplay { t.accent } else { t.muted }))
-            .child(text("Suggested").font(ty::LABEL).color(t.muted))
-            .child(el().h(1.0).grow(1.0).fill(t.hairline))
+            .child(icon(&ic::SPARKLES, 13.0).color(if autoplay { t.accent } else { t.faint }))
+            .child(text("Suggested").font(ty::LABEL).color(t.faint))
+            .child(el().h(1.0).grow(1.0).fill(line))
     };
     let ctx: Vec<Media> = p
         .context_items()

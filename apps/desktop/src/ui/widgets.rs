@@ -74,6 +74,24 @@ pub fn icon_button(t: &Theme, glyph: &'static Icon, label: &str, size: f32) -> E
         .child(icon(glyph, (size * 0.5).round()).color(t.text))
 }
 
+/// A round secondary button: the same fill and height as a `Kind::Secondary` pill, icon only,
+/// with a tooltip. Header action rows use it after their labelled pills so every secondary
+/// action reads as one weight.
+pub fn icon_pill(t: &Theme, glyph: &'static Icon, label: &str) -> El {
+    el().size(38.0, 38.0)
+        .radius(19.0)
+        .center()
+        .fill(t.raised)
+        .hover(t.overlay)
+        .press_scale(0.94)
+        .role("button")
+        .label(label)
+        .help(label)
+        .focusable(true)
+        .cursor(rune::Cursor::Pointer)
+        .child(icon(glyph, 17.0).color(t.text))
+}
+
 /// The same over video: white glyph on a translucent disc.
 pub fn overlay_button(glyph: &'static Icon, label: &str, size: f32) -> El {
     el().size(size, size)

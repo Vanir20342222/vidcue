@@ -122,6 +122,15 @@ pub const SCENES: &[Scene] = &[
         watch(a);
         a.player.theater = true;
     }),
+    // The video failed: the card over it says why and offers Retry and Next; it stays up.
+    ("watch-error", |a| {
+        watch(a);
+        if let Some(n) = &mut a.player.now {
+            n.error =
+                Some("Video unavailable. This video has been removed by the uploader.".into());
+        }
+        a.player.snap.paused = true;
+    }),
     ("song-lyrics", |a| {
         song(a, "classic");
         a.prefs.show_lyrics = true;
@@ -244,7 +253,11 @@ pub const SCENES: &[Scene] = &[
             .into_iter()
             .map(|s| crate::app::MenuItem {
                 label: s.label().into(),
-                icon: None,
+                icon: Some(match s {
+                    crate::app::SearchScope::Catalog(Tab::Music) => &crate::icons::MUSIC,
+                    crate::app::SearchScope::Catalog(Tab::Radio) => &crate::icons::RADIO,
+                    _ => &crate::icons::HOME,
+                }),
                 action: crate::app::MenuAction::SearchScope(s),
                 checked: s == crate::app::SearchScope::Catalog(Tab::Home),
             })
@@ -973,8 +986,9 @@ fn downloads(a: &mut App) {
     use vidcue_core::{Job, JobState, Progress};
     let items = videos(9, 20);
     register(a, &items, false);
-    // Every state the table shows: two moving downloads (one audio), waiting, merging, a
-    // failure, paused, then three finished ones.
+    // Every state the page shows: two moving downloads (one audio), waiting and merging (In
+    // progress); a failure and a paused one (Needs attention); then three finished ones, the last
+    // with its file gone.
     let states = [
         JobState::Downloading,
         JobState::Downloading,
@@ -1003,6 +1017,25 @@ fn downloads(a: &mut App) {
         };
         if j.state == JobState::Error {
             j.error = Some("HTTP 403: the stream URL expired; retry renews it".into());
+        }
+        if j.state == JobState::Done {
+            // Finished downloads point at scene-only files in a temp folder (sparse, so they
+            // report a real size without using the disk); the last one's file is gone, so the
+            // table shows "File missing" with Redownload and Locate….
+            let dir = std::env::temp_dir().join("vidcue-scene-downloads");
+            let _ = std::fs::create_dir_all(&dir);
+            let path = dir.join(format!(
+                "{i}.{}",
+                if j.options.audio { "m4a" } else { "mp4" }
+            ));
+            if i < states.len() - 1 {
+                if let Ok(f) = std::fs::File::create(&path) {
+                    let _ = f.set_len(24_000_000 + i as u64 * 31_000_000);
+                }
+            } else {
+                let _ = std::fs::remove_file(&path);
+            }
+            j.outputs = vec![path];
         }
         a.downloads.queue.jobs.push(j);
     }

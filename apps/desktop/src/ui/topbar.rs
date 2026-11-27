@@ -29,14 +29,18 @@ pub fn view(app: &App, _cx: &mut Cx<App>) -> El {
     // only Back and Forward there, so one page never shows two search fields.
     let settings = matches!(app.route, Route::Settings(_) | Route::Account);
     let scope = app.search_scope();
-    // The hint names the catalog only on that catalog's own pages; elsewhere (Library, Watch)
-    // the chip says where the search goes and the hint stays neutral.
+    // On a catalog's own pages the hint is specific; elsewhere it names the catalog briefly.
     let on_catalog = matches!(
         app.route,
         Route::Feed(_) | Route::Movies | Route::MovieSearch(_)
     );
+    // Off a catalog's pages (Library, Watch) the hint still says it searches a catalog, never
+    // just "Search", so it can't be mistaken for the page's own "Filter …" field.
     let placeholder = match scope {
-        _ if !on_catalog => "Search",
+        SearchScope::Catalog(Tab::Radio) if !on_catalog => "Search radio",
+        SearchScope::Catalog(Tab::Music) if !on_catalog => "Search music",
+        SearchScope::Catalog(Tab::Home) if !on_catalog => "Search YouTube",
+        SearchScope::Movies if !on_catalog => "Search movies",
         SearchScope::Catalog(Tab::Radio) => "Search radio stations",
         SearchScope::Catalog(Tab::Music) => "Search songs, albums and artists",
         SearchScope::Catalog(Tab::Home) => "Search videos, or paste a YouTube link",

@@ -1322,3 +1322,132 @@ fn movies_follow_the_catalog_template_and_tmdb_id_lives_in_the_overflow() {
         );
     }
 }
+
+#[test]
+fn queue_clear_says_its_scope_first_and_the_page_shows_autoplay_and_what_plays_next() {
+    let mut rt = runtime(Some("library-queue-list"));
+    assert!(
+        rt.find("queue-autoplay").is_some(),
+        "the Queue page has its Autoplay switch"
+    );
+    assert!(
+        rt.find("queue-plays-next").is_some(),
+        "a section is marked as playing next"
+    );
+    let n = rt.state.player.queue.len();
+    assert!(n > 0);
+    click(&mut rt, "queue-clear");
+    assert!(rt.find("queue-clear-confirm").is_some(), "Clear asks first");
+    assert!(
+        text_present(&rt, &format!("Clear all {n} queued items?")),
+        "the confirmation names how many go"
+    );
+    assert_eq!(
+        rt.state.player.queue.len(),
+        n,
+        "nothing cleared before confirming"
+    );
+    click(&mut rt, "queue-clear-cancel");
+    assert!(rt.find("queue-clear-confirm").is_none());
+    click(&mut rt, "queue-clear");
+    click(&mut rt, "queue-clear-go");
+    assert!(
+        rt.state.player.queue.is_empty(),
+        "confirming clears the queue"
+    );
+}
+
+#[test]
+fn downloads_split_attention_from_progress_and_offer_a_missing_file_its_own_actions() {
+    let mut rt = runtime(Some("downloads"));
+    for key in ["dl-attention", "dl-active", "dl-done"] {
+        assert!(rt.find(key).is_some(), "section {key} shows");
+    }
+    assert!(text_present(&rt, "File missing"));
+    let lost = rt
+        .state
+        .downloads
+        .queue
+        .jobs
+        .iter()
+        .find(|j| j.state == vidcue_core::JobState::Done && !j.outputs.iter().any(|p| p.is_file()))
+        .expect("the fixture has a finished job whose file is gone")
+        .id;
+    assert!(
+        rt.find(&format!("dl-play-{lost}")).is_none(),
+        "no Play for a missing file"
+    );
+    click(&mut rt, &format!("dl-redownload-{lost}"));
+    let j = rt
+        .state
+        .downloads
+        .queue
+        .jobs
+        .iter()
+        .find(|j| j.id == lost)
+        .unwrap();
+    assert_eq!(
+        j.state,
+        vidcue_core::JobState::Queued,
+        "Redownload queues it again"
+    );
+    assert!(j.outputs.is_empty());
+}
+
+/// A scene's runtime at a chosen window size.
+fn runtime_sized(scene: &str, w: f32, h: f32) -> Runtime<App> {
+    let mut a = App::offline_for_tests();
+    app::setup(&mut a, std::sync::Arc::new(|| {}));
+    let (_, f) = crate::scenes::SCENES
+        .iter()
+        .find(|(n, _)| *n == scene)
+        .expect("scene exists");
+    f(&mut a);
+    let mut rt = Runtime::new(a, crate::ui::view, (w, h), Env::new(true, 1.0));
+    rt.poll = Some(app::poll);
+    rt.frame(0.0);
+    settle(&mut rt);
+    rt
+}
+
+#[test]
+fn compact_now_playing_folds_secondary_actions_and_keeps_the_heart() {
+    // At 1000 pt the hero keeps the room its title and transport need: the heart stays, the
+    // rest folds into "…", and the panel still shows beside it.
+    let rt = runtime_sized("song", 1000.0, 760.0);
+    assert!(rt.find("watch-save").is_some(), "the heart stays visible");
+    assert!(
+        rt.find("np-actions-more").is_some(),
+        "secondary actions fold into …"
+    );
+    assert!(rt.find("np-panel").is_some(), "the panel stays a column");
+    let hero = rect_of(&rt, "music-info");
+    let panel = rect_of(&rt, "np-panel");
+    assert!(hero[2] >= 540.0, "the hero keeps its minimum width");
+    assert!(panel[2] >= 340.0, "the panel keeps its minimum width");
+    // At 1440 the full row of icons is back.
+    let rt = runtime_sized("song", 1440.0, 900.0);
+    assert!(rt.find("np-actions-more").is_none());
+}
+
+#[test]
+fn a_blocked_video_offers_one_labelled_retry_and_next_over_the_picture() {
+    let mut rt = runtime_sized("watch-error", 1440.0, 900.0);
+    assert!(
+        rt.find("watch-error").is_some(),
+        "the card says it can't play"
+    );
+    assert!(rt.find("watch-retry").is_some(), "with a labelled Retry");
+    assert!(
+        rt.find("watch-recover-next").is_some(),
+        "and Next, since more is queued"
+    );
+    assert!(
+        rt.find("ctl-retry").is_none(),
+        "and no second retry in the controls"
+    );
+    let before = rt.state.player.now.as_ref().and_then(|n| n.error.clone());
+    click(&mut rt, "watch-retry");
+    let after = rt.state.player.now.as_ref().and_then(|n| n.error.clone());
+    assert_ne!(before, after, "Retry ran");
+}

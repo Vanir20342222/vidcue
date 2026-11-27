@@ -392,9 +392,14 @@ pub fn view(app: &App, _cx: &mut Cx<App>) -> El {
     let open_dir = dir.clone();
     let jobs = &app.downloads.queue.jobs;
     let shown = |j: &&Job| app.page_match([j.media.title.as_str(), j.media.creator.as_str()]);
+    let attention: Vec<&Job> = jobs
+        .iter()
+        .filter(|j| needs_attention(j))
+        .filter(shown)
+        .collect();
     let active: Vec<&Job> = jobs
         .iter()
-        .filter(|j| j.state != JobState::Done)
+        .filter(|j| j.state != JobState::Done && !needs_attention(j))
         .filter(shown)
         .collect();
     let done: Vec<&Job> = jobs
@@ -439,14 +444,15 @@ pub fn view(app: &App, _cx: &mut Cx<App>) -> El {
         more,
     );
     let mut body = col().w_full().gap(28.0);
-    if active.is_empty() && done.is_empty() && !app.page_filter.is_empty() {
+    let none = attention.is_empty() && active.is_empty() && done.is_empty();
+    if none && !app.page_filter.is_empty() {
         body = body.child(widgets::empty_state(
             t,
             &ic::SEARCH,
             "No matches",
             "No download matches that filter.",
         ));
-    } else if active.is_empty() && done.is_empty() {
+    } else if none {
         body = body.child(widgets::empty_state(
             t,
             &ic::DOWNLOAD,
@@ -454,6 +460,9 @@ pub fn view(app: &App, _cx: &mut Cx<App>) -> El {
             "Download a video or song from its ⋮ menu, or a whole playlist from its page.",
         ));
     } else {
+        if !attention.is_empty() {
+            body = body.child(table(app, "Needs attention", "dl-attention", &attention));
+        }
         if !active.is_empty() {
             body = body.child(table(app, "In progress", "dl-active", &active));
         }
@@ -608,7 +617,12 @@ fn table(app: &App, title: &str, key: &str, jobs: &[&Job]) -> El {
                 .child(text(jobs.len().to_string()).font(ty::SMALL).color(t.muted)),
         )
         .child(el().w_full().mx(-10.0).child(header))
-        .child(el().w_full().h(1.0).fill(t.hairline));
+        // The rule under the labels spans exactly what the rows' separators span.
+        .child(
+            el().w_full()
+                .pr(20.0)
+                .child(el().w_full().h(1.0).fill(t.hairline)),
+        );
     for j in jobs {
         c = c.child(el().w_full().mx(-10.0).child(job_row(app, j)));
     }
@@ -620,10 +634,58 @@ fn file_of(j: &Job) -> Option<std::path::PathBuf> {
     j.outputs.iter().find(|p| p.is_file()).cloned()
 }
 
-/// A finished job whose files are gone (older entries recorded no outputs: those aren't
-/// "missing", they just can't be opened from here).
+/// A finished job with no file on disk to play: it was moved or deleted, or (older entries)
+/// never recorded where it went. It gets "File missing" with Redownload and Locate….
 fn missing(j: &Job) -> bool {
-    j.state == JobState::Done && !j.outputs.is_empty() && file_of(j).is_none()
+    j.state == JobState::Done && file_of(j).is_none()
+}
+
+/// Jobs that stopped and wait for the user: failed, paused or cancelled. They get their own
+/// section so "In progress" only holds what is actually moving or about to.
+fn needs_attention(j: &Job) -> bool {
+    matches!(
+        j.state,
+        JobState::Error | JobState::Paused | JobState::Cancelled
+    )
+}
+
+/// Starts a finished-but-missing job over: same item and options, fresh progress.
+fn redownload(app: &mut App, id: Uuid) {
+    if let Some(j) = app.downloads.queue.jobs.iter_mut().find(|j| j.id == id) {
+        j.outputs.clear();
+        j.progress = Default::default();
+        j.completed_at = None;
+        j.invalidate(JobState::Queued);
+        j.not_before = None;
+        j.error = None;
+    }
+    app.downloads.dirty = true;
+}
+
+/// Points a missing job at a file the user picks (they moved it), so it plays again.
+fn locate(tx: &mut Tx, id: Uuid, audio: bool) {
+    let exts: &[&str] = if audio {
+        &["m4a", "mp3", "opus", "ogg", "flac", "webm", "aac", "wav"]
+    } else {
+        &["mp4", "mkv", "webm", "mov", "avi", "m4v"]
+    };
+    let options = rune::FileDialogOptions {
+        title: "Locate the downloaded file".into(),
+        ..Default::default()
+    }
+    .filter(if audio { "Audio files" } else { "Video files" }, exts)
+    .filter("All files", &["*"]);
+    tx.open_file(options, move |s: &mut App, r, _tx| match r {
+        Ok(Some(path)) => {
+            if let Some(j) = s.downloads.queue.jobs.iter_mut().find(|j| j.id == id) {
+                j.outputs = vec![path];
+            }
+            s.downloads.dirty = true;
+            s.toast(ToastKind::Success, "Found it. The download plays again");
+        }
+        Ok(None) => {}
+        Err(e) => s.toast(ToastKind::Error, format!("File dialog unavailable: {e}")),
+    });
 }
 
 /// One row: art, title with creator and kind, the status (a real bar only while bytes move;
@@ -667,16 +729,21 @@ fn job_row(app: &App, j: &Job) -> El {
     } else if let Some(total) = j.progress.total.filter(|_| !done) {
         bytes(total)
     } else {
-        widgets::duration_text(&j.media).unwrap_or_default()
+        // Size is bytes only; with no file and no reported total there's nothing honest to say.
+        "—".into()
     };
     // The one action a row needs most, always in view: play what finished, pause what runs,
     // retry or resume what stopped.
-    let main: El = if done {
+    let lost = missing(j);
+    let main: El = if lost {
+        widgets::icon_button(t, &ic::DOWNLOAD, "Redownload", ACT_W)
+            .key(format!("dl-redownload-{id}"))
+            .on_press(move |s: &mut App| redownload(s, id))
+    } else if done {
         let path = file.clone();
         let m = media.clone();
         widgets::icon_button(t, &ic::PLAY, "Play", ACT_W)
             .key(format!("dl-play-{id}"))
-            .dim(if path.is_some() { 1.0 } else { 0.35 })
             .on_press(move |s: &mut App| {
                 if let Some(p) = &path {
                     let mut m = m.clone();
@@ -700,6 +767,22 @@ fn job_row(app: &App, j: &Job) -> El {
         }
     };
     let mut items = Vec::new();
+    if lost {
+        items.push(crate::ui::library::MoreItem {
+            key: "redownload",
+            glyph: &ic::DOWNLOAD,
+            label: "Redownload".into(),
+            danger: false,
+            run: std::rc::Rc::new(move |s: &mut App, _: &mut Tx| redownload(s, id)),
+        });
+        items.push(crate::ui::library::MoreItem {
+            key: "locate",
+            glyph: &ic::FOLDER,
+            label: "Locate…".into(),
+            danger: false,
+            run: std::rc::Rc::new(move |_: &mut App, tx: &mut Tx| locate(tx, id, audio)),
+        });
+    }
     if let Some(dir) = file
         .as_deref()
         .and_then(Path::parent)

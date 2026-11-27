@@ -108,10 +108,17 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
         row()
             .key("dock-error")
             .gap(6.0)
+            .min_w(0.0)
             .center_y()
             .help(err.clone())
             .child(icon(&ic::WARNING, 13.0).color(t.error))
-            .child(text("Couldn't play this").font(ty::SMALL).color(t.muted))
+            .child(
+                text(crate::ui::music::failure_reason(err).unwrap_or("Couldn't play this"))
+                    .font(ty::SMALL)
+                    .color(t.muted)
+                    .truncate()
+                    .shrink(),
+            )
     } else {
         row().child(text(sub).font(ty::SMALL).color(t.muted).truncate())
     };
@@ -225,7 +232,7 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
     // Three fixed zones. The transport is centred on the capsule itself (the play button's
     // centre is the capsule's), whatever the title's length; the metadata takes the room to its
     // left and the volume, overflow and expand controls sit at the right end.
-    let transport_w = 36.0 * 2.0 + 40.0 + 8.0 * 2.0;
+    let transport_w = 36.0 * 2.0 + crate::ui::music::primary_width(app, 40.0) + 8.0 * 2.0;
     let side = ((w - transport_w) / 2.0 - 12.0).max(0.0);
     let body = el()
         .key("dock")

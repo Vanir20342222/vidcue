@@ -59,7 +59,15 @@ pub fn stage(app: &App, cx: &mut Cx<App>, w: f32, h: f32) -> El {
         Style::Orbit => visuals::orbit(app, now, s, playing),
     };
     let visual = el().key("music-visual").child(visual);
-    let info = info_block(app, now, info_w, full, None, lyrics_toggle(app), false);
+    let info = info_block(
+        app,
+        now,
+        info_w,
+        Title { full, lines: 2 },
+        None,
+        lyrics_toggle(app),
+        false,
+    );
     let content = if side_by_side {
         row().center_y().gap(pad * 1.6).child(visual).child(info)
     } else {
@@ -144,15 +152,27 @@ pub(crate) fn backdrop(app: &App, now: &Now, w: f32, h: f32) -> El {
 /// Title, status, seek bar, transport and volume.
 /// `split` says whether Now Playing's panel is a column (wide) or a sheet (narrow), for its
 /// Up next control.
+/// How the info block's title is set: the full-screen stage's size, and how many lines it
+/// may take.
+#[derive(Clone, Copy)]
+struct Title {
+    full: bool,
+    lines: usize,
+}
+
 fn info_block(
     app: &App,
     now: &Now,
     w: f32,
-    full: bool,
+    title: Title,
     actions: Option<El>,
     tail: El,
     split: bool,
 ) -> El {
+    let Title {
+        full,
+        lines: title_lines,
+    } = title;
     let t = &app.theme;
     let p = &app.player;
     let radio = matches!(now.source, Source::Radio);
@@ -162,6 +182,12 @@ fn info_block(
     // title, status folded into the seek bar's time row, and volume and Up next sharing the
     // transport row, so the cover can take the height.
     let np = actions.is_some();
+    // A compact hero (two title lines) keeps only the heart and "…" beside the title.
+    let actions_w = if title_lines > 1 {
+        ACTIONS_COMPACT_W
+    } else {
+        ACTIONS_W
+    };
     let title_font = if full || np { ty::DISPLAY } else { ty::H1 };
     let subtitle = if radio {
         p.snap
@@ -177,7 +203,8 @@ fn info_block(
         text(&now.media.title)
             .font(title_font)
             .color(white)
-            .max_lines(if np { 1 } else { 2 })
+            .wrap()
+            .max_lines(title_lines)
             .selectable(true),
     );
     if !subtitle.is_empty() {
@@ -210,7 +237,7 @@ fn info_block(
                 .w_full()
                 .gap(16.0)
                 .center_y()
-                .child(head.w((w - ACTIONS_W).max(160.0)))
+                .child(head.w((w - actions_w).max(160.0)))
                 .child(spacer())
                 .child(a),
         ),
@@ -387,12 +414,29 @@ pub fn primary_state(app: &App) -> Primary {
     }
 }
 
+/// Width the primary slot takes at `d` pt: the disc, or the wider labelled Retry pill once the
+/// item failed. Layouts that centre the transport (the capsule, Now Playing's middle) size
+/// their middle from this so the controls stay centred either way.
+pub fn primary_width(app: &App, d: f32) -> f32 {
+    if primary_state(app) == Primary::Retry {
+        retry_width(d)
+    } else {
+        d
+    }
+}
+
+/// The labelled Retry pill's width for a `d`-pt slot: room for the mark and the word.
+fn retry_width(d: f32) -> f32 {
+    (d * 1.7).round().max(d + 48.0)
+}
+
 /// The primary slot as a `d`-pt disc in `fill` with a `glyph`-pt mark in `fg`. Keyed
-/// `{prefix}-play`, or `{prefix}-retry` while it offers Retry.
+/// `{prefix}-play`, or `{prefix}-retry` while it offers Retry: then it is a labelled pill
+/// ("⟳ Retry"), so recovery is never an unlabelled arrow.
 pub fn primary_button(app: &App, prefix: &str, d: f32, glyph: f32, fill: Color, fg: Color) -> El {
     let state = primary_state(app);
     let b = el()
-        .size(d, d)
+        .h(d)
         .radius(d / 2.0)
         .center()
         .fill(fill)
@@ -401,19 +445,33 @@ pub fn primary_button(app: &App, prefix: &str, d: f32, glyph: f32, fill: Color, 
     match state {
         Primary::Retry => b
             .key(format!("{prefix}-retry"))
-            .label("Try again")
-            .help("Try again")
-            .press_scale(0.92)
+            .w(retry_width(d))
+            .label("Retry")
+            .help("Try playing this again")
+            .press_scale(0.94)
             .hover(fill.mix(app.theme.accent, 0.12))
             .on_press_tx(retry)
-            .child(icon(&ic::REFRESH, glyph * 0.9).color(fg)),
+            .child(
+                row()
+                    .gap((d * 0.12).round().max(6.0))
+                    .center_y()
+                    .inert()
+                    .child(icon(&ic::REFRESH, (glyph * 0.72).round()).color(fg))
+                    .child(
+                        text("Retry")
+                            .font(if d >= 56.0 { ty::H3 } else { ty::BODY_STRONG })
+                            .color(fg),
+                    ),
+            ),
         Primary::Loading => b
+            .w(d)
             .key(format!("{prefix}-play"))
             .label("Loading")
             .child(super::watch_controls::spinner_sized(fg, (glyph * 1.05).round()).inert()),
         Primary::Play | Primary::Pause => {
             let play = state == Primary::Play;
-            b.key(format!("{prefix}-play"))
+            b.w(d)
+                .key(format!("{prefix}-play"))
                 .label(if play { "Play (k)" } else { "Pause (k)" })
                 .press_scale(0.92)
                 .hover(fill.mix(app.theme.accent, 0.12))
@@ -423,7 +481,62 @@ pub fn primary_button(app: &App, prefix: &str, d: f32, glyph: f32, fill: Color, 
     }
 }
 
-/// The one-line status for a failed item: "Couldn't play this", the engine's reason on hover.
+/// A plain-language reason for a playback failure, when the engine's message says which kind
+/// it is; `None` leaves the generic "Couldn't play this".
+pub fn failure_reason(err: &str) -> Option<&'static str> {
+    let e = err.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| e.contains(w));
+    if has(&[
+        "age-restricted",
+        "age restricted",
+        "confirm your age",
+        "inappropriate",
+    ]) {
+        Some("Age-restricted: sign in to play it")
+    } else if has(&[
+        "sign in",
+        "sign-in",
+        "signin",
+        "log in",
+        "login",
+        "not a bot",
+        "cookies",
+        "members-only",
+        "members only",
+        "private video",
+    ]) {
+        Some("Sign in to play this")
+    } else if has(&[
+        "unavailable",
+        "not available",
+        "removed",
+        "deleted",
+        "does not exist",
+        "no longer",
+        "blocked in your country",
+        "copyright",
+        "terminated",
+    ]) {
+        Some("This isn't available")
+    } else if has(&[
+        "network",
+        "timed out",
+        "timeout",
+        "connection",
+        "dns",
+        "offline",
+        "unreachable",
+        "stopped answering",
+        "reset by peer",
+    ]) {
+        Some("Network problem: check your connection")
+    } else {
+        None
+    }
+}
+
+/// The one-line status for a failed item: the reason when the engine names one, else
+/// "Couldn't play this"; the engine's own message on hover.
 pub fn failed_status(app: &App, err: &str, on_glass: bool) -> El {
     let t = &app.theme;
     row()
@@ -433,11 +546,17 @@ pub fn failed_status(app: &App, err: &str, on_glass: bool) -> El {
         .help(err.to_owned())
         .child(icon(&ic::WARNING, 15.0).color(t.error))
         .child(
-            text("Couldn't play this")
+            text(failure_reason(err).unwrap_or("Couldn't play this"))
                 .font(ty::SMALL_STRONG)
                 .color(if on_glass { Color::WHITE } else { t.text })
                 .max_lines(1),
         )
+}
+
+/// Whether Next has somewhere to go: a queued entry or the rest of the list.
+pub fn has_next(app: &App) -> bool {
+    let p = &app.player;
+    !p.visible_queue().is_empty() || !p.context_items().is_empty()
 }
 
 /// Width of the transport's middle: shuffle, previous, play, next, repeat.
@@ -448,7 +567,9 @@ const NP_CENTER_W: f32 = 40.0 + 46.0 + 68.0 + 46.0 + 40.0 + 4.0 * 12.0;
 fn np_transport(app: &App, w: f32, live: bool, split: bool) -> El {
     let p = &app.player;
     let white = Color::WHITE;
-    let zone = ((w - NP_CENTER_W) / 2.0).max(0.0).floor();
+    // The middle widens for the labelled Retry pill, so the transport stays centred.
+    let center_w = NP_CENTER_W - 68.0 + primary_width(app, 68.0);
+    let zone = ((w - center_w) / 2.0).max(0.0).floor();
     let flag = |glyph: &'static rune::Icon, label: &str, on: bool| {
         widgets::overlay_button(glyph, label, 40.0)
             .role("switch")
@@ -472,7 +593,7 @@ fn np_transport(app: &App, w: f32, live: bool, split: bool) -> El {
     );
     let slot = |e: El| el().w(40.0).h(40.0).center().child(e);
     let center = row()
-        .w(NP_CENTER_W)
+        .w(center_w)
         .gap(12.0)
         .center_y()
         .child(slot(if live {
@@ -556,12 +677,19 @@ pub const TRANSPORT_KEY: &str = "np-transport";
 /// transport and volume. The info block is top-aligned in it, so nothing below the visual
 /// moves when the style changes.
 pub const INFO_H: f32 = 220.0;
+/// [`INFO_H`] for a compact hero, whose title may take two lines.
+pub const INFO_H_COMPACT: f32 = 266.0;
 const BLOCK_GAP: f32 = 28.0;
 /// The info area is at least this wide (it is the cover's width when the cover is wider), so
 /// volume, transport and Up next share one row.
-const INFO_MIN_W: f32 = 540.0;
+pub const INFO_MIN_W: f32 = 540.0;
+/// Below this hero width Now Playing is compact: the title may wrap to two lines and the
+/// secondary actions fold into "…" beside the heart, so nothing truncates the title.
+pub const COMPACT_HERO_W: f32 = 640.0;
 /// Room kept beside the title for the icon actions (up to five 40 pt buttons).
 const ACTIONS_W: f32 = 236.0;
+/// The compact hero's actions: the heart and "…".
+const ACTIONS_COMPACT_W: f32 = 104.0;
 /// The slot is the cover's square frame: every style (VU and vinyl's arm included) is drawn
 /// inside it at the same width and position, so switching styles never moves anything.
 const SLOT_RATIO: f32 = 1.0;
@@ -575,7 +703,9 @@ pub fn immersive(app: &App, size_w: f32, h: f32, actions: El, split: bool) -> El
     let Some(now) = &p.now else { return el() };
     let (style, _) = parse_style(&app.config.music_player_style);
     let playing = p.playing() && now.error.is_none() && !now.resolving;
-    let s = slot_side(size_w, h);
+    let compact = is_compact(size_w, split);
+    let info_h = if compact { INFO_H_COMPACT } else { INFO_H };
+    let s = slot_side_for(size_w, h, info_h);
     // Each visual fills the square slot; vinyl, whose arm reaches past the record, shrinks
     // just enough to keep the arm inside it.
     let vs = (s * SLOT_RATIO / visual_width(style, 1.0)).min(s).floor();
@@ -600,12 +730,15 @@ pub fn immersive(app: &App, size_w: f32, h: f32, actions: El, split: bool) -> El
         .child(
             el().key("music-info-slot")
                 .w(info_w)
-                .h(INFO_H)
+                .h(info_h)
                 .child(info_block(
                     app,
                     now,
                     info_w,
-                    false,
+                    Title {
+                        full: false,
+                        lines: if compact { 2 } else { 1 },
+                    },
                     Some(actions),
                     el(),
                     split,
@@ -615,8 +748,14 @@ pub fn immersive(app: &App, size_w: f32, h: f32, actions: El, split: bool) -> El
 
 /// The slot's height for a `w` × `h` room: as tall as the room allows above the info area,
 /// never wider than the room.
-pub fn slot_side(w: f32, h: f32) -> f32 {
-    (h - INFO_H - BLOCK_GAP)
+/// Whether a Now Playing hero `size_w` wide is compact (beside the panel, under
+/// [`COMPACT_HERO_W`]).
+pub fn is_compact(size_w: f32, split: bool) -> bool {
+    split && size_w < COMPACT_HERO_W
+}
+
+fn slot_side_for(w: f32, h: f32, info_h: f32) -> f32 {
+    (h - info_h - BLOCK_GAP)
         .min(w / SLOT_RATIO)
         .max(140.0)
         .floor()

@@ -157,9 +157,9 @@ fn channel_header(app: &App, route: &FeedRoute, state: &FeedState, width: f32) -
             row()
                 .gap(10.0)
                 .pt(12.0)
-                .child(follow_button(app, route, &title, first))
+                .center_y()
                 .child(
-                    button(t, "Play all", Some(&ic::PLAY), Kind::Secondary)
+                    play_button(app)
                         .key("channel-play")
                         .on_press(move |s: &mut App| {
                             crate::player::actions::play_all(
@@ -172,8 +172,9 @@ fn channel_header(app: &App, route: &FeedRoute, state: &FeedState, width: f32) -
                         }),
                 )
                 .child(
-                    widgets::icon_button(t, &ic::SHUFFLE, "Shuffle", 38.0).on_press(
-                        move |s: &mut App| {
+                    button(t, "Shuffle", Some(&ic::SHUFFLE), Kind::Secondary)
+                        .key("channel-shuffle")
+                        .on_press(move |s: &mut App| {
                             crate::player::actions::play_all(
                                 s,
                                 r2.tab,
@@ -181,9 +182,10 @@ fn channel_header(app: &App, route: &FeedRoute, state: &FeedState, width: f32) -
                                 &items2,
                                 true,
                             )
-                        },
-                    ),
-                ),
+                        }),
+                )
+                .child(follow_button(app, route, &title, first))
+                .child(link_menu(app, route, "channel-more")),
         );
     let wash = match first.and_then(|m| app.images.swatch(&thumb_url(m, Size::CARD))) {
         Some(s) => widgets::wash(t, s, -sz::TOPBAR - 20.0, 0.0),
@@ -314,7 +316,8 @@ fn artist_hero(app: &App, route: &FeedRoute, state: &FeedState, width: f32) -> E
                     crate::player::actions::play_all(s, r2.tab, r2.request.clone(), &items2, true)
                 }),
         )
-        .child(follow_button(app, route, &title, first));
+        .child(follow_button(app, route, &title, first))
+        .child(link_menu(app, route, "artist-more"));
     // The section shortcuts get their own row under the hero, apart from the playback and
     // follow actions, so the two kinds of control never read as one group.
     let jumps = jump_targets(route, state);
@@ -450,9 +453,13 @@ fn top_songs(app: &App, route: &FeedRoute, shelf: &Shelf, width: f32) -> El {
     let t = &app.theme;
     let inner = (width - sz::PAGE_PAD * 2.0).max(320.0);
     let siblings = Rc::new(shelf.items.clone());
+    let rows: Vec<Media> = shelf.items.iter().take(TOP_SONGS).map(plays_row).collect();
+    let cols = widgets::track_cols_for(inner, widgets::any_plays(&rows));
+    // The heading and its "Show all" span the table's own width, so the action sits above
+    // the table's right edge rather than at the page's.
     let mut head = row()
         .key("top-songs-head")
-        .w_full()
+        .w(cols.row + sz::PAGE_PAD * 2.0 - 10.0)
         .px(sz::PAGE_PAD)
         .h(40.0)
         .center_y()
@@ -469,8 +476,6 @@ fn top_songs(app: &App, route: &FeedRoute, shelf: &Shelf, width: f32) -> El {
         );
     }
     let mut list = col().w_full().px(sz::PAGE_PAD - 10.0);
-    let rows: Vec<Media> = shelf.items.iter().take(TOP_SONGS).map(plays_row).collect();
-    let cols = widgets::track_cols_for(inner, widgets::any_plays(&rows));
     for (i, (m, row_m)) in shelf.items.iter().zip(&rows).enumerate() {
         let (media, sib, tab) = (m.clone(), siblings.clone(), route.tab);
         list = list.child(
@@ -646,4 +651,28 @@ fn circle_tile(app: &App, route: &FeedRoute, m: &Media, siblings: &Rc<Vec<Media>
             .font(ty::SMALL)
             .color(t.muted),
         )
+}
+
+/// ⋮ for an artist or channel page: copy or open its link.
+fn link_menu(app: &App, route: &FeedRoute, key: &str) -> El {
+    let t = &app.theme;
+    let link = crate::ui::browse::collection_url(route);
+    let items = vec![
+        crate::app::MenuItem {
+            label: "Copy link".into(),
+            icon: Some(&ic::LINK),
+            action: crate::app::MenuAction::CopyLink(link.clone()),
+            checked: false,
+        },
+        crate::app::MenuItem {
+            label: "Open in browser".into(),
+            icon: Some(&ic::EXTERNAL),
+            action: crate::app::MenuAction::OpenInBrowser(link),
+            checked: false,
+        },
+    ];
+    let key = key.to_owned();
+    widgets::icon_pill(t, &ic::MORE, "More")
+        .key(key.clone())
+        .on_press(move |s: &mut App| widgets::open_menu(s, key.clone(), items.clone()))
 }
