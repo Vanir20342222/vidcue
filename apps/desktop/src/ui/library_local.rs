@@ -77,6 +77,8 @@ pub struct Local {
     pub hide: TextEdit,
     /// A reorder is on its way to the engine; further moves wait for it.
     pub moving: bool,
+    /// The Playlists page shows followed channels instead of playlists.
+    pub show_following: bool,
 }
 
 impl Local {
@@ -550,9 +552,12 @@ fn account_tiles(app: &App) -> El {
     r
 }
 
-fn following_row(app: &App) -> El {
+/// Followed channels as round tiles on the grid rule: open the channel, unfollow on hover.
+fn following_grid(app: &App, width: f32) -> El {
     let t = &app.theme;
-    let mut r = row().w_full().gap(20.0).flex_wrap();
+    let (cols, w) = crate::ui::library::grid_columns(width, 148.0);
+    let d = w.min(168.0);
+    let mut tiles = Vec::new();
     for f in app
         .library
         .local
@@ -560,75 +565,121 @@ fn following_row(app: &App) -> El {
         .iter()
         .filter(|f| app.page_match([f.title.as_str()]))
     {
-        let (id, title) = (f.channel_id.clone(), f.title.clone());
-        let avatar = match app.images.get(&f.thumbnail, Size::AVATAR) {
-            Some(img) => el()
-                .size(72.0, 72.0)
-                .radius(36.0)
-                .clip_rounded(36.0)
-                .pixels_fit(img.pixels(), rune::SurfaceFit::Fill),
-            None => el()
-                .size(72.0, 72.0)
-                .radius(36.0)
-                .fill(t.accent_soft)
-                .center()
-                .child(
-                    text(
-                        f.title
-                            .chars()
-                            .next()
-                            .map(|c| c.to_uppercase().to_string())
-                            .unwrap_or_default(),
-                    )
-                    .font(ty::H2)
-                    .color(t.accent),
-                ),
-        };
-        r = r.child(
-            col()
-                .key(format!("follow-{}", f.channel_id))
-                .w(96.0)
-                .gap(8.0)
-                .items_center()
-                .role("button")
-                .label(f.title.as_str())
-                .cursor(rune::Cursor::Pointer)
-                .press_scale(0.95)
-                .on_press(move |s: &mut App| {
-                    s.open_feed(
-                        Tab::Home,
-                        BrowseRequest::Collection(id.clone()),
-                        title.clone(),
-                    )
-                })
-                .child(avatar)
-                .child(
-                    text(&f.title)
-                        .font(ty::SMALL)
-                        .color(t.text)
-                        .max_lines(2)
-                        .align(rune::Align::Center),
-                ),
+        let (id, title, thumb) = (f.channel_id.clone(), f.title.clone(), f.thumbnail.clone());
+        let (uid, utitle, uthumb) = (id.clone(), title.clone(), thumb.clone());
+        let unfollow = el()
+            .pin(None, Some(4.0), Some((w - d) / 2.0 + 4.0), None)
+            .group_opacity(0.0, 1.0)
+            .child(
+                icon_button(t, &ic::CLOSE, &format!("Unfollow {title}"), 30.0)
+                    .key(format!("unfollow-{}", f.channel_id))
+                    .fill(t.panel)
+                    .on_press(move |s: &mut App| toggle_follow(s, &uid, &utitle, &uthumb)),
+            );
+        tiles.push(
+            crate::ui::library::person_tile(
+                t,
+                &format!("follow-{}", f.channel_id),
+                crate::ui::library::round_face(app, &f.thumbnail, Size::AVATAR, &f.title, d),
+                &f.title,
+                "Channel",
+                w,
+            )
+            .on_press(move |s: &mut App| {
+                s.open_feed(
+                    Tab::Home,
+                    BrowseRequest::Collection(id.clone()),
+                    title.clone(),
+                )
+            })
+            .child(unfollow),
         );
     }
-    r
+    let mut grid = col()
+        .key("following-grid")
+        .w_full()
+        .gap(28.0)
+        .role("list")
+        .label("Following");
+    let mut tiles = tiles.into_iter().peekable();
+    while tiles.peek().is_some() {
+        let mut r = row()
+            .w_full()
+            .gap(crate::ui::library::GRID_GAP)
+            .items_start();
+        for tile in tiles.by_ref().take(cols) {
+            r = r.child(tile);
+        }
+        grid = grid.child(r);
+    }
+    grid
 }
 
-fn heading(t: &crate::theme::Theme, title: &str) -> El {
-    text(title).font(ty::H2).color(t.text).pt(10.0)
+/// Playlists · Following: which half of the page shows.
+fn view_switch(app: &App) -> El {
+    let t = &app.theme;
+    let following = app.library.local.show_following;
+    let n = app.library.local.follows.len();
+    let follow_label = if n > 0 {
+        format!("Following · {n}")
+    } else {
+        "Following".to_owned()
+    };
+    row()
+        .key("lp-switch")
+        .gap(8.0)
+        .role("tablist")
+        .label("Show")
+        .child(
+            widgets::chip(t, "Playlists", !following)
+                .key("lp-switch-playlists")
+                .focusable(true)
+                .on_press(|s: &mut App| s.library.local.show_following = false),
+        )
+        .child(
+            widgets::chip(t, &follow_label, following)
+                .key("lp-switch-following")
+                .focusable(true)
+                .on_press(|s: &mut App| s.library.local.show_following = true),
+        )
 }
 
-/// The Playlists page: account lists, then one grid holding the create card, this library's
-/// playlists and the offline playlists (marked with a download badge), then followed channels.
+/// The Playlists page: a Playlists · Following switch, then either the account lists and one
+/// grid (the create card, this library's playlists, offline playlists with a download badge),
+/// or the followed channels. The top bar's search filters whichever half shows.
 pub fn overview(app: &App, cx: &mut rune::Cx<App>) -> El {
     let t = &app.theme;
     let l = &app.library.local;
+    let width = cx.layout_size("lib-scroll").map(|s| s[0]).unwrap_or(1180.0);
+    let filtering = !app.page_filter.is_empty();
+    let c = col().w_full().gap(20.0).child(view_switch(app));
+    if l.show_following {
+        let shown = l
+            .follows
+            .iter()
+            .filter(|f| app.page_match([f.title.as_str()]))
+            .count();
+        return c.child(if l.follows.is_empty() {
+            crate::ui::widgets::empty_state(
+                t,
+                &ic::USER,
+                "Not following anyone yet",
+                "Follow channels from their page and they show up here.",
+            )
+        } else if shown == 0 {
+            crate::ui::widgets::empty_state(
+                t,
+                &ic::SEARCH,
+                "No matches",
+                "No channel you follow matches that search.",
+            )
+        } else {
+            following_grid(app, width)
+        });
+    }
     // One grid for every playlist: the create card, synced playlists, then offline ones
     // (download badge). Square tiles on the shared grid rule, so the row fills the page.
-    let width = cx.layout_size("lib-scroll").map(|s| s[0]).unwrap_or(1180.0);
     let (cols, card_w) = crate::ui::library::grid_columns(width, crate::ui::library::MIN_SQUARE);
-    // The top bar's filter narrows the playlists and channels; the create card steps aside.
-    let filtering = !app.page_filter.is_empty();
     let mut tiles = Vec::new();
     if !filtering {
         tiles.push(create_card(app, card_w));
@@ -646,18 +697,13 @@ pub fn overview(app: &App, cx: &mut rune::Cx<App>) -> El {
             .filter(|p| app.page_match([p.title.as_str()]))
             .map(|p| crate::ui::library::offline_card(app, p, card_w)),
     );
-    let follows = l
-        .follows
-        .iter()
-        .filter(|f| app.page_match([f.title.as_str()]))
-        .count();
-    if filtering && tiles.is_empty() && follows == 0 {
-        return crate::ui::widgets::empty_state(
+    if filtering && tiles.is_empty() {
+        return c.child(crate::ui::widgets::empty_state(
             t,
             &ic::SEARCH,
             "No matches",
-            "No playlist or channel matches that search.",
-        );
+            "No playlist matches that search.",
+        ));
     }
     let mut grid = col()
         .key("local-playlists")
@@ -676,17 +722,11 @@ pub fn overview(app: &App, cx: &mut rune::Cx<App>) -> El {
         }
         grid = grid.child(r);
     }
-    let mut c = col().w_full().gap(16.0);
+    let mut c = c;
     if app.account.connected && !filtering {
         c = c.child(account_tiles(app));
     }
-    c = c.child(grid);
-    if follows > 0 {
-        c = c
-            .child(heading(t, "Following").pt(20.0))
-            .child(following_row(app));
-    }
-    c
+    c.child(grid)
 }
 
 pub fn enter_playlist(app: &mut App, id: &str) {
@@ -886,10 +926,7 @@ pub fn playlist_view(app: &App, _cx: &mut Cx<App>, id: &str) -> El {
                 .child(list),
         )
         .fill(Color::TRANSPARENT);
-    el().w_full()
-        .h_full()
-        .child(page)
-        .child(crate::ui::widgets::dock_scrim(app))
+    el().w_full().h_full().child(page)
 }
 
 /// The Feed filters settings group: three switches and the hidden channels and keywords.

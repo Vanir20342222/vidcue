@@ -238,17 +238,6 @@ fn side_rail(app: &App, w: f32) -> El {
 /// next and Lyrics as a sheet; from it, they sit in a column beside the block.
 pub const NARROW_W: f32 = 1000.0;
 
-/// Opens Now Playing on its Up next list: the column on wide windows, the sheet on narrow ones
-/// (the capsule's queue button).
-pub fn open_up_next(s: &mut App) {
-    set_panel(s, Panel::UpNext);
-    s.player.side_hidden = false;
-    s.player.side_drawer = true;
-    if s.route != Route::Watch {
-        s.go(Route::Watch);
-    }
-}
-
 /// Shows or hides the side panel: a column on wide windows, a sheet on narrow ones.
 fn toggle_side(s: &mut App, narrow: bool) {
     if narrow {
@@ -346,8 +335,12 @@ fn immersive(app: &App, cx: &mut Cx<App>, now: &session::Now, w: f32, h: f32) ->
         .key("np-body")
         .pin(Some(pad), Some(top), Some(pad), Some(pad))
         .gap(pad)
-        .justify_start()
-        .child(el().w(left_w).h_full().center().child(block));
+        .justify_start();
+    // With the narrow sheet open the big block steps aside for a compact player under the
+    // sheet: the cover, title, seek bar and transport stay on screen, the volume slider waits.
+    if !sheet {
+        body = body.child(el().w(left_w).h_full().center().child(block));
+    }
     if show_side {
         body = body.child(side_panel(app, cx, now, which, side_w, room_h, None));
     }
@@ -361,26 +354,17 @@ fn immersive(app: &App, cx: &mut Cx<App>, now: &session::Now, w: f32, h: f32) ->
         .child(body)
         .child(top_bar);
     if sheet {
-        // A tall sheet from the top bar down to just above the transport, over the cover and
-        // title: the transport and volume under it never move and stay live, and the top bar's
-        // toggle (or a press on the scrim) closes it.
-        let transport_y = cx
-            .layout_with(crate::ui::music::TRANSPORT_KEY, |r| r[1].round())
-            .unwrap_or(h * 0.72);
+        // A tall sheet from the top bar down to the mini player, sized to the window: Up next
+        // and Lyrics get the whole height, and the top bar's toggle closes it.
+        let mini = crate::ui::music::MINI_H;
         let sheet_w = (w - 24.0).min(640.0);
-        let sheet_h = (transport_y - 14.0 - top).max(260.0);
+        let x = ((w - sheet_w) / 2.0).max(12.0);
+        let gap = 12.0;
+        let sheet_h = (h - top - mini - gap - 16.0).max(200.0);
         root = root
             .child(
-                el().pin(Some(0.0), Some(top), Some(0.0), None)
-                    .h((transport_y - 6.0 - top).max(0.0))
-                    .key("np-scrim")
-                    .fill(Color::BLACK.alpha(0.45))
-                    .transition(Transition::opacity())
-                    .on_press(|s: &mut App| s.player.side_drawer = false),
-            )
-            .child(
                 el().key("np-sheet")
-                    .pin(Some(((w - sheet_w) / 2.0).max(12.0)), Some(top), None, None)
+                    .pin(Some(x), Some(top), None, None)
                     .w(sheet_w)
                     .h(sheet_h)
                     .radius(sz::R_SIDEBAR)
@@ -390,6 +374,12 @@ fn immersive(app: &App, cx: &mut Cx<App>, now: &session::Now, w: f32, h: f32) ->
                     .shadow(18.0, 48.0, Color::BLACK.alpha(0.5))
                     .transition(Transition::offset(0.0, 32.0).combined(Transition::opacity()))
                     .child(side_panel(app, cx, now, which, sheet_w, sheet_h, None)),
+            )
+            .child(
+                el().pin(Some(x), None, None, Some(16.0))
+                    .w(sheet_w)
+                    .transition(Transition::offset(0.0, 16.0).combined(Transition::opacity()))
+                    .child(crate::ui::music::mini_player(app, sheet_w)),
             );
     }
     if app.scratch.contains_key(STYLE_MENU) {
@@ -1109,7 +1099,7 @@ fn up_next(app: &App, w: f32) -> El {
     c
 }
 
-/// The playing item at the top of Up next: its artwork with a speaker mark, title and
+/// The playing item at the top of Up next: its artwork with the equalizer mark, title and
 /// creator, under a "Now playing" label (the Queue page's first section). Pressing it does
 /// nothing; it is the anchor the list below follows.
 fn now_playing_row(app: &App, now: &session::Now, w: f32) -> El {
@@ -1139,7 +1129,7 @@ fn now_playing_row(app: &App, now: &session::Now, w: f32) -> El {
         el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .center()
             .fill(Color::BLACK.alpha(0.45))
-            .child(icon(&ic::SPEAKER, 18.0).color(Color::WHITE)),
+            .child(crate::ui::music::eq_bars(app, Color::WHITE)),
     );
     let mut words = col().grow(1.0).shrink().min_w(0.0).gap(2.0).child(
         text(&m.title)
@@ -1192,6 +1182,7 @@ fn next_row(app: &App, m: &Media, key: &str, queued: Option<(usize, usize)>) -> 
         m.kind,
         MediaKind::Song | MediaKind::Album | MediaKind::Station | MediaKind::Artist
     );
+    // The Queue page's row size: 52 pt art in a 68 pt row, title and meta on the same type.
     let (aw, ah) = if square { (52.0, 52.0) } else { (112.0, 63.0) };
     let size = if square { Size::SQUARE } else { Size::CARD };
     let mut art = el()
@@ -1244,7 +1235,8 @@ fn next_row(app: &App, m: &Media, key: &str, queued: Option<(usize, usize)>) -> 
         .w_full()
         .pl(if queued.is_some() { 2.0 } else { 8.0 })
         .pr(4.0)
-        .py(6.0)
+        .py(8.0)
+        .min_h(68.0)
         .gap(10.0)
         .center_y()
         .radius(sz::R_MD)
@@ -1324,8 +1316,80 @@ fn next_row(app: &App, m: &Media, key: &str, queued: Option<(usize, usize)>) -> 
         .transition(Transition::offset(12.0, 0.0).combined(Transition::opacity()))
 }
 
+/// Scratch key: the capsule's quick Up next popover is open.
+pub const QUICK_QUEUE: &str = "dock-quick-queue";
+
+/// The capsule's quick Up next: a popover over the capsule, anchored to its queue button,
+/// with the same sections and editing as Now Playing's panel and one way on to the full
+/// Queue page. Checking or reordering what plays next never leaves the page being browsed.
+pub fn quick_queue(app: &App, window_h: f32) -> Option<El> {
+    if !app.scratch.contains_key(QUICK_QUEUE) {
+        return None;
+    }
+    let t = &app.theme;
+    let now = app.player.now.as_ref()?;
+    let w = 420.0;
+    let h = (window_h * 0.6).clamp(320.0, 640.0);
+    let close = |s: &mut App| {
+        s.scratch.remove(QUICK_QUEUE);
+    };
+    let head = row()
+        .key("qq-head")
+        .w_full()
+        .h(52.0)
+        .pl(20.0)
+        .pr(10.0)
+        .center_y()
+        .child(text("Up next").font(ty::H3).color(t.text))
+        .child(spacer())
+        .child(
+            widgets::icon_button(t, &ic::CLOSE, "Close (Esc)", 32.0)
+                .key("qq-close")
+                .on_press(close),
+        );
+    let footer = row()
+        .key("qq-footer")
+        .w_full()
+        .h(FOOTER_H)
+        .px(14.0)
+        .center_y()
+        .border_sides([1.0, 0.0, 0.0, 0.0], t.hairline)
+        .child(
+            button(t, "Open full queue", Some(&ic::QUEUE), Kind::Ghost)
+                .key("qq-full")
+                .on_press(|s: &mut App| {
+                    s.scratch.remove(QUICK_QUEUE);
+                    s.go_root(Route::Library(crate::app::LibraryTab::Queue))
+                }),
+        );
+    let inner_w = w - 24.0;
+    let panel = col()
+        .key("quick-queue")
+        .w(w)
+        .h(h)
+        .radius(sz::R_CARD)
+        .clip_rounded(sz::R_CARD)
+        .fill(t.overlay.alpha(0.97))
+        .backdrop_blur(28.0)
+        .border(1.0, t.border)
+        .shadow(18.0, 48.0, t.shadow)
+        .role("dialog")
+        .label("Up next")
+        .child(head)
+        .child(el().h(1.0).w_full().fill(t.hairline))
+        .child(now_playing_row(app, now, inner_w))
+        .child(scroll_body(up_next(app, inner_w)))
+        .child(footer);
+    Some(
+        panel
+            .anchored("dock-queue".to_owned(), Side::Top, Align::End, 12.0)
+            .transition(Transition::offset(0.0, 12.0).combined(Transition::opacity()))
+            .modal(true, close),
+    )
+}
+
 /// The open queue row's menu: play, reorder, remove (with Undo) and the channel.
-fn queue_menu(app: &App) -> Option<El> {
+pub(crate) fn queue_menu(app: &App) -> Option<El> {
     let t = &app.theme;
     let i: usize = app.scratch.get(QUEUE_MENU)?.parse().ok()?;
     let m = app.player.queue.get(i)?.clone();

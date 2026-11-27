@@ -92,7 +92,23 @@ pub struct Lives {
     pub pulse: Live<f32>,
     /// 0..1 display level of the peak, for glow opacity.
     pub glow: Live<f32>,
+    /// The three bars of the "now playing" equalizer mark, as rects in an [`EQ_BOX`] square.
+    pub eq: Arc<[Live<[f32; 4]>; 3]>,
 }
+
+/// The equalizer mark's square, in points.
+pub const EQ_BOX: f32 = 14.0;
+const EQ_BAR_W: f32 = 3.0;
+
+/// Bar `i` of the equalizer mark at display level `level`: bottom-aligned, never flat.
+pub fn eq_rect(i: usize, level: f32) -> [f32; 4] {
+    let gap = (EQ_BOX - EQ_BAR_W * 3.0) / 2.0;
+    let h = EQ_BOX * (0.22 + 0.78 * level.clamp(0.0, 1.0));
+    [i as f32 * (EQ_BAR_W + gap), EQ_BOX - h, EQ_BAR_W, h]
+}
+
+/// Bar heights at rest (paused, or before the first levels): a still, readable mark.
+const EQ_REST: [f32; 3] = [0.45, 0.85, 0.6];
 
 /// A meter's fill (or, for the peak, a thin marker) that follows the level without a view
 /// re-run. Its size comes from layout.
@@ -185,6 +201,10 @@ impl Lives {
         self.meters[2].follow(dp);
         self.pulse.set(1.0 + 0.22 * dp);
         self.glow.set(dp);
+        // Left, peak, right: the middle bar leads, the outer ones follow their channels.
+        for (i, v) in [dl, dp, dr].into_iter().enumerate() {
+            self.eq[i].set(eq_rect(i, v));
+        }
     }
 
     /// Sets every bar's played part, for seeks and loads the event thread hasn't seen yet.
@@ -210,6 +230,7 @@ impl Default for Lives {
             meters: Arc::new([Meter::new(false), Meter::new(false), Meter::new(true)]),
             pulse: Live::new(1.0),
             glow: Live::new(0.0),
+            eq: Arc::new(std::array::from_fn(|i| Live::new(eq_rect(i, EQ_REST[i])))),
         }
     }
 }

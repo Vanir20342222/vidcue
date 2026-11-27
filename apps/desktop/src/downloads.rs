@@ -461,10 +461,7 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
                 .child(head)
                 .child(body),
         );
-    el().w_full()
-        .h_full()
-        .child(page)
-        .child(widgets::dock_scrim(app))
+    el().w_full().h_full().child(page)
 }
 
 fn section(t: &crate::theme::Theme, title: &str) -> El {

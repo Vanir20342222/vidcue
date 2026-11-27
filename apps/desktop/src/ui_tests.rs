@@ -602,11 +602,21 @@ fn back_and_forward_restore_each_search_query_and_pages_filter_themselves() {
     settle(&mut rt);
     assert_eq!(rt.state.page_filter, "", "a new page starts unfiltered");
 
-    // Accounts searches the catalog without a scope chip.
+    // Accounts is the first Settings page: its field searches settings, like the rest.
     rt.state.go_root(Route::Account);
     settle(&mut rt);
-    assert!(rt.find("search-scope").is_none());
-    assert!(rt.find("search-field").is_some());
+    assert_eq!(rt.state.search_scope(), crate::app::SearchScope::Page);
+    assert!(rt.find("search-page").is_some());
+    assert!(
+        rt.find("st-nav-accounts").is_some(),
+        "the settings list is beside it"
+    );
+    rt.update(|s, _| s.set_page_filter("google"));
+    settle(&mut rt);
+    assert!(
+        rt.find("st-hit-accounts").is_some(),
+        "a search finds Accounts"
+    );
 }
 
 #[test]
@@ -674,20 +684,32 @@ fn home_continue_watching_shows_progress_skips_finished_and_dedupes_the_feed() {
 #[test]
 fn the_capsule_queue_button_opens_up_next_and_up_next_shows_each_item_once() {
     // The capsule carries prev/play/next only (shuffle and repeat live in Now Playing) and a
-    // queue button that opens Now Playing on Up next.
+    // queue button that opens a quick Up next popover over the page, not Now Playing.
     let mut rt = runtime(Some("dock"));
     assert!(rt.find("dock-shuffle").is_none() && rt.find("dock-repeat").is_none());
-    rt.state.prefs.show_lyrics = true;
+    let route = rt.state.route.clone();
     click(&mut rt, "dock-queue");
-    assert_eq!(rt.state.route, crate::app::Route::Watch);
-    assert!(
-        !rt.state.prefs.show_lyrics,
-        "it opens on Up next, not Lyrics"
-    );
+    assert_eq!(rt.state.route, route, "browsing stays where it was");
+    assert!(rt.find("quick-queue").is_some(), "the popover opens");
     assert!(
         rt.find("np-now-row").is_some(),
         "the playing item is pinned on top"
     );
+    assert!(rt.find("q-0-up").is_some(), "queued rows reorder in place");
+    assert!(rt.find("qq-full").is_some(), "one way on to the full queue");
+    // The overflow no longer repeats the queue page.
+    press(&mut rt, Key::Escape);
+    assert!(rt.find("quick-queue").is_none(), "Escape closes it");
+    click(&mut rt, "dock-more");
+    assert!(rt.find("dock-more-queue").is_none());
+    press(&mut rt, Key::Escape);
+    click(&mut rt, "dock-queue");
+    click(&mut rt, "qq-full");
+    assert_eq!(
+        rt.state.route,
+        crate::app::Route::Library(crate::app::LibraryTab::Queue)
+    );
+    assert!(rt.find("quick-queue").is_none());
 
     // Queued songs taken from later in the list show under "Next in queue" only.
     let rt = runtime(Some("song-queue"));
@@ -715,4 +737,43 @@ fn the_capsule_queue_button_opens_up_next_and_up_next_shows_each_item_once() {
         "the playing song shows under the cover and in Up next's pinned row, not in the list"
     );
     assert!(text_present(&rt, "Next from Night Drive"));
+}
+
+#[test]
+fn artist_jump_chips_bring_their_section_up() {
+    let mut rt = runtime(Some("artist"));
+    for k in [
+        "artist-portrait",
+        "artist-jump-songs",
+        "artist-jump-albums",
+        "artist-jump-singles",
+    ] {
+        assert!(rt.find(k).is_some(), "{k} shows in the artist header");
+    }
+    let hero = rect_of(&rt, "artist-hero");
+    assert!(hero[3] <= 320.0, "the artist header stays short: {hero:?}");
+    click(&mut rt, "artist-jump-singles");
+    let head = rect_of(&rt, "shelf-head-Singles");
+    assert!(
+        head[1] >= 0.0 && head[1] + head[3] <= SIZE.1,
+        "Singles heading is on screen after its chip: {head:?}"
+    );
+}
+
+#[test]
+fn the_sung_line_rests_at_forty_percent_of_the_lyrics_viewport() {
+    let rt = runtime(Some("song-lyrics"));
+    let a = rt
+        .state
+        .player
+        .lyrics
+        .active
+        .expect("the scene has a sung line");
+    let vp = rect_of(&rt, "lyrics-scroll");
+    let line = rect_of(&rt, &format!("lyric-{a}"));
+    let at = (line[1] + line[3] / 2.0 - vp[1]) / vp[3];
+    assert!(
+        (at - crate::ui::lyrics_panel::ACTIVE_AT).abs() < 0.06,
+        "sung line at {at:.2} of the viewport {vp:?}, line {line:?}"
+    );
 }

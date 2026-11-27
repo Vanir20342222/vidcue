@@ -644,7 +644,7 @@ impl App {
                 ("Playlists", "Search playlists", &ic::LIBRARY)
             }
             Route::Downloads => ("Downloads", "Search downloads", &ic::DOWNLOAD),
-            Route::Settings(_) => ("Settings", "Search settings", &ic::SETTINGS),
+            Route::Settings(_) | Route::Account => ("Settings", "Search settings", &ic::SETTINGS),
             _ => return None,
         };
         Some(PageScope { chip, hint, icon })

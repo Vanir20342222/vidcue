@@ -86,11 +86,14 @@ pub const SCENES: &[Scene] = &[
     }),
     // The Up next sheet opens on narrow windows (render below 1000 pt wide, e.g. 900x700);
     // wide, this shows the column with a manual queue to edit above the list.
+    // Narrow-only: the Up next sheet with its mini player. Render it below 1000 pt wide (at
+    // 1440 it matches `song-queue`, the side column).
     ("song-drawer", |a| {
         song_queue(a);
         a.player.side_drawer = true;
     }),
-    // Lyrics in the narrow sheet (render below 1000 pt wide).
+    // Narrow-only: Lyrics in the sheet over the mini player. Render it below 1000 pt wide (at
+    // 1440 it matches `song-lyrics`).
     ("song-sheet-lyrics", |a| {
         song(a, "classic");
         a.prefs.show_lyrics = true;
@@ -114,6 +117,14 @@ pub const SCENES: &[Scene] = &[
         a.config.music_player_style = "vinyl".into();
         a.route = Route::Feed(FeedRoute::root(Tab::Home));
         home_items(a);
+    }),
+    ("dock-queue", |a| {
+        song_queue(a);
+        a.config.music_player_style = "vinyl".into();
+        a.route = Route::Feed(FeedRoute::root(Tab::Home));
+        home_items(a);
+        a.scratch
+            .insert(crate::ui::watch::QUICK_QUEUE.into(), String::new());
     }),
     ("dock-more", |a| {
         song(a, "vinyl");
@@ -142,11 +153,34 @@ pub const SCENES: &[Scene] = &[
         a.set_page_filter("o");
     }),
     ("library-saved", |a| {
-        a.library.saved = videos(8, 40);
-        let saved = a.library.saved.clone();
-        register(a, &saved, false);
+        a.library.saved = mixed_library(a);
         a.saved_urls = a.library.saved.iter().map(|m| m.url.clone()).collect();
         a.route = Route::Library(LibraryTab::Saved);
+    }),
+    ("library-saved-songs", |a| {
+        a.library.saved = mixed_library(a);
+        a.saved_urls = a.library.saved.iter().map(|m| m.url.clone()).collect();
+        a.library.kind = crate::ui::library::KindFilter::Songs;
+        a.route = Route::Library(LibraryTab::Saved);
+    }),
+    ("library-saved-artists", |a| {
+        a.library.saved = mixed_library(a);
+        a.saved_urls = a.library.saved.iter().map(|m| m.url.clone()).collect();
+        a.library.kind = crate::ui::library::KindFilter::Artists;
+        a.route = Route::Library(LibraryTab::Saved);
+    }),
+    ("library-saved-albums", |a| {
+        a.library.saved = mixed_library(a);
+        a.saved_urls = a.library.saved.iter().map(|m| m.url.clone()).collect();
+        a.library.kind = crate::ui::library::KindFilter::Albums;
+        a.route = Route::Library(LibraryTab::Saved);
+    }),
+    ("library-history", |a| {
+        let mut items = mixed_library(a);
+        // Played order, not grouped: kinds interleave as they would in real history.
+        items.sort_by_key(|m| crate::ui::browse::short_hash(&m.url));
+        a.library.history = items;
+        a.route = Route::Library(LibraryTab::History);
     }),
     ("settings-sidebar-open", |a| {
         a.sidebar_open = true;
@@ -221,6 +255,19 @@ pub const SCENES: &[Scene] = &[
         ];
         a.route = Route::Library(LibraryTab::Playlists);
     }),
+    ("library-following", |a| {
+        a.library.local.follows = CREATORS
+            .iter()
+            .enumerate()
+            .map(|(i, c)| crate::ui::library_local::Follow {
+                channel_id: format!("UCfixture{i:015}"),
+                title: (*c).into(),
+                thumbnail: String::new(),
+            })
+            .collect();
+        a.library.local.show_following = true;
+        a.route = Route::Library(LibraryTab::Playlists);
+    }),
     ("settings-feeds", |a| {
         a.library.local.filters = vec![
             crate::ui::library_local::FeedFilter {
@@ -291,6 +338,21 @@ pub const SCENES: &[Scene] = &[
             "state": "idle", "connected": true, "last_success": 0, "pending": 0,
         });
         a.route = Route::Account
+    }),
+    ("account-picker", |a| {
+        a.account.connected = true;
+        a.account.picker = true;
+        a.route = Route::Account
+    }),
+    ("settings-sync-pair", |a| {
+        a.sync.status = serde_json::json!({
+            "signed_in": true, "username": "alex", "server": "https://vidcue.example.org",
+            "state": "idle", "connected": true, "last_success": 0, "pending": 0,
+        });
+        a.sync.devices =
+            vec![serde_json::json!({"id": "d1", "name": "Vidcue on desk", "current": true})];
+        a.sync.pair_ask = true;
+        a.route = Route::Settings(SettingsSection::Sync)
     }),
     ("update-offer", |a| {
         home(a);
@@ -721,6 +783,48 @@ fn watch(a: &mut App) {
 
 /// A song with three manually queued songs ahead of the list. They come from later in that
 /// list, so Up next shows each once (in the queue, not again under "Next from …").
+/// A library of every kind: videos, songs, albums, a YouTube playlist, artists and a channel,
+/// and stations, with their artwork registered.
+fn mixed_library(a: &mut App) -> Vec<Media> {
+    let vids = videos(4, 40);
+    register(a, &vids, false);
+    let tracks = songs(4, 300, MediaKind::Song);
+    let albums = songs(3, 320, MediaKind::Album);
+    let mut lists = videos(1, 60);
+    lists[0].kind = MediaKind::Playlist;
+    lists[0].title = "Late night coding".into();
+    lists[0].url = "https://www.youtube.com/playlist?list=PLfixture0001".into();
+    lists[0].duration = None;
+    register(a, &lists, false);
+    let mut people = songs(3, 340, MediaKind::Artist);
+    for (i, p) in people.iter_mut().enumerate() {
+        p.title = CREATORS[i + 3].into();
+        p.duration = None;
+    }
+    let mut channel = videos(1, 70);
+    channel[0].kind = MediaKind::Channel;
+    channel[0].title = CREATORS[0].into();
+    channel[0].url = "https://www.youtube.com/channel/UCfixture000000000000".into();
+    channel[0].duration = None;
+    let stations = songs(2, 360, MediaKind::Station);
+    let square: Vec<Media> = tracks
+        .iter()
+        .chain(&albums)
+        .chain(&people)
+        .chain(&stations)
+        .cloned()
+        .collect();
+    register(a, &square, true);
+    vids.into_iter()
+        .chain(tracks)
+        .chain(albums)
+        .chain(lists)
+        .chain(people)
+        .chain(channel)
+        .chain(stations)
+        .collect()
+}
+
 fn song_queue(a: &mut App) {
     song(a, "classic");
     let items = songs(8, 200, MediaKind::Song);
@@ -923,6 +1027,7 @@ fn artist(a: &mut App) {
     let mut items = section(songs(8, 400, MediaKind::Song), "Songs");
     for (i, m) in items.iter_mut().enumerate() {
         m.view_count = Some(48_000_000 / (i as u64 + 1) + 310_000 * i as u64);
+        m.channel_follower_count = Some(2_400_000);
     }
     items.extend(section(songs(6, 420, MediaKind::Album), "Albums"));
     items.extend(section(songs(6, 440, MediaKind::Album), "Singles"));

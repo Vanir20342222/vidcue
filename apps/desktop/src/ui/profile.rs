@@ -189,12 +189,15 @@ fn channel_header(app: &App, route: &FeedRoute, state: &FeedState, width: f32) -
         Some(s) => widgets::wash(t, s, -sz::TOPBAR - 20.0, 0.0),
         None => el(),
     };
-    let tabs = row().key("channel-tabs").w_full().gap(28.0).pt(8.0).child(
-        col()
-            .gap(10.0)
-            .child(text("Videos").font(ty::H3).color(t.text))
-            .child(el().w_full().h(3.0).radius(1.5).fill(t.text)),
-    );
+    // The engine returns only the uploads tab, so a one-tab bar would be a control with
+    // nothing to switch; a plain section heading says what follows instead.
+    let tabs = row()
+        .key("channel-videos-head")
+        .w_full()
+        .h(40.0)
+        .mt(18.0)
+        .center_y()
+        .child(text("Videos").font(ty::SHELF).color(t.text));
     el().w_full().child(wash).child(
         col()
             .w(width)
@@ -211,8 +214,7 @@ fn channel_header(app: &App, route: &FeedRoute, state: &FeedState, width: f32) -
                     .child(el().mt(-48.0).child(avatar(app, &thumb, &title, 136.0)))
                     .child(words),
             )
-            .child(tabs)
-            .child(el().w_full().h(1.0).fill(t.hairline)),
+            .child(tabs),
     )
 }
 
@@ -220,7 +222,10 @@ fn artist_hero(app: &App, route: &FeedRoute, state: &FeedState, width: f32) -> E
     let t = &app.theme;
     let title = name(route, state);
     let first = state.items.first();
-    let hero_h = if width >= 1100.0 { 360.0 } else { 300.0 };
+    let wide = width >= 1100.0;
+    // Short enough that Top songs and the start of Albums share the first screen.
+    let hero_h = if wide { 300.0 } else { 256.0 };
+    let portrait = if wide { 200.0 } else { 168.0 };
     let reach = sz::TOPBAR + 20.0;
     // The artist's picture when the page carries one, else the lead song's artwork.
     let thumb = first
@@ -230,39 +235,48 @@ fn artist_hero(app: &App, route: &FeedRoute, state: &FeedState, width: f32) -> E
         .as_deref()
         .and_then(|u| app.images.get(u, Size::AVATAR))
         .or_else(|| first.and_then(|m| app.images.get(&thumb_url(m, Size::SQUARE), Size::SQUARE)));
+    // A soft wash of the picture behind the header: atmosphere only, the crisp portrait in
+    // front carries the identity.
     let mut bg = el()
         .key("artist-hero-bg")
         .pin(Some(0.0), Some(-reach), Some(0.0), None)
         .h(hero_h + reach)
         .clip_rounded(0.0)
-        .fill(t.raised)
+        .fill(t.bg)
         .inert();
-    match picture {
-        Some(img) => {
-            bg = bg.child(
-                el().pin(Some(-40.0), Some(-120.0), Some(-40.0), Some(-120.0))
-                    .pixels_fit(img.pixels(), SurfaceFit::Fill)
-                    .blur(18.0)
-                    .opacity(0.9),
-            );
-        }
-        None => {
-            if let Some(m) = first {
-                bg = bg.child(widgets::art_fallback(t, m, 0.0));
-            }
-        }
-    }
-    // Fades into the page so the shelves below sit on plain background.
-    bg = bg
-        .child(
-            el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .gradient(Color::BLACK.alpha(0.0), Color::BLACK.alpha(0.35)),
-        )
-        .child(
-            el().pin(Some(0.0), None, Some(0.0), Some(0.0))
-                .h(hero_h * 0.55)
-                .gradient(t.bg.alpha(0.0), t.bg),
+    if let Some(img) = &picture {
+        bg = bg.child(
+            el().pin(Some(-80.0), Some(-160.0), Some(-80.0), Some(-160.0))
+                .pixels_fit(img.pixels(), SurfaceFit::Fill)
+                .blur(48.0)
+                .opacity(if t.dark { 0.55 } else { 0.4 }),
         );
+    }
+    bg = bg.child(
+        el().pin(Some(0.0), None, Some(0.0), Some(0.0))
+            .h((hero_h + reach) * 0.7)
+            .gradient(t.bg.alpha(0.0), t.bg),
+    );
+    let mut face = el()
+        .key("artist-portrait")
+        .size(portrait, portrait)
+        .radius(portrait / 2.0)
+        .clip_rounded(portrait / 2.0)
+        .fill(t.raised)
+        .shadow(18.0, 40.0, t.shadow);
+    face = match (&picture, first) {
+        (Some(img), _) => face.child(
+            el().w_full()
+                .h_full()
+                .pixels_fit(img.pixels(), SurfaceFit::Fill),
+        ),
+        (None, Some(m)) => face.child(widgets::art_fallback(t, m, 48.0)),
+        (None, None) => face.child(
+            text(title.chars().take(1).collect::<String>().to_uppercase())
+                .font(ty::HERO)
+                .color(t.accent),
+        ),
+    };
     let (r1, r2) = (route.clone(), route.clone());
     let songs: Vec<Media> = state
         .items
@@ -276,59 +290,117 @@ fn artist_hero(app: &App, route: &FeedRoute, state: &FeedState, width: f32) -> E
         songs
     };
     let (items1, items2) = (playlist.clone(), playlist);
-    let fg = if t.dark { t.text } else { Color::WHITE };
-    let words = col()
-        .w_full()
-        .h(hero_h)
-        .px(sz::PAGE_PAD)
-        .pb(8.0)
-        .gap(14.0)
-        .justify_end()
-        .child(text("Artist").font(ty::SMALL_STRONG).color(fg.alpha(0.8)))
+    let mut meta: Vec<String> = Vec::new();
+    if let Some(n) = first.and_then(|m| m.channel_follower_count) {
+        meta.push(format!("{} subscribers", count(n)));
+    }
+    let mut actions = row()
+        .key("artist-actions")
+        .gap(10.0)
+        .pt(8.0)
+        .center_y()
+        .flex_wrap()
         .child(
-            text(&title)
-                .font(if width >= 1100.0 {
-                    ty::HERO
-                } else {
-                    ty::DISPLAY
-                })
-                .color(fg)
-                .max_lines(1),
+            play_button(app)
+                .key("artist-play")
+                .on_press(move |s: &mut App| {
+                    crate::player::actions::play_all(s, r1.tab, r1.request.clone(), &items1, false)
+                }),
         )
         .child(
-            row()
-                .gap(10.0)
-                .pt(6.0)
-                .center_y()
-                .child(
-                    play_button(app)
-                        .key("artist-play")
-                        .on_press(move |s: &mut App| {
-                            crate::player::actions::play_all(
-                                s,
-                                r1.tab,
-                                r1.request.clone(),
-                                &items1,
-                                false,
-                            )
-                        }),
-                )
-                .child(
-                    button(t, "Shuffle", Some(&ic::SHUFFLE), Kind::Secondary)
-                        .key("artist-shuffle")
-                        .on_press(move |s: &mut App| {
-                            crate::player::actions::play_all(
-                                s,
-                                r2.tab,
-                                r2.request.clone(),
-                                &items2,
-                                true,
-                            )
-                        }),
-                )
-                .child(follow_button(app, route, &title, first)),
+            button(t, "Shuffle", Some(&ic::SHUFFLE), Kind::Secondary)
+                .key("artist-shuffle")
+                .on_press(move |s: &mut App| {
+                    crate::player::actions::play_all(s, r2.tab, r2.request.clone(), &items2, true)
+                }),
+        )
+        .child(follow_button(app, route, &title, first));
+    let jumps = jump_targets(route, state);
+    if !jumps.is_empty() {
+        actions = actions.child(el().w(1.0).h(24.0).mx(6.0).fill(t.border));
+        for (label, row_index) in jumps {
+            actions = actions.child(jump_chip(app, label, row_index));
+        }
+    }
+    let mut words = col()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(6.0)
+        .child(text("Artist").font(ty::SMALL_STRONG).color(t.muted))
+        .child(
+            text(&title)
+                .font(if wide { ty::HERO } else { ty::DISPLAY })
+                .color(t.text)
+                .max_lines(1),
         );
-    el().w_full().child(bg).child(words)
+    if !meta.is_empty() {
+        words = words.child(text(meta.join("  ·  ")).font(ty::BODY).color(t.muted));
+    }
+    words = words.child(actions);
+    el().w_full().child(bg).child(
+        row()
+            .key("artist-hero")
+            .w_full()
+            .h(hero_h)
+            .px(sz::PAGE_PAD)
+            .pb(24.0)
+            .gap(if wide { 36.0 } else { 28.0 })
+            .items_end()
+            .child(face)
+            .child(words),
+    )
+}
+
+/// The artist page's section shortcuts: a label and the feed row its shelf sits on (row 0
+/// is this header, so shelf `i` is row `i + 1`). Only sections the page has get one.
+fn jump_targets(route: &FeedRoute, state: &FeedState) -> Vec<(&'static str, usize)> {
+    let Some(list) = shelves::group(route, &state.items) else {
+        return Vec::new();
+    };
+    let find = |word: &str| {
+        list.iter()
+            .position(|s| s.title.to_lowercase().contains(word))
+    };
+    let mut out = Vec::new();
+    if let Some(i) = list.iter().position(Shelf::songs).or_else(|| find("song")) {
+        out.push(("Songs", i + 1));
+    }
+    if let Some(i) = find("album") {
+        out.push(("Albums", i + 1));
+    }
+    if let Some(i) = find("single") {
+        out.push(("Singles", i + 1));
+    }
+    out
+}
+
+/// Feed-row key of shelf row `row` (see `browse::view`'s virtual rows).
+pub fn row_key(row: usize) -> String {
+    format!("row-{row}")
+}
+
+fn jump_chip(app: &App, label: &'static str, row_index: usize) -> El {
+    let t = &app.theme;
+    row()
+        .key(format!("artist-jump-{}", label.to_lowercase()))
+        .h(34.0)
+        .px(14.0)
+        .center_y()
+        .radius(sz::R_PILL)
+        .border(1.0, t.border)
+        .hover(t.hover)
+        .press_scale(0.95)
+        .role("button")
+        .label(format!("Jump to {label}"))
+        .focusable(true)
+        .cursor(rune::Cursor::Pointer)
+        .on_press_tx(move |_s: &mut App, tx: &mut rune::Tx| {
+            // Bring the shelf in (a virtual row may not be mounted yet), then land its
+            // heading just under the top bar.
+            tx.scroll_into_view_in("feed-rows", row_key(row_index));
+        })
+        .child(text(label).font(ty::SMALL_STRONG).color(t.text))
 }
 
 /// Shelves that the channel, artist and search pages draw their own way. `None` leaves the

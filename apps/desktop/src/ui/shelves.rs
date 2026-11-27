@@ -296,11 +296,10 @@ fn quick_picks(
             let i = c * PICK_ROWS + r;
             let (media, tab, sib) = (m.clone(), route.tab, siblings.clone());
             column = column.child(
-                widgets::media_row(
+                widgets::pick_row(
                     app,
                     m,
                     &format!("pick-{i}-{}", crate::ui::browse::short_hash(&m.url)),
-                    None,
                 )
                 .cursor(rune::Cursor::Pointer)
                 .on_press(move |s: &mut App| {

@@ -119,7 +119,7 @@ pub fn panel_width(app: &App, window_w: f32) -> f32 {
 /// Narrow windows, Watch (the caller passes a narrow width) and Settings (which has its own
 /// section list) show the icon rail unless the full panel was pinned open.
 fn forced_rail(app: &App, window_w: f32) -> bool {
-    window_w < 1100.0 || matches!(app.route, Route::Settings(_))
+    window_w < 1100.0 || matches!(app.route, Route::Settings(_) | Route::Account)
 }
 
 fn compact(app: &App, window_w: f32) -> bool {

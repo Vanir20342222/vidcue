@@ -208,11 +208,8 @@ pub fn view(app: &App, cx: &mut Cx<App>, route: &FeedRoute) -> El {
             }
         })
         .child(rows);
-    el().key("feed-page")
-        .w_full()
-        .h_full()
-        .child(scroll)
-        .child(widgets::dock_scrim(app))
+    // The window places the one capsule scrim over every page (`ui::view`).
+    el().key("feed-page").w_full().h_full().child(scroll)
 }
 
 fn skeleton_row(app: &App, layout: Layout, i: usize, square: bool) -> El {
@@ -370,7 +367,11 @@ fn header(app: &App, route: &FeedRoute, state: &FeedState, width: f32) -> El {
         // The first thing on the page is where you left off: the videos you were watching on
         // Home, the stations you saved on Radio (with genre filters under them).
         if let Some(shelf) = lead_shelf(app, route) {
-            h = h.child(shelves::shelf_row(app, route, &shelf, 98, width));
+            h = h.child(if route.tab == Tab::Radio {
+                saved_strip(app, route, &shelf.items)
+            } else {
+                shelves::shelf_row(app, route, &shelf, 98, width)
+            });
         }
         if route.tab == Tab::Home && is_front(route) {
             let resume = continue_items(app);
@@ -390,9 +391,6 @@ fn header(app: &App, route: &FeedRoute, state: &FeedState, width: f32) -> El {
                 );
             }
         }
-        if let Some(g) = genre_chips(app, route, state) {
-            h = h.child(g);
-        }
         // The Vidcue server's recommendations, when switched on (Android's "For you" shelf).
         if route.request == BrowseRequest::Home
             && route.tab == Tab::Home
@@ -411,7 +409,11 @@ fn header(app: &App, route: &FeedRoute, state: &FeedState, width: f32) -> El {
         // Column labels over a track list, as music apps head an album's songs.
         if layout_for(&state.items, width, false, false) == Layout::List && state.error.is_none() {
             h = h.child(el().w_full().px(sz::PAGE_PAD - 10.0).pt(6.0).child(
-                widgets::track_header(app, (width - sz::PAGE_PAD * 2.0).max(320.0)),
+                widgets::track_header_for(
+                    app,
+                    (width - sz::PAGE_PAD * 2.0).max(320.0),
+                    &state.items,
+                ),
             ));
         }
     } else {
@@ -535,6 +537,9 @@ fn empty_hint(route: &FeedRoute) -> &'static str {
 }
 
 fn chips(app: &App, route: &FeedRoute) -> El {
+    if route.tab == Tab::Radio {
+        return radio_chips(app, route);
+    }
     let t = &app.theme;
     let mut r = row()
         .key("chips")
@@ -562,14 +567,6 @@ fn chips(app: &App, route: &FeedRoute) -> El {
             },
         ));
     }
-    if route.tab == Tab::Radio {
-        for (label, cc) in radio_countries(app) {
-            let tab = route.tab;
-            r = r.child(chip(t, &label, false).on_press(move |s: &mut App| {
-                s.open_feed(tab, BrowseRequest::RadioCountry(cc.clone()), label.clone())
-            }));
-        }
-    }
     let refresh_route = route.clone();
     r.child(spacer()).child(
         widgets::icon_button(t, &ic::REFRESH, "Refresh", 34.0)
@@ -587,11 +584,12 @@ fn lead_shelf(app: &App, route: &FeedRoute) -> Option<shelves::Shelf> {
     let items: Vec<Media> = match route.tab {
         // Home's lead is the resume row (`resume_row`), not a plain shelf.
         Tab::Home => Vec::new(),
-        Tab::Radio => app
+        Tab::Radio if radio_genre(app, route).is_none() => app
             .feeds
             .get(&favorites_route())
             .map(|f| f.items.clone())
             .unwrap_or_default(),
+        Tab::Radio => Vec::new(),
         Tab::Music => Vec::new(),
     };
     if items.is_empty() {
@@ -832,15 +830,20 @@ fn radio_genre(app: &App, route: &FeedRoute) -> Option<String> {
         .flatten()
 }
 
-/// Radio's genre filters, from the stations' own tags: All, then the commonest genres. They
-/// narrow the station grid in place. The row also asks for the saved stations once it shows,
-/// so the "Saved stations" shelf above it fills in on the first visit.
-fn genre_chips(app: &App, route: &FeedRoute, state: &FeedState) -> Option<El> {
-    if route.tab != Tab::Radio || !is_front(route) {
-        return None;
-    }
+/// Radio's one filter row, at the top of the page: All, Saved, then the commonest genres
+/// among the channels (they narrow the station grid in place), then pinned countries, with
+/// Refresh at the end. The row also asks for the saved stations once it shows, so the strip
+/// of saved stations under it fills in on the first visit.
+fn radio_chips(app: &App, route: &FeedRoute) -> El {
+    let t = &app.theme;
+    let front = FeedRoute::root(Tab::Radio);
     let mut counts: Vec<(String, usize)> = Vec::new();
-    for m in &state.items {
+    for m in app
+        .feeds
+        .get(&front)
+        .map(|f| f.items.as_slice())
+        .unwrap_or_default()
+    {
         let Some(g) = station_genre(m) else {
             continue;
         };
@@ -849,45 +852,164 @@ fn genre_chips(app: &App, route: &FeedRoute, state: &FeedState) -> Option<El> {
             None => counts.push((g, 1)),
         }
     }
-    let load_saved = |s: &mut App, visible: bool, _tx: &mut Tx| {
-        if visible {
-            feed::ensure(s, &favorites_route(), false);
-        }
-    };
-    if counts.len() < 2 {
-        return Some(el().key("radio-genres").on_visible(load_saved));
-    }
     counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    let t = &app.theme;
-    let picked = app.scratch.get(GENRE_KEY).cloned();
-    let mut r = row()
-        .key("radio-genres")
-        .w_full()
-        .px(sz::PAGE_PAD)
+    let picked = radio_genre(app, route);
+    let on_front = is_front(route);
+    let go_front = |s: &mut App| {
+        let front = FeedRoute::root(Tab::Radio);
+        s.route = Route::Feed(front.clone());
+        feed::ensure(s, &front, false);
+    };
+    let mut chips_row = row()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
         .gap(8.0)
         .flex_wrap()
         .role("tablist")
         .focus_group()
-        .on_visible(load_saved)
         .child(
-            chip(t, "All genres", picked.is_none())
+            chip(t, "All", on_front && picked.is_none())
                 .key("genre-all")
-                .on_press(|s: &mut App| {
+                .on_press(move |s: &mut App| {
                     s.scratch.remove(GENRE_KEY);
+                    go_front(s);
+                }),
+        )
+        .child(
+            chip(t, "Saved", route.request == BrowseRequest::Favorites)
+                .key("chip-saved")
+                .on_press(|s: &mut App| {
+                    let saved = favorites_route();
+                    s.route = Route::Feed(saved.clone());
+                    feed::ensure(s, &saved, false);
                 }),
         );
-    for (g, _) in counts.into_iter().take(12) {
-        let label = capitalise(&g);
-        let on = picked.as_deref() == Some(g.as_str());
-        r = r.child(
-            chip(t, &label, on)
-                .key(format!("genre-{g}"))
-                .on_press(move |s: &mut App| {
+    if counts.len() >= 2 {
+        for (g, _) in counts.into_iter().take(8) {
+            let label = capitalise(&g);
+            let on = on_front && picked.as_deref() == Some(g.as_str());
+            chips_row = chips_row.child(chip(t, &label, on).key(format!("genre-{g}")).on_press(
+                move |s: &mut App| {
                     s.scratch.insert(GENRE_KEY.into(), g.clone());
+                    go_front(s);
+                },
+            ));
+        }
+    }
+    for (label, cc) in radio_countries(app) {
+        chips_row = chips_row.child(chip(t, &label, false).on_press(move |s: &mut App| {
+            s.open_feed(
+                Tab::Radio,
+                BrowseRequest::RadioCountry(cc.clone()),
+                label.clone(),
+            )
+        }));
+    }
+    let refresh_route = route.clone();
+    row()
+        .key("chips")
+        .w_full()
+        .px(sz::PAGE_PAD)
+        .gap(12.0)
+        .items_start()
+        .on_visible(|s: &mut App, visible: bool, _tx: &mut Tx| {
+            if visible {
+                feed::ensure(s, &favorites_route(), false);
+            }
+        })
+        .child(chips_row)
+        .child(
+            widgets::icon_button(t, &ic::REFRESH, "Refresh", 34.0)
+                .on_press(move |s: &mut App| crate::feed::ensure(s, &refresh_route, true)),
+        )
+}
+
+/// The stations you saved, as one compact strip of pills (art, name, a live dot) under the
+/// filter row: a few saved stations no longer leave most of a shelf empty, and the strip
+/// scrolls sideways when there are many. "Saved" in the filter row opens them all.
+fn saved_strip(app: &App, route: &FeedRoute, items: &[Media]) -> El {
+    let t = &app.theme;
+    let sib = Rc::new(items.to_vec());
+    let playing_url = app.player.now.as_ref().map(|n| n.media.url.clone());
+    let mut strip = row().px(sz::PAGE_PAD).gap(10.0).center_y();
+    for (i, m) in items.iter().enumerate() {
+        let mut art = el()
+            .size(36.0, 36.0)
+            .radius(18.0)
+            .clip_rounded(18.0)
+            .fill(t.raised);
+        art = match app
+            .images
+            .get(&thumb_url(m, Size::SQUARE), Size::SQUARE)
+            .filter(|_| app.config.thumbnails)
+        {
+            Some(img) => art.child(
+                el().w_full()
+                    .h_full()
+                    .pixels_fit(img.pixels(), rune::SurfaceFit::Fill),
+            ),
+            None => art.child(widgets::art_fallback(t, m, 14.0)),
+        };
+        let playing = playing_url.as_deref() == Some(m.url.as_str());
+        let (media, tab, sib) = (m.clone(), route.tab, sib.clone());
+        strip = strip.child(
+            row()
+                .key(format!("saved-station-{i}"))
+                .label(m.title.as_str())
+                .role("button")
+                .h(48.0)
+                .pl(6.0)
+                .pr(16.0)
+                .gap(10.0)
+                .center_y()
+                .radius(sz::R_PILL)
+                .fill(if playing { t.accent_soft } else { t.surface })
+                .border(1.0, t.hairline)
+                .hover(t.hover)
+                .press_scale(0.97)
+                .cursor(rune::Cursor::Pointer)
+                .on_press(move |s: &mut App| {
+                    crate::player::actions::open_item(s, tab, &media, &sib)
+                })
+                .child(art)
+                .child(
+                    text(&m.title)
+                        .font(ty::BODY_STRONG)
+                        .color(t.text)
+                        .max_lines(1)
+                        .max_w(200.0),
+                )
+                .child(if playing {
+                    widgets::now_playing_marker(t)
+                } else {
+                    live_dot(t)
                 }),
         );
     }
-    Some(r)
+    col()
+        .key("saved-stations")
+        .w_full()
+        .gap(10.0)
+        .child(
+            row()
+                .w_full()
+                .px(sz::PAGE_PAD)
+                .center_y()
+                .child(text("Your stations").font(ty::H2).color(t.text)),
+        )
+        .child(
+            col()
+                .key("saved-strip-scroll")
+                .w_full()
+                .scroll_x()
+                .child(strip),
+        )
+}
+
+/// The small red dot that marks a stream as live.
+fn live_dot(t: &crate::theme::Theme) -> El {
+    el().size(7.0, 7.0).radius(3.5).fill(t.error)
 }
 
 /// A station's genre, lower-cased: cliamp names it in the creator slot ("cliamp radio" when it

@@ -26,10 +26,14 @@ pub fn is_video_search(route: &FeedRoute) -> bool {
     route.tab == Tab::Home && crate::feed::search_query(&route.request).is_some()
 }
 
-/// Thumbnail width of a result row for a page of `inner` width.
+/// Thumbnail width of a result row for a page of `inner` width. Sized so three results fit
+/// in the first view at 1440×900 (and two at 1000×760) under the query and its filter chips.
 fn thumb_w(inner: f32) -> f32 {
-    (inner * 0.36).clamp(240.0, 400.0)
+    (inner * 0.3).clamp(220.0, 320.0)
 }
+
+/// Avatar size of a channel result.
+const CHANNEL_AVATAR: f32 = 72.0;
 
 /// One video-search result row.
 pub fn result_row(
@@ -50,8 +54,9 @@ pub fn result_row(
     let open = move |s: &mut App| crate::player::actions::open_item(s, tab, &media, &sib);
 
     if round {
-        // A channel: avatar centred in the thumbnail column, then name, count and Follow.
-        let d = (th * 0.8).min(136.0);
+        // A channel: one compact row (avatar, name and count, then Follow right beside the
+        // name) so it doesn't push the first playable results down the page.
+        let d = CHANNEL_AVATAR;
         let url = if m.channel_thumbnail.is_empty() {
             thumb_url(m, Size::AVATAR)
         } else {
@@ -71,7 +76,7 @@ pub fn result_row(
             ),
             None => av.child(
                 text(m.title.chars().take(1).collect::<String>().to_uppercase())
-                    .font(ty::DISPLAY)
+                    .font(ty::H1)
                     .color(t.accent),
             ),
         };
@@ -79,38 +84,39 @@ pub fn result_row(
         if let Some(n) = m.channel_follower_count {
             meta.push(format!("{} subscribers", count(n)));
         }
+        if !m.description.is_empty() {
+            meta.push(m.description.clone());
+        }
         let id = m.browse_id.clone().unwrap_or_else(|| m.channel_id.clone());
         let following = app.library.local.following(&id);
         let (fid, ftitle, fthumb) = (id.clone(), m.title.clone(), m.channel_thumbnail.clone());
         let mut words = col()
-            .grow(1.0)
             .shrink()
             .min_w(0.0)
+            .max_w((inner * 0.5).max(260.0))
             .gap(4.0)
             .child(text(&m.title).font(ty::H3).color(t.text).max_lines(1));
         if !meta.is_empty() {
-            words = words.child(text(meta.join(" · ")).font(ty::SMALL).color(t.muted));
-        }
-        if !m.description.is_empty() {
             words = words.child(
-                text(&m.description)
+                text(meta.join("  ·  "))
                     .font(ty::SMALL)
-                    .color(t.faint)
-                    .max_lines(2),
+                    .color(t.muted)
+                    .max_lines(1),
             );
         }
         let mut r = row()
             .key(key)
             .w_full()
             .px(sz::PAGE_PAD - 10.0)
+            .pb(8.0)
+            .gap(8.0)
             .center_y()
             .child(
                 row()
-                    .grow(1.0)
                     .shrink()
                     .min_w(0.0)
                     .padding(10.0)
-                    .gap(20.0)
+                    .gap(18.0)
                     .center_y()
                     .radius(sz::R_CARD)
                     .hover(t.hover)
@@ -118,12 +124,12 @@ pub fn result_row(
                     .label(m.title.as_str())
                     .cursor(rune::Cursor::Pointer)
                     .on_press(open)
-                    .child(el().w(tw).h(th).center().child(av))
+                    .child(av)
                     .child(words),
             );
         if crate::ui::browse::is_channel_id(&id) {
             r = r.child(
-                el().pl(12.0).pr(10.0).center().child(
+                el().center().child(
                     button(
                         t,
                         if following { "Following" } else { "Follow" },
@@ -337,10 +343,12 @@ fn top_result(
     };
     let inner = (width - sz::PAGE_PAD * 2.0).max(320.0);
     let side_by_side = inner >= SIDE_BY_SIDE && songs.is_some();
+    // Beside the songs the card takes a share of the row; under them it hugs its content
+    // instead of stretching an empty band across the page.
     let card_w = if side_by_side {
         (inner * 0.42).clamp(380.0, 520.0)
     } else {
-        inner
+        inner.min(520.0)
     };
     let round = matches!(m.kind, MediaKind::Artist | MediaKind::Channel);
     let d = if side_by_side { 132.0 } else { 112.0 };
@@ -427,20 +435,7 @@ fn top_result(
                     .max_lines(2),
             )
             .child(text(sub).font(ty::BODY).color(t.muted).max_lines(1))
-            .child(
-                row().gap(10.0).pt(10.0).child(
-                    button(
-                        t,
-                        if round { "Open" } else { "Play" },
-                        Some(if round { &ic::FORWARD } else { &ic::PLAY }),
-                        Kind::Primary,
-                    )
-                    .key("top-result-open")
-                    .on_press(move |s: &mut App| {
-                        crate::player::actions::open_item(s, tab, &media2, &sib2)
-                    }),
-                ),
-            ),
+            .child(top_actions(app, tab, &media2, &sib2)),
     );
     let left = col()
         .gap(14.0)
@@ -501,6 +496,80 @@ fn top_result(
             .child(left.w_full())
             .child(list.w_full())
     }
+}
+
+/// The Top result's buttons: Play first, then what fits the kind. A song gets Save; an
+/// artist, album or playlist gets Shuffle. Collections are fetched first and played from
+/// their own tracks, so Play never just opens a page.
+fn top_actions(app: &App, tab: Tab, m: &Media, siblings: &Rc<Vec<Media>>) -> El {
+    let t = &app.theme;
+    let collection = m.collection() || matches!(m.kind, MediaKind::Artist | MediaKind::Channel);
+    let (media, sib) = (m.clone(), siblings.clone());
+    let play = button(t, "Play", Some(&ic::PLAY), Kind::Primary)
+        .key("top-result-play")
+        .on_press(move |s: &mut App| {
+            if collection {
+                play_collection(s, tab, &media, false);
+            } else {
+                crate::player::actions::open_item(s, tab, &media, &sib);
+            }
+        });
+    let media = m.clone();
+    let second = if collection {
+        button(t, "Shuffle", Some(&ic::SHUFFLE), Kind::Secondary)
+            .key("top-result-shuffle")
+            .on_press(move |s: &mut App| play_collection(s, tab, &media, true))
+    } else {
+        let saved = app.saved_urls.contains(&m.url);
+        button(
+            t,
+            if saved { "Saved" } else { "Save" },
+            Some(if saved { &ic::CHECK } else { &ic::PLUS }),
+            Kind::Secondary,
+        )
+        .key("top-result-save")
+        .on_press(move |s: &mut App| s.toggle_saved(&media))
+    };
+    row().gap(10.0).pt(10.0).child(play).child(second)
+}
+
+/// Fetches an artist, album or playlist and plays it from its own tracks (shuffled or not).
+fn play_collection(app: &mut App, tab: Tab, m: &Media, shuffle: bool) {
+    let id = m
+        .browse_id
+        .clone()
+        .or_else(|| Some(m.channel_id.clone()).filter(|c| !c.is_empty()))
+        .unwrap_or_else(|| m.url.clone());
+    let request = vidcue_core::BrowseRequest::Collection(id);
+    let title = m.title.clone();
+    app.be.call(
+        crate::backend::op(
+            "browse",
+            serde_json::json!({ "request": request, "tab": tab.id() }),
+        ),
+        move |s, r, _| {
+            let items = r
+                .ok()
+                .and_then(|v| serde_json::from_value::<vidcue_core::Page>(v).ok())
+                .map(|p| p.items)
+                .unwrap_or_default();
+            // An artist page mixes shelves; its songs are what Play means.
+            let songs: Vec<Media> = items
+                .iter()
+                .filter(|i| i.kind == MediaKind::Song)
+                .cloned()
+                .collect();
+            let list = if songs.is_empty() { items } else { songs };
+            if list.iter().all(Media::collection) {
+                s.toast(
+                    crate::app::ToastKind::Error,
+                    format!("Couldn’t play “{title}”. Open it to try again"),
+                );
+                return;
+            }
+            crate::player::actions::play_all(s, tab, request, &list, shuffle);
+        },
+    );
 }
 
 /// The Songs shelf after a Top result. Its first rows already sit beside (or under) the Top

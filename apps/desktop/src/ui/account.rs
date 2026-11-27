@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 
 use rune::tok::motion;
-use rune::{Cx, El, ScrollSpec, Stagger, TextEdit, Transition, Tx, col, el, icon, row, text};
+use rune::{Cx, El, Stagger, TextEdit, Transition, Tx, col, el, icon, row, text};
 use serde_json::{Value, json};
 use vidcue_services::auth::BrowserProfile;
 
@@ -15,7 +15,7 @@ use crate::app::{App, ToastKind};
 use crate::backend::{ApiError, op};
 use crate::icons as ic;
 use crate::theme::{Theme, sz, ty};
-use crate::ui::widgets::{Kind, button, icon_button};
+use crate::ui::widgets::{Kind, button};
 
 /// The largest cookie document the engine accepts.
 pub const MAX_COOKIE_BYTES: u64 = 2 * 1024 * 1024;
@@ -33,8 +33,10 @@ pub struct AccountUi {
     /// What is being imported right now, if anything.
     pub busy: Option<String>,
     pub confirm_disconnect: bool,
-    /// "Other ways to sign in" is expanded.
+    /// "Advanced sign-in" is expanded.
     pub more: bool,
+    /// The Google account picker is open.
+    pub picker: bool,
 }
 
 impl Default for AccountUi {
@@ -48,12 +50,14 @@ impl Default for AccountUi {
             busy: None,
             confirm_disconnect: false,
             more: false,
+            picker: false,
         }
     }
 }
 
 pub fn enter(app: &mut App) {
     app.account.confirm_disconnect = false;
+    app.account.picker = false;
     refresh(app);
     let paths = app.be.paths.shared.clone();
     app.be.blocking(
@@ -284,7 +288,7 @@ fn set_index(app: &mut App, i: u32) {
     if i != app.config.account_index {
         app.edit_config(|c| c.account_index = i);
         app.feeds.pages.clear();
-        app.toast(ToastKind::Info, format!("Using Google account slot {i}"));
+        app.toast(ToastKind::Info, format!("Using {}", slot_name(i)));
     }
 }
 
@@ -324,46 +328,33 @@ pub fn profile_name(path: &std::path::Path) -> String {
 
 // ---- view ----
 
-pub fn view(app: &App, _cx: &mut Cx<App>) -> El {
+/// Accounts is the first page of Settings: the settings list beside it, same template.
+pub fn view(app: &App, cx: &mut Cx<App>) -> El {
+    crate::ui::settings::accounts_view(app, cx)
+}
+
+/// The page's cards, below the title the settings shell draws.
+pub fn body(app: &App) -> Vec<El> {
     let t = &app.theme;
     let blocks: Vec<El> = vec![
-        crate::ui::widgets::page_title(
-            t,
-            "Accounts",
-            Some("Both are optional. Search, watch and listen work without them."),
-        ),
         crate::ui::sync::section(t, "YouTube", youtube_card(app)),
         crate::ui::sync::section(t, "Vidcue Sync", sync_card(app)),
     ];
     let n = blocks.len();
     let stagger = Stagger::new(0.05);
-    let blocks = blocks.into_iter().enumerate().map(|(i, c)| {
-        c.transition(Transition::offset(0.0, 14.0).combined(Transition::opacity()))
-            .enter_delay(stagger.delay(i, n))
-    });
-
-    col()
-        .key("account-page")
-        .w_full()
-        .h_full()
-        .scroll(ScrollSpec {
-            stick_bottom: false,
+    blocks
+        .into_iter()
+        .enumerate()
+        .map(|(i, c)| {
+            c.transition(Transition::offset(0.0, 14.0).combined(Transition::opacity()))
+                .enter_delay(stagger.delay(i, n))
         })
-        .on_scroll_offset(crate::ui::topbar::track(app))
-        .child(
-            col()
-                .w_full()
-                .px(sz::PAGE_PAD)
-                .pt(sz::TOPBAR + 24.0)
-                .pb(crate::ui::widgets::dock_inset(app))
-                .child(
-                    col()
-                        .w_full()
-                        .max_w(crate::ui::settings::PAGE_MAX)
-                        .gap(22.0)
-                        .children(blocks),
-                ),
-        )
+        .collect()
+}
+
+/// A Google account slot as people see it: "Account 1" is the browser's first.
+pub fn slot_name(i: u32) -> String {
+    format!("Account {}", i + 1)
 }
 
 /// The head of a service card: glyph tile, the state, and what the service unlocks. The
@@ -458,7 +449,7 @@ fn youtube_card(app: &App) -> El {
     } else {
         c = c.child(google_block(t, busy));
     }
-    c.child(other_ways(app, busy))
+    c.child(advanced(app, busy))
 }
 
 /// Vidcue Sync: your own server, separate from YouTube. Sign in right here.
@@ -529,8 +520,10 @@ fn google_block(t: &Theme, busy: bool) -> El {
         )
 }
 
-/// Collapsed by default: browser import, cookie file, pasted header, terminal session.
-fn other_ways(app: &App, busy: bool) -> El {
+/// Collapsed by default, at the foot of the card: every way in besides Google's own page
+/// (browser cookies, a cookie file, a pasted header, an earlier Vidcue session) and where the
+/// session is kept.
+fn advanced(app: &App, busy: bool) -> El {
     let t = &app.theme;
     let open = app.account.more;
     let toggle = row()
@@ -545,22 +538,25 @@ fn other_ways(app: &App, busy: bool) -> El {
         .motion(motion::SNAP)
         .focusable(true)
         .role("button")
+        .checked(open)
         .label(if open {
-            "Hide other ways to sign in"
+            "Hide advanced sign-in"
         } else {
-            "Other ways to sign in"
+            "Advanced sign-in"
         })
         .on_press(|s: &mut App| s.account.more = !s.account.more)
         .child(icon(&ic::KEY, 18.0).color(t.muted))
         .child(
-            text(if app.account.connected {
-                "Switch or re-import the session"
-            } else {
-                "Other ways to sign in"
-            })
-            .font(ty::BODY_STRONG)
-            .color(t.text)
-            .grow(1.0),
+            col()
+                .grow(1.0)
+                .shrink()
+                .child(text("Advanced sign-in").font(ty::BODY_STRONG).color(t.text))
+                .child(
+                    text("Use your browser's session, a cookie file or an earlier Vidcue session")
+                        .font(ty::SMALL)
+                        .color(t.muted)
+                        .truncate(),
+                ),
         )
         .child(icon(if open { &ic::UP } else { &ic::DOWN }, 18.0).color(t.muted));
     let mut c = col()
@@ -578,7 +574,15 @@ fn other_ways(app: &App, busy: bool) -> El {
             .children(browser_rows(app, busy))
             .child(file_row(t, busy))
             .child(header_row(app, busy))
-            .child(terminal_row(t, busy));
+            .child(terminal_row(t, busy))
+            .child(
+                text("The session stays on this computer and is only sent to YouTube.")
+                    .font(ty::SMALL)
+                    .color(t.faint)
+                    .px(4.0)
+                    .pt(4.0)
+                    .wrap(),
+            );
         c = c.child(body.transition(Transition::opacity()));
     }
     c
@@ -680,7 +684,7 @@ fn file_row(t: &Theme, busy: bool) -> El {
         "m-file".into(),
         &ic::FOLDER,
         "Cookie file",
-        "A Netscape cookies.txt, up to 2 MiB",
+        "A cookies.txt saved by a browser extension",
         dim(
             button(t, "Choose…", None, Kind::Secondary)
                 .key("pick-cookie-file")
@@ -694,7 +698,10 @@ fn header_row(app: &App, busy: bool) -> El {
     let t = &app.theme;
     let input = rune::text_input(&app.account.header, ty::BODY)
         .single_line()
-        .placeholder("Paste a Cookie header: SID=…; HSID=…", t.faint)
+        .placeholder(
+            "Paste cookies copied from your browser's developer tools",
+            t.faint,
+        )
         .on_edit(|s: &mut App| &mut s.account.header)
         .on_submit(|s: &mut App, _tx: &mut Tx| use_pasted_header(s))
         .label("Cookie header")
@@ -731,8 +738,8 @@ fn terminal_row(t: &Theme, busy: bool) -> El {
         t,
         "m-terminal".into(),
         &ic::LINK,
-        "Terminal app",
-        "Bring over the Vidcue or ytui terminal session",
+        "Earlier Vidcue session",
+        "Reuse the sign-in from Vidcue's terminal app on this computer",
         dim(
             button(t, "Use", None, Kind::Secondary)
                 .key("use-terminal")
@@ -743,46 +750,9 @@ fn terminal_row(t: &Theme, busy: bool) -> El {
     )
 }
 
-/// Signed in: reload, account slot and a confirmed disconnect.
+/// Signed in: which Google account, reload, and a confirmed disconnect.
 fn session_block(app: &App, busy: bool) -> El {
     let t = &app.theme;
-    let idx = app.config.account_index;
-    let step = |key: &str, glyph: &'static rune::Icon, label: &str, to: u32, enabled: bool| {
-        let b = icon_button(t, glyph, label, 32.0)
-            .key(key.to_owned())
-            .fill(t.raised)
-            .on_press(move |s: &mut App| set_index(s, to));
-        if enabled {
-            b
-        } else {
-            b.opacity(0.4).focusable(false)
-        }
-    };
-    let stepper = row()
-        .gap(8.0)
-        .center_y()
-        .child(step(
-            "acct-minus",
-            &ic::DOWN,
-            "Previous account slot",
-            idx.saturating_sub(1),
-            idx > 0,
-        ))
-        .child(
-            text(idx.to_string())
-                .font(ty::H3.features("'tnum' 1"))
-                .color(t.text)
-                .w(24.0)
-                .align(rune::Align::Center),
-        )
-        .child(step(
-            "acct-plus",
-            &ic::UP,
-            "Next account slot",
-            idx + 1,
-            idx < MAX_ACCOUNT_INDEX,
-        ));
-
     let mut actions = row().gap(10.0).center_y().child(dim(
         button(t, "Reload", Some(&ic::REFRESH), Kind::Secondary)
             .key("acct-reload")
@@ -823,35 +793,123 @@ fn session_block(app: &App, busy: bool) -> El {
                 .on_press(|s: &mut App| s.account.confirm_disconnect = true),
         );
     }
-
-    let root = app.be.paths.root.display().to_string();
     panel(t, "m-session")
-        .child(
-            row()
-                .gap(14.0)
-                .center_y()
-                .child(
-                    col()
-                        .grow(1.0)
-                        .gap(2.0)
-                        .child(text("Google account").font(ty::BODY_STRONG).color(t.text))
-                        .child(
-                            text("When your browser had several, 0 is the first")
-                                .font(ty::SMALL)
-                                .color(t.muted),
-                        ),
-                )
-                .child(stepper),
-        )
+        .child(account_picker(app))
         .child(actions)
+}
+
+/// A round badge with the slot's number: the picker's stand-in for an avatar.
+fn slot_badge(t: &Theme, i: u32, selected: bool) -> El {
+    el().size(32.0, 32.0)
+        .radius(16.0)
+        .fill(if selected { t.accent } else { t.raised })
+        .center()
         .child(
-            text(format!(
-                "Saved privately in {root}/account.json; cookies only go to YouTube."
-            ))
-            .font(ty::SMALL)
-            .color(t.faint)
-            .wrap(),
+            text((i + 1).to_string())
+                .font(ty::SMALL_STRONG.features("'tnum' 1"))
+                .color(if selected { t.on_accent } else { t.text }),
         )
+}
+
+/// Which Google account to use when the browser was signed in to several: a dropdown of
+/// the slots, the browser's own order.
+fn account_picker(app: &App) -> El {
+    let t = &app.theme;
+    let idx = app.config.account_index;
+    let open = app.account.picker;
+    let trigger = row()
+        .key("acct-picker")
+        .h(44.0)
+        .pl(6.0)
+        .pr(14.0)
+        .gap(10.0)
+        .center_y()
+        .radius(22.0)
+        .fill(t.raised)
+        .border(1.0, t.hairline)
+        .hover(t.hover)
+        .motion(motion::SNAP)
+        .focusable(true)
+        .role("button")
+        .checked(open)
+        .label(format!("Google account: {}", slot_name(idx)))
+        .cursor(rune::Cursor::Pointer)
+        .on_press(|s: &mut App| s.account.picker = !s.account.picker)
+        .child(slot_badge(t, idx, true))
+        .child(text(slot_name(idx)).font(ty::BODY_STRONG).color(t.text))
+        .child(icon(if open { &ic::UP } else { &ic::DOWN }, 16.0).color(t.muted));
+    let head = row()
+        .w_full()
+        .gap(14.0)
+        .center_y()
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .gap(2.0)
+                .child(text("Google account").font(ty::BODY_STRONG).color(t.text))
+                .child(
+                    text("If your browser is signed in to several, pick the one to use. Account 1 is the browser's first.")
+                        .font(ty::SMALL)
+                        .color(t.muted)
+                        .wrap(),
+                ),
+        )
+        .child(trigger);
+    let mut c = col().w_full().gap(10.0).child(head);
+    if open {
+        let mut list = row()
+            .key("acct-picker-list")
+            .w_full()
+            .flex_wrap()
+            .padding(8.0)
+            .gap(6.0)
+            .radius(sz::R_MD)
+            .fill(t.raised)
+            .border(1.0, t.hairline)
+            .role("listbox")
+            .focus_group();
+        for i in 0..=MAX_ACCOUNT_INDEX {
+            let selected = i == idx;
+            let mut r = row()
+                .key(format!("acct-slot-{i}"))
+                .w(148.0)
+                .h(44.0)
+                .pl(6.0)
+                .pr(10.0)
+                .gap(10.0)
+                .center_y()
+                .radius(22.0)
+                .fill(if selected {
+                    t.accent_soft
+                } else {
+                    rune::Color::TRANSPARENT
+                })
+                .hover(if selected { t.accent_soft } else { t.hover })
+                .role("option")
+                .checked(selected)
+                .label(slot_name(i))
+                .focusable(true)
+                .cursor(rune::Cursor::Pointer)
+                .on_press(move |s: &mut App| {
+                    s.account.picker = false;
+                    set_index(s, i);
+                })
+                .child(slot_badge(t, i, selected))
+                .child(
+                    text(slot_name(i))
+                        .font(ty::BODY_STRONG)
+                        .color(if selected { t.text } else { t.muted })
+                        .grow(1.0),
+                );
+            if selected {
+                r = r.child(icon(&ic::CHECK, 16.0).color(t.accent));
+            }
+            list = list.child(r);
+        }
+        c = c.child(list.transition(Transition::opacity()));
+    }
+    c
 }
 
 #[cfg(test)]

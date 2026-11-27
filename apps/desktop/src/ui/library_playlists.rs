@@ -170,10 +170,7 @@ pub fn playlist_view(app: &App, _cx: &mut Cx<App>, id: &str) -> El {
         }
         item_row(s, p, i - 1)
     });
-    el().w_full()
-        .h_full()
-        .child(page)
-        .child(widgets::dock_scrim(app))
+    el().w_full().h_full().child(page)
 }
 
 fn item_row(app: &App, p: &OfflinePlaylist, i: usize) -> El {

@@ -772,6 +772,40 @@ pub fn media_card(app: &App, m: &Media, cx: &CardCtx) -> El {
                     .max_lines(1),
             );
         }
+    } else if m.kind == MediaKind::Station {
+        // A station is a live stream: a red dot, then what is on (the one playing says so),
+        // else its genre.
+        let playing = app
+            .player
+            .now
+            .as_ref()
+            .is_some_and(|n| n.media.url == m.url);
+        let line = if playing {
+            "Playing now".to_owned()
+        } else {
+            let meta = meta_parts(app, m, true);
+            if meta.is_empty() {
+                "Live".to_owned()
+            } else {
+                meta
+            }
+        };
+        words = words.child(
+            row()
+                .gap(6.0)
+                .center_y()
+                .child(if playing {
+                    equalizer(t.accent, 12.0)
+                } else {
+                    el().size(7.0, 7.0).radius(3.5).fill(t.error)
+                })
+                .child(
+                    text(line)
+                        .font(ty::SMALL)
+                        .color(if playing { t.accent } else { t.muted })
+                        .max_lines(1),
+                ),
+        );
     } else {
         let meta = if m.collection() {
             collection_meta(m)
@@ -877,6 +911,47 @@ fn placeholder_icon(k: MediaKind) -> &'static Icon {
     }
 }
 
+/// The "this one is playing" mark every list shares: three equaliser bars in the accent
+/// colour, bouncing while motion is allowed (they hold mid-height under reduced motion).
+/// Use it wherever a row, card or number marks the item that is playing.
+pub fn now_playing_marker(t: &Theme) -> El {
+    equalizer(t.accent, 16.0)
+}
+
+/// [`now_playing_marker`] in any colour and height (white over dimmed artwork).
+pub fn equalizer(color: Color, h: f32) -> El {
+    let bar_w = (h * 0.2).round().max(2.0);
+    // Each bar is a clipped window over a taller bar that rises and drops back, out of step
+    // with its neighbours, so the three never move together.
+    let bar = |i: usize, period: f64, low: f32, high: f32| {
+        el().key(format!("eq-{i}"))
+            .w(bar_w)
+            .h(h)
+            .radius(bar_w / 2.0)
+            .clip_rounded(bar_w / 2.0)
+            .child(
+                el().absolute(0.0, 0.0)
+                    .w(bar_w)
+                    .h(h)
+                    .radius(bar_w / 2.0)
+                    .fill(color)
+                    .looping(
+                        rune::LoopSpec::slide(period, [0.0, h * low], [0.0, h * high])
+                            .easing(rune::Easing::EASE_OUT),
+                    ),
+            )
+    };
+    row()
+        .key("now-playing-marker")
+        .h(h)
+        .gap((bar_w * 0.6).round().max(1.5))
+        .items_end()
+        .label("Playing")
+        .child(bar(0, 0.82, 0.62, 0.12))
+        .child(bar(1, 1.06, 0.30, 0.0))
+        .child(bar(2, 0.94, 0.55, 0.22))
+}
+
 /// A compact row for lists: queue, history, songs, stations, search results in list mode.
 pub fn media_row(app: &App, m: &Media, key: &str, trailing: Option<El>) -> El {
     let t = &app.theme;
@@ -918,7 +993,11 @@ pub fn media_row(app: &App, m: &Media, key: &str, trailing: Option<El>) -> El {
             .center()
             .fill(Color::BLACK.alpha(0.45))
             .group_opacity(if playing { 1.0 } else { 0.0 }, 1.0)
-            .child(icon(if playing { &ic::VOLUME } else { &ic::PLAY }, 18.0).color(Color::WHITE)),
+            .child(if playing {
+                equalizer(Color::WHITE, 16.0)
+            } else {
+                icon(&ic::PLAY, 18.0).color(Color::WHITE)
+            }),
     );
     let meta = if m.collection() {
         collection_meta(m)
@@ -957,91 +1036,240 @@ pub fn media_row(app: &App, m: &Media, key: &str, trailing: Option<El>) -> El {
     if let Some(tr) = trailing {
         r = r.child(tr);
     }
-    // One trailing layout for every list: the hover ⋮, then the duration right-aligned in a
-    // fixed column at the row's end, so durations line up down the list and sit flush right.
+    // One trailing layout for every list, as YouTube Music's: the duration right-aligned in a
+    // fixed column (so durations line up down the list), then the ⋮ that shows on hover.
     let duration = duration_text(m).filter(|_| !m.collection());
     r.child(
-        el().key(more_key.clone())
-            .size(32.0, 32.0)
-            .radius(16.0)
-            .center()
-            .group_opacity(0.0, 1.0)
-            .hover(t.hover)
-            .role("button")
-            .label("More actions")
-            .cursor(rune::Cursor::Pointer)
-            .on_press(move |s: &mut App| open_menu(s, more_key.clone(), menu_items.clone()))
-            .child(icon(&ic::MORE, 16.0).color(t.muted)),
-    )
-    .child(
         el().w(DURATION_COL).items_end().child(
             text(duration.unwrap_or_default())
                 .font(ty::NUM)
                 .color(t.muted),
         ),
     )
+    .child(more_button(t, more_key, menu_items))
+}
+
+/// The ⋮ at the end of a list row: invisible until the row is hovered (or focused).
+fn more_button(t: &Theme, key: String, items: Vec<MenuItem>) -> El {
+    el().key(key.clone())
+        .size(32.0, 32.0)
+        .radius(16.0)
+        .center()
+        .group_opacity(0.0, 1.0)
+        .hover(t.hover)
+        .role("button")
+        .label("More actions")
+        .cursor(rune::Cursor::Pointer)
+        .on_press(move |s: &mut App| open_menu(s, key.clone(), items.clone()))
+        .child(icon(&ic::MORE, 16.0).color(t.muted))
+}
+
+/// A Quick picks row, as YouTube Music's: square art (the play cue on hover, the equaliser
+/// while playing), the title, then "Artist · 3:30" under it, and the hover ⋮. No duration
+/// column, so nothing floats far from the words in a narrow grid column.
+pub fn pick_row(app: &App, m: &Media, key: &str) -> El {
+    let t = &app.theme;
+    let size = Size::SQUARE;
+    let mut art = el()
+        .w(48.0)
+        .h(48.0)
+        .radius(sz::R_SM)
+        .clip_rounded(sz::R_SM)
+        .fill(t.raised);
+    match app
+        .images
+        .get(&thumb_url(m, size), size)
+        .filter(|_| app.config.thumbnails)
+    {
+        Some(img) => {
+            art = art.child(
+                el().w_full()
+                    .h_full()
+                    .pixels_fit(img.pixels(), rune::SurfaceFit::Fill),
+            )
+        }
+        None => art = art.child(art_fallback(t, m, 18.0)),
+    }
+    let playing = app
+        .player
+        .now
+        .as_ref()
+        .is_some_and(|n| n.media.url == m.url);
+    art = art.child(
+        el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .center()
+            .fill(Color::BLACK.alpha(0.45))
+            .group_opacity(if playing { 1.0 } else { 0.0 }, 1.0)
+            .child(if playing {
+                equalizer(Color::WHITE, 16.0)
+            } else {
+                icon(&ic::PLAY, 18.0).color(Color::WHITE)
+            }),
+    );
+    let mut meta: Vec<String> = Vec::new();
+    if !m.creator.is_empty() {
+        meta.push(m.creator.clone());
+    }
+    if let Some(d) = duration_text(m).filter(|_| !m.collection()) {
+        meta.push(d);
+    }
+    let mut words = col().grow(1.0).shrink().min_w(0.0).gap(2.0).child(
+        text(&m.title)
+            .font(ty::BODY_STRONG)
+            .color(if playing { t.accent } else { t.text })
+            .max_lines(1),
+    );
+    if !meta.is_empty() {
+        words = words.child(
+            text(meta.join(" · "))
+                .font(ty::SMALL)
+                .color(t.muted)
+                .max_lines(1),
+        );
+    }
+    let more_key = format!("{key}-more");
+    let menu_items = media_menu(app, m);
+    row()
+        .key(key.to_owned())
+        .label(m.title.as_str())
+        .w_full()
+        .px(8.0)
+        .py(6.0)
+        .gap(14.0)
+        .center_y()
+        .radius(sz::R_MD)
+        .hover(t.hover)
+        .hover_group()
+        .fill(if playing {
+            t.accent_soft
+        } else {
+            Color::TRANSPARENT
+        })
+        .child(art)
+        .child(words)
+        .child(more_button(t, more_key, menu_items))
 }
 
 /// Width of the right-aligned duration column every list row ends with.
 pub const DURATION_COL: f32 = 44.0;
 
-/// A track in a numbered list (albums, playlists, song results), on fixed columns as YouTube
-/// Music's album pages: number (a play mark on hover) and art, title, the artist in its own
-/// column on wide pages, hover actions, then the duration right-aligned in a fixed column so
-/// every row's numbers line up. `width` is the list's inner width.
-/// Column geometry shared by `track_row` and `track_header`: whether the artist gets its own
-/// column, and the title column's width. The title column takes a fixed share of the row
-/// (capped), so the artist column starts at the same x on every row and never drifts half a
-/// window away from the titles on wide screens.
-fn track_cols(width: f32) -> (bool, f32) {
-    let wide = width >= 860.0;
-    (wide, ((width - 260.0) * 0.55).clamp(220.0, 460.0))
+/// Column geometry for numbered track lists (`track_row` and `track_header`), as YouTube
+/// Music's album and playlist tables: Title | Artist | Plays, then the save mark, the
+/// duration right-aligned and the hover ⋮. The flexible columns split what the fixed slots
+/// leave in fixed proportions (50 / 30 / 20), so every row's columns start at the same x and
+/// the table fills its width instead of stranding the durations. Narrow lists drop Plays
+/// first, then Artist (which moves under the title).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TrackCols {
+    pub title: f32,
+    pub artist: Option<f32>,
+    pub plays: Option<f32>,
 }
 
-/// The column labels above a track list: #, Title, Artist and a clock over the durations.
-pub fn track_header(app: &App, width: f32) -> El {
+const TRACK_GAP: f32 = 14.0;
+const TRACK_NUM: f32 = 28.0;
+const TRACK_ART: f32 = 44.0;
+const TRACK_BTN: f32 = 34.0;
+
+pub fn track_cols(width: f32) -> TrackCols {
+    // Padding, number, art, save, duration, ⋮ and the gaps between those six.
+    let fixed =
+        20.0 + TRACK_NUM + TRACK_ART + TRACK_BTN + DURATION_COL + TRACK_BTN + TRACK_GAP * 5.0;
+    let artist = width >= 760.0;
+    let plays = width >= 1000.0;
+    let extra = TRACK_GAP * (artist as u8 + plays as u8) as f32;
+    let rest = (width - fixed - extra).max(120.0);
+    match (artist, plays) {
+        (true, true) => TrackCols {
+            title: rest * 0.5,
+            artist: Some(rest * 0.3),
+            plays: Some(rest * 0.2),
+        },
+        (true, false) => TrackCols {
+            title: rest * 0.6,
+            artist: Some(rest * 0.4),
+            plays: None,
+        },
+        _ => TrackCols {
+            title: rest,
+            artist: None,
+            plays: None,
+        },
+    }
+}
+
+/// A track's third column: its play count ("48M plays") or view count, when YouTube gave one.
+fn plays_text(m: &Media) -> String {
+    let v = m.views_text.trim();
+    if !v.is_empty() {
+        return v.to_owned();
+    }
+    m.view_count
+        .map(|n| {
+            if m.kind == MediaKind::Video {
+                format!("{} views", count(n))
+            } else {
+                format!("{} plays", count(n))
+            }
+        })
+        .unwrap_or_default()
+}
+
+/// The column labels above a track list: #, Title, Artist, Plays and a clock over the
+/// durations. `items` decides whether the Plays column is labelled (it stays reserved either
+/// way, so the header and rows line up).
+pub fn track_header_for(app: &App, width: f32, items: &[Media]) -> El {
     let t = &app.theme;
-    let (wide, title_w) = track_cols(width);
-    let label = |s: &str| text(s).font(ty::SMALL_STRONG).color(t.faint);
+    let cols = track_cols(width);
+    let label = |s: &str| text(s).font(ty::SMALL_STRONG).color(t.faint).max_lines(1);
     let mut r = row()
         .key("track-header")
         .w_full()
         .h(36.0)
         .px(10.0)
-        .gap(14.0)
+        .gap(TRACK_GAP)
         .center_y()
-        .child(el().w(28.0).center().child(label("#")))
-        .child(el().w(44.0))
-        .child(if wide {
-            el().w(title_w).child(label("Title"))
-        } else {
-            el().grow(1.0).child(label("Title"))
-        });
-    if wide {
-        r = r.child(el().grow(1.0).shrink().min_w(0.0).child(label("Artist")));
+        .child(el().w(TRACK_NUM).center().child(label("#")))
+        .child(el().w(TRACK_ART))
+        .child(el().w(cols.title).child(label("Title")));
+    if let Some(w) = cols.artist {
+        r = r.child(el().w(w).child(label("Artist")));
+    }
+    if let Some(w) = cols.plays {
+        let any = items.iter().any(|m| !plays_text(m).is_empty());
+        r = r.child(el().w(w).child(if any { label("Plays") } else { el() }));
     }
     col()
         .w_full()
         .child(
-            r.child(el().w(76.0)).child(
-                el().w(DURATION_COL)
-                    .items_end()
-                    .child(icon(&ic::CLOCK, 14.0).color(t.faint)),
-            ),
+            r.child(el().w(TRACK_BTN))
+                .child(
+                    el().w(DURATION_COL)
+                        .items_end()
+                        .child(icon(&ic::CLOCK, 14.0).color(t.faint)),
+                )
+                .child(el().w(TRACK_BTN)),
         )
         .child(el().mx(10.0).h(1.0).fill(t.hairline))
 }
 
+/// A track in a numbered list (albums, playlists, song results) on [`track_cols`]: number (a
+/// play mark on hover, the equaliser while playing), art, title, artist, plays, then the save
+/// mark, the duration and the hover ⋮. `width` is the list's inner width.
 pub fn track_row(app: &App, m: &Media, index: usize, key: &str, width: f32) -> El {
     let t = &app.theme;
-    let (wide, title_w) = track_cols(width);
+    let cols = track_cols(width);
     let playing = app
         .player
         .now
         .as_ref()
         .is_some_and(|n| n.media.url == m.url);
     let square = !matches!(m.kind, MediaKind::Video | MediaKind::Playlist);
-    let (aw, ah) = if square { (44.0, 44.0) } else { (78.0, 44.0) };
+    let (aw, ah) = if square {
+        (TRACK_ART, TRACK_ART)
+    } else {
+        (78.0, TRACK_ART)
+    };
     let size = if square { Size::SQUARE } else { Size::CARD };
     let mut art = el()
         .w(aw)
@@ -1063,10 +1291,10 @@ pub fn track_row(app: &App, m: &Media, index: usize, key: &str, width: f32) -> E
         }
         None => art = art.child(art_fallback(t, m, 16.0)),
     }
-    // The number, swapped for a play mark while the row is hovered (an equaliser-pink mark
-    // while it is the one playing).
+    // The number, swapped for a play mark while the row is hovered (the equaliser while it is
+    // the one playing).
     let number = el()
-        .w(28.0)
+        .w(TRACK_NUM)
         .h(28.0)
         .center()
         .child(
@@ -1074,7 +1302,7 @@ pub fn track_row(app: &App, m: &Media, index: usize, key: &str, width: f32) -> E
                 .center()
                 .group_opacity(1.0, 0.0)
                 .child(if playing {
-                    icon(&ic::VOLUME, 15.0).color(t.accent)
+                    now_playing_marker(t)
                 } else {
                     text(format!("{}", index + 1)).font(ty::NUM).color(t.muted)
                 }),
@@ -1085,13 +1313,9 @@ pub fn track_row(app: &App, m: &Media, index: usize, key: &str, width: f32) -> E
                 .group_opacity(0.0, 1.0)
                 .child(icon(&ic::PLAY, 15.0).color(t.text)),
         );
-    let mut title = if wide {
-        col().w(title_w)
-    } else {
-        col().grow(1.0).shrink().min_w(0.0)
-    }
-    .gap(2.0)
-    .child(
+    // Wide art (a video in a song list) eats into the title column, not the ones after it.
+    let title_w = (cols.title - (aw - TRACK_ART)).max(80.0);
+    let mut title = col().w(title_w).gap(2.0).child(
         text(&m.title)
             .font(ty::BODY_STRONG)
             .color(if playing { t.accent } else { t.text })
@@ -1102,7 +1326,7 @@ pub fn track_row(app: &App, m: &Media, index: usize, key: &str, width: f32) -> E
     } else {
         m.creator.clone()
     };
-    if !wide && !second.is_empty() {
+    if cols.artist.is_none() && !second.is_empty() {
         title = title.child(text(&second).font(ty::SMALL).color(t.muted).max_lines(1));
     }
     let mut r = row()
@@ -1111,7 +1335,7 @@ pub fn track_row(app: &App, m: &Media, index: usize, key: &str, width: f32) -> E
         .w_full()
         .h(60.0)
         .px(10.0)
-        .gap(14.0)
+        .gap(TRACK_GAP)
         .center_y()
         .radius(sz::R_MD)
         .hover(t.hover)
@@ -1124,60 +1348,50 @@ pub fn track_row(app: &App, m: &Media, index: usize, key: &str, width: f32) -> E
         .child(number)
         .child(art)
         .child(title);
-    if wide {
+    if let Some(w) = cols.artist {
         r = r.child(
-            el().grow(1.0)
-                .shrink()
-                .min_w(0.0)
+            el().w(w)
                 .child(text(second).font(ty::BODY).color(t.muted).max_lines(1)),
+        );
+    }
+    if let Some(w) = cols.plays {
+        r = r.child(
+            el().w(w).child(
+                text(plays_text(m))
+                    .font(ty::BODY)
+                    .color(t.muted)
+                    .max_lines(1),
+            ),
         );
     }
     let saved = app.saved_urls.contains(&m.url);
     let save_media = m.clone();
     let more_key = format!("{key}-more");
     let menu_items = media_menu(app, m);
-    let actions = row()
-        .w(76.0)
-        .gap(4.0)
-        .center_y()
-        .justify_end()
-        .child(
-            el().key(format!("{key}-save"))
-                .size(34.0, 34.0)
-                .radius(17.0)
-                .center()
-                .group_opacity(if saved { 1.0 } else { 0.0 }, 1.0)
-                .hover(t.hover)
-                .role("button")
-                .label(if saved { "Remove from saved" } else { "Save" })
-                .cursor(rune::Cursor::Pointer)
-                .on_press(move |s: &mut App| s.toggle_saved(&save_media))
-                .child(
-                    icon(
-                        if saved {
-                            &ic::BOOKMARK_FILLED
-                        } else {
-                            &ic::BOOKMARK
-                        },
-                        16.0,
-                    )
-                    .color(if saved { t.accent } else { t.muted }),
-                ),
-        )
-        .child(
-            el().key(more_key.clone())
-                .size(34.0, 34.0)
-                .radius(17.0)
-                .center()
-                .group_opacity(0.0, 1.0)
-                .hover(t.hover)
-                .role("button")
-                .label("More actions")
-                .cursor(rune::Cursor::Pointer)
-                .on_press(move |s: &mut App| open_menu(s, more_key.clone(), menu_items.clone()))
-                .child(icon(&ic::MORE, 16.0).color(t.muted)),
-        );
-    r.child(actions).child(
+    r.child(
+        el().key(format!("{key}-save"))
+            .size(TRACK_BTN, TRACK_BTN)
+            .radius(TRACK_BTN / 2.0)
+            .center()
+            .group_opacity(if saved { 1.0 } else { 0.0 }, 1.0)
+            .hover(t.hover)
+            .role("button")
+            .label(if saved { "Remove from saved" } else { "Save" })
+            .cursor(rune::Cursor::Pointer)
+            .on_press(move |s: &mut App| s.toggle_saved(&save_media))
+            .child(
+                icon(
+                    if saved {
+                        &ic::BOOKMARK_FILLED
+                    } else {
+                        &ic::BOOKMARK
+                    },
+                    16.0,
+                )
+                .color(if saved { t.accent } else { t.muted }),
+            ),
+    )
+    .child(
         el().w(DURATION_COL).items_end().child(
             text(
                 duration_text(m)
@@ -1188,6 +1402,7 @@ pub fn track_row(app: &App, m: &Media, index: usize, key: &str, width: f32) -> E
             .color(t.muted),
         ),
     )
+    .child(more_button(t, more_key, menu_items).size(TRACK_BTN, TRACK_BTN))
 }
 
 /// The open menu, anchored to its trigger; drawn in the root's overlay layer.
@@ -1293,6 +1508,9 @@ pub fn grid_fit(w: f32, min: f32) -> (usize, f32) {
     (cols, tile)
 }
 
+/// Height of the fade above the solid strip behind the capsule.
+pub const SCRIM_FADE: f32 = 24.0;
+
 /// A fade at the foot of a scrolling page while the capsule player floats over it: content
 /// dissolves into the page colour before it reaches the capsule, instead of peeking around it.
 /// Pin it as the last child of the page's container; it takes no input.
@@ -1304,11 +1522,13 @@ pub fn dock_scrim(app: &App) -> El {
     // Edge to edge of the content area: a fade that ends at the capsule's top edge, then solid
     // page colour for the capsule's whole height and the gap under it, so nothing reads in
     // the strips either side of the capsule.
+    // The fade is short (24 pt) so it never dims a row of captions; pages leave
+    // `dock_inset` under their last row, so that row can always rest above the strip.
     let solid = sz::DOCK + sz::DOCK_GAP;
     col()
         .key("dock-scrim")
         .pin(Some(0.0), None, Some(0.0), Some(0.0))
-        .h(solid + 72.0)
+        .h(solid + SCRIM_FADE)
         .child(el().w_full().grow(1.0).gradient(bg.alpha(0.0), bg))
         .child(el().w_full().h(solid).fill(bg))
 }

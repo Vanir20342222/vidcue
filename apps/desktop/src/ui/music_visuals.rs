@@ -65,7 +65,8 @@ pub fn parse_style(value: &str) -> (Style, bool) {
 /// Width of a style's visual for a square side `s`.
 pub fn visual_width(style: Style, s: f32) -> f32 {
     match style {
-        Style::Vu => s * 1.3,
+        // A square card, like the cover it replaces.
+        Style::Vu => s,
         // The tonearm's base sits just past the record's edge.
         Style::Vinyl => s * 1.04,
         _ => s,
@@ -234,10 +235,11 @@ pub fn vinyl(app: &App, now: &Now, s: f32, playing: bool) -> El {
 
 /// Two LED-ladder level meters. The needle fill follows the live level without a view rebuild:
 /// a bottom-anchored `live_scale`, clipped into green, amber and red zones.
-pub fn vu(app: &App, _now: &Now, s: f32, dots: bool) -> El {
+pub fn vu(app: &App, now: &Now, s: f32, dots: bool) -> El {
     let t = &app.theme;
     let lv = &app.player.lives;
-    let (w, h) = (visual_width(Style::Vu, s), s * 0.62);
+    // Square, the cover's own frame: the artwork on top, the meters under it.
+    let (w, h) = (s, s);
     let track_w = w - 56.0 - 34.0;
     let track_h = if dots { 14.0 } else { 16.0 };
     let panel = t.bg.mix(Color::BLACK, 0.35);
@@ -348,6 +350,13 @@ pub fn vu(app: &App, _now: &Now, s: f32, dots: bool) -> El {
                         .live_opacity(&lv.glow),
                 ),
         )
+        .child(el().w_full().h((s * 0.4).floor()).center().child(art(
+            app,
+            now,
+            (s * 0.4).floor(),
+            s * 0.03,
+            true,
+        )))
         .child(channel("L", 0))
         .child(channel("R", 1))
         .child(scale)

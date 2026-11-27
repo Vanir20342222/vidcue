@@ -1,11 +1,11 @@
 //! The floating capsule player, as YouTube Music's and the Android mini player: centred over
 //! the bottom of every page except Now Playing, frosted, with its progress running along its
-//! lower edge. A press on its artwork or title opens Now Playing; its queue button opens Now
-//! Playing on Up next.
+//! lower edge. A press on its artwork or title opens Now Playing; its queue button opens a
+//! quick Up next popover over it.
 
 use rune::{Cx, El, SurfaceFit, Transition, col, el, icon, row, spacer, text};
 
-use crate::app::{App, LibraryTab, Route};
+use crate::app::{App, Route};
 use crate::icons as ic;
 use crate::images::{Size, thumb_url};
 use crate::player::mpv::{BAR_DOCK, BAR_H};
@@ -165,10 +165,18 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
             .child(el().w(4.0));
     }
     let queued = p.queue.len();
+    let quick = crate::ui::watch::QUICK_QUEUE;
     let mut queue_btn = icon_button(t, &ic::QUEUE, "Up next", 34.0)
         .key("dock-queue")
         .help("Up next")
-        .on_press(|s: &mut App| crate::ui::watch::open_up_next(s));
+        .role("switch")
+        .checked(app.scratch.contains_key(quick))
+        .on_press(move |s: &mut App| {
+            s.scratch.remove(MORE_KEY);
+            if s.scratch.remove(quick).is_none() {
+                s.scratch.insert(quick.into(), String::new());
+            }
+        });
     if queued > 0 {
         queue_btn = queue_btn.child(
             el().pin(None, Some(2.0), Some(1.0), None)
@@ -192,6 +200,7 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
                 .key(MORE_KEY)
                 .checked(more_open(app))
                 .on_press(|s: &mut App| {
+                    s.scratch.remove(crate::ui::watch::QUICK_QUEUE);
                     if s.scratch.remove(MORE_KEY).is_none() {
                         s.scratch.insert(MORE_KEY.into(), String::new());
                     }
@@ -370,6 +379,13 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
     if more_open(app) {
         layer = layer.child(more_menu(app, now));
     }
+    let window_h = cx.layout_size("window").map(|s| s[1]).unwrap_or(900.0);
+    if let Some(q) = crate::ui::watch::quick_queue(app, window_h) {
+        layer = layer.child(q);
+        if let Some(m) = crate::ui::watch::queue_menu(app) {
+            layer = layer.child(m);
+        }
+    }
     layer
 }
 
@@ -381,7 +397,7 @@ fn more_open(app: &App) -> bool {
     app.scratch.contains_key(MORE_KEY)
 }
 
-/// The capsule's overflow: lyrics (music), the queue and stop.
+/// The capsule's overflow: lyrics (music) and stop.
 fn more_menu(app: &App, now: &session::Now) -> El {
     let t = &app.theme;
     let item = |key: &str, glyph: &'static rune::Icon, label: &str, danger: bool| {
@@ -426,20 +442,15 @@ fn more_menu(app: &App, now: &session::Now) -> El {
             }),
         );
     }
-    list = list
-        .child(
-            item("queue", &ic::QUEUE, "Open queue page", false).on_press(|s: &mut App| {
-                s.scratch.remove(MORE_KEY);
-                s.go_root(Route::Library(LibraryTab::Queue));
-            }),
-        )
-        .child(el().h(1.0).mx(8.0).my(4.0).fill(t.hairline))
-        .child(
-            item("stop", &ic::CLOSE, "Stop playback", true).on_press(|s: &mut App| {
-                s.scratch.remove(MORE_KEY);
-                session::stop(s);
-            }),
-        );
+    if now.is_music() {
+        list = list.child(el().h(1.0).mx(8.0).my(4.0).fill(t.hairline));
+    }
+    list = list.child(
+        item("stop", &ic::CLOSE, "Stop playback", true).on_press(|s: &mut App| {
+            s.scratch.remove(MORE_KEY);
+            session::stop(s);
+        }),
+    );
     list.anchored(MORE_KEY.to_owned(), rune::Side::Top, rune::Align::End, 10.0)
         .transition(rune::Transition::scale(0.94).combined(rune::Transition::opacity()))
         .modal(true, |s: &mut App| {

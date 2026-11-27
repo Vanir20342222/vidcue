@@ -53,19 +53,10 @@ fn drop_index(i: usize, dy: f32, len: usize) -> usize {
 }
 
 /// The section names every queue view uses (the player's Up next panel too): what plays now,
-/// the manual queue, the rest of the list being played, and autoplay picks.
+/// the manual queue, the rest of the list being played ("Next from Night Drive"), and autoplay
+/// picks. The player names the list; this reads the same heading so both views agree.
 pub(super) fn context_heading(app: &App) -> String {
-    if app.player.context["related"].as_bool().unwrap_or(false) {
-        return "Autoplay".into();
-    }
-    match ["title", "name"]
-        .iter()
-        .find_map(|k| app.player.context[*k].as_str())
-        .filter(|s| !s.trim().is_empty())
-    {
-        Some(name) => format!("Next from {name}"),
-        None => "Next from this list".into(),
-    }
+    app.player.context_heading()
 }
 
 /// The now-playing row, pinned above the page's scroll so it stays in view.
@@ -256,7 +247,7 @@ fn media_row(app: &App, m: &Media, kind: Kind, key: &str, wide_art: bool) -> El 
         Kind::Now => el()
             .w(LEAD_W)
             .center()
-            .child(icon(&ic::SPEAKER, 16.0).color(t.accent)),
+            .child(widgets::now_playing_marker(t)),
         Kind::Autoplay => el().w(LEAD_W),
     };
     let meta = widgets::meta_line(app, m);

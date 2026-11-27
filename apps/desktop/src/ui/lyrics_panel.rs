@@ -164,19 +164,26 @@ fn empty(app: &App, error: Option<&str>) -> El {
         )
 }
 
+/// Where the sung line rests, as a fraction of the lyrics viewport's height from its top.
+pub const ACTIVE_AT: f32 = 0.4;
+/// The ⋯ bar and gap above the lyrics' scroll viewport.
+const BAR_ROOM: f32 = 40.0;
+
 fn lines(app: &App, track: &Track, h: f32) -> El {
     let l = &app.player.lyrics;
     if track.instrumental {
         return empty(app, Some("This track is instrumental."));
     }
     let synced = track.synced();
-    let pad = (h * 0.32).max(80.0);
+    // `h` is the lyrics card; the scroll viewport is that less the ⋯ bar above it. The sung
+    // line rests at 40% of the viewport: the padding lets the first and last lines get there.
+    let vp = (h - BAR_ROOM).max(120.0);
     let mut list = col()
         .w_full()
         .gap(if synced { 18.0 } else { 10.0 })
         .pr(14.0)
-        .pt(pad)
-        .pb(pad);
+        .pt((vp * ACTIVE_AT).floor())
+        .pb((vp * (1.0 - ACTIVE_AT)).floor());
     if !synced {
         list = list.pt(4.0).pb(8.0);
     }
@@ -222,12 +229,16 @@ fn lines(app: &App, track: &Track, h: f32) -> El {
             e = e.on_press(move |s: &mut App| s.player.seek_to(line_seek_seconds(at, off), true));
         }
         if active {
+            // Placed again whenever the line, the song or the viewport's height changes (the
+            // panel opening, a resize, the narrow sheet), so it never sits in the edge fade.
             let url = url.clone();
-            e = e.on_layout_tx(move |s: &mut App, _r, tx: &mut Tx| {
-                let mark = format!("{url}#{i}");
+            let vp_key = vp.round() as i32;
+            e = e.on_layout_tx(move |s: &mut App, r, tx: &mut Tx| {
+                let mark = format!("{url}#{i}@{vp_key}");
                 if s.scratch.get(CENTERED) != Some(&mark) {
                     s.scratch.insert(CENTERED.into(), mark);
-                    tx.scroll_center_in(SCROLL, format!("lyric-{i}"));
+                    let at = (vp * ACTIVE_AT - r[3] / 2.0).max(0.0);
+                    tx.scroll_key_to(format!("lyric-{i}"), at);
                 }
             });
         }

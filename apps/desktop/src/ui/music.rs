@@ -389,9 +389,9 @@ pub const INFO_H: f32 = 292.0;
 const BLOCK_GAP: f32 = 28.0;
 /// Room kept beside the title for the icon actions (up to five 40 pt buttons).
 const ACTIONS_W: f32 = 236.0;
-/// The widest visual (VU) relative to the slot's height: every style is drawn centred in a
-/// slot this wide, so switching styles never moves the controls.
-const SLOT_RATIO: f32 = 1.3;
+/// The slot is the cover's square frame: every style (VU and vinyl's arm included) is drawn
+/// inside it at the same width and position, so switching styles never moves anything.
+const SLOT_RATIO: f32 = 1.0;
 
 /// Now Playing's main block: the chosen visual centred in a fixed slot, with the title,
 /// `actions`, seek bar and transport under it in a fixed-height area. `size_w` × `h` sizes the
@@ -403,8 +403,8 @@ pub fn immersive(app: &App, size_w: f32, h: f32, actions: El) -> El {
     let (style, _) = parse_style(&app.config.music_player_style);
     let playing = p.playing() && now.error.is_none() && !now.resolving;
     let s = slot_side(size_w, h);
-    // Each visual is as large as the slot allows: the square ones fill its height, wider
-    // ones (VU, vinyl with its arm) shrink to fit its width.
+    // Each visual fills the square slot; vinyl, whose arm reaches past the record, shrinks
+    // just enough to keep the arm inside it.
     let vs = (s * SLOT_RATIO / visual_width(style, 1.0)).min(s).floor();
     let visual = match style {
         Style::Classic => visuals::classic(app, now, vs),
@@ -548,4 +548,109 @@ fn seek_bar(app: &App, w: f32) -> El {
                     .color(Color::WHITE.alpha(0.7)),
             ),
     )
+}
+
+/// The "now playing" mark: three bars that move with the audio level, bottom-aligned in an
+/// [`EQ_BOX`](crate::player::mpv::EQ_BOX) square. Every list marks the playing item with it.
+pub fn eq_bars(app: &App, color: Color) -> El {
+    use crate::player::mpv::EQ_BOX;
+    let lv = &app.player.lives;
+    let mut b = el().size(EQ_BOX, EQ_BOX).role("img").label("Now playing");
+    for live in lv.eq.iter() {
+        b = b.child(
+            el().absolute(0.0, 0.0)
+                .radius(1.0)
+                .fill(color)
+                .live_rect(live)
+                .inert(),
+        );
+    }
+    b
+}
+
+/// Height of [`mini_player`], for laying out the narrow sheet above it.
+pub const MINI_H: f32 = 132.0;
+
+/// The compact player pinned under narrow Now Playing's Up next / Lyrics sheet: cover, title
+/// and artist beside the transport, then a full-width seek bar with both times. What is
+/// playing and where it is never leave the screen while the sheet is open.
+pub fn mini_player(app: &App, w: f32) -> El {
+    let p = &app.player;
+    let Some(now) = &p.now else { return el() };
+    let white = Color::WHITE;
+    let live = matches!(now.source, Source::Radio) || now.live;
+    let cover = 56.0;
+    let play = el()
+        .key("mini-play")
+        .size(52.0, 52.0)
+        .radius(26.0)
+        .center()
+        .fill(white)
+        .press_scale(0.92)
+        .cursor(rune::Cursor::Pointer)
+        .role("button")
+        .label(if p.snap.paused {
+            "Play (k)"
+        } else {
+            "Pause (k)"
+        })
+        .child(
+            icon(
+                if p.snap.paused || p.snap.eof {
+                    &ic::PLAY
+                } else {
+                    &ic::PAUSE
+                },
+                24.0,
+            )
+            .color(Color::BLACK),
+        )
+        .on_press(|s: &mut App| s.player.toggle_pause());
+    let mut words = col().grow(1.0).shrink().min_w(0.0).gap(2.0).child(
+        text(&now.media.title)
+            .font(ty::BODY_STRONG)
+            .color(white)
+            .max_lines(1),
+    );
+    if !now.media.creator.is_empty() {
+        words = words.child(
+            text(&now.media.creator)
+                .font(ty::SMALL)
+                .color(white.alpha(0.7))
+                .max_lines(1),
+        );
+    }
+    let top = row()
+        .w_full()
+        .gap(14.0)
+        .center_y()
+        .child(visuals::art(app, now, cover, 8.0, true))
+        .child(words)
+        .child(
+            widgets::overlay_button(&ic::PREV, "Previous (p)", 42.0)
+                .on_press(|s: &mut App| session::previous(s)),
+        )
+        .child(play)
+        .child(
+            widgets::overlay_button(&ic::NEXT, "Next (n)", 42.0)
+                .on_press(|s: &mut App| session::next(s, false)),
+        );
+    let mut c = col()
+        .key("np-mini")
+        .w(w)
+        .h(MINI_H)
+        .px(18.0)
+        .py(14.0)
+        .gap(10.0)
+        .justify_center()
+        .radius(22.0)
+        .clip_rounded(22.0)
+        .fill(Color::BLACK.alpha(0.42))
+        .backdrop_blur(30.0)
+        .border(1.0, white.alpha(0.10))
+        .child(top);
+    if !live {
+        c = c.child(seek_bar(app, w - 36.0));
+    }
+    c
 }

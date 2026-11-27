@@ -231,14 +231,40 @@ fn part_heading(t: &Theme, sec: SettingsSection) -> El {
 }
 
 pub fn view(app: &App, cx: &mut Cx<App>, section: SettingsSection) -> El {
+    shell(app, cx, Some(section))
+}
+
+/// Accounts: the first page of Settings, on the same template, with the list beside it.
+pub fn accounts_view(app: &App, cx: &mut Cx<App>) -> El {
+    shell(app, cx, None)
+}
+
+const ACCOUNTS_LABEL: &str = "Accounts";
+const ACCOUNTS_BLURB: &str =
+    "YouTube and Vidcue Sync. Both are optional: search, watch and listen work without them.";
+/// What a search can find on the Accounts page.
+const ACCOUNTS_TERMS: &str = "accounts youtube google sign in sign out signed connect connected \
+    disconnect vidcue sync server username password pair pairing device browser cookies import \
+    advanced session reload";
+
+/// The settings window. `section` is `None` on Accounts.
+fn shell(app: &App, cx: &mut Cx<App>, section: Option<SettingsSection>) -> El {
     let t = &app.theme;
-    let page = page_of(section);
+    let on_accounts = section.is_none();
+    let page = page_of(section.unwrap_or(SettingsSection::Appearance));
     let filter = app.page_filter.trim().to_lowercase();
     FILTER.with(|f| *f.borrow_mut() = filter.clone());
 
     // Build what shows first, so the list can leave out pages with nothing that matches.
     let mut bodies: Vec<(SettingsSection, Vec<(SettingsSection, El)>)> = Vec::new();
-    if filter.is_empty() {
+    // Accounts matches as a whole page: its cards are not rows the filter can thin out.
+    let accounts_hit = !filter.is_empty()
+        && filter
+            .split_whitespace()
+            .all(|w| ACCOUNTS_TERMS.contains(w) || ACCOUNTS_LABEL.to_lowercase().contains(w));
+    if on_accounts && filter.is_empty() {
+        // Built below, from `account::body`.
+    } else if filter.is_empty() {
         let parts = sections_on(page)
             .iter()
             .map(|sec| (*sec, section_body(app, *sec)))
@@ -265,11 +291,19 @@ pub fn view(app: &App, cx: &mut Cx<App>, section: SettingsSection) -> El {
             .pb(14.0),
     );
     let mut tabs = col().w_full().gap(2.0).role("tablist").focus_group();
+    if filter.is_empty() || accounts_hit {
+        tabs = tabs.child(accounts_nav_row(t, on_accounts && filter.is_empty()));
+    }
     for (sec, label) in PAGES {
         if !filter.is_empty() && !bodies.iter().any(|(p, _)| *p == sec) {
             continue;
         }
-        tabs = tabs.child(nav_row(t, sec, label, sec == page && filter.is_empty()));
+        tabs = tabs.child(nav_row(
+            t,
+            sec,
+            label,
+            !on_accounts && sec == page && filter.is_empty(),
+        ));
     }
     nav = nav.child(tabs);
 
@@ -281,7 +315,9 @@ pub fn view(app: &App, cx: &mut Cx<App>, section: SettingsSection) -> El {
             .unwrap_or("Settings")
     };
     let mut panel = col()
-        .key(if filter.is_empty() {
+        .key(if on_accounts && filter.is_empty() {
+            "st-panel-accounts".to_owned()
+        } else if filter.is_empty() {
             format!("st-panel-{page:?}")
         } else {
             "st-panel-filter".to_owned()
@@ -290,7 +326,11 @@ pub fn view(app: &App, cx: &mut Cx<App>, section: SettingsSection) -> El {
         .max_w(PAGE_MAX)
         .gap(22.0)
         .transition(Transition::blur_replace());
-    if filter.is_empty() {
+    if on_accounts && filter.is_empty() {
+        panel = panel
+            .child(widgets::page_title(t, ACCOUNTS_LABEL, Some(ACCOUNTS_BLURB)))
+            .children(crate::ui::account::body(app));
+    } else if filter.is_empty() {
         panel = panel.child(widgets::page_title(t, page_label(page), Some(blurb(page))));
         for (_, parts) in bodies {
             let several = parts.len() > 1;
@@ -301,7 +341,7 @@ pub fn view(app: &App, cx: &mut Cx<App>, section: SettingsSection) -> El {
                 panel = panel.child(body);
             }
         }
-    } else if bodies.is_empty() {
+    } else if bodies.is_empty() && !accounts_hit {
         panel = panel
             .child(widgets::page_title(t, "No matching settings", None))
             .child(
@@ -318,7 +358,20 @@ pub fn view(app: &App, cx: &mut Cx<App>, section: SettingsSection) -> El {
             "Search results",
             Some(&format!("Settings matching “{}”", app.page_filter.trim())),
         ));
+        if accounts_hit {
+            panel = panel.child(
+                row()
+                    .key("st-hit-accounts")
+                    .gap(10.0)
+                    .center_y()
+                    .child(icon(&ic::USER, 18.0).color(t.accent))
+                    .child(text(ACCOUNTS_LABEL).font(ty::H3).color(t.text)),
+            );
+            panel = panel.children(crate::ui::account::body(app));
+        }
+        let lead = usize::from(accounts_hit);
         for (i, (p, parts)) in bodies.into_iter().enumerate() {
+            let i = i + lead;
             let head = col()
                 .key(format!("st-hit-{p:?}"))
                 .w_full()
@@ -396,6 +449,39 @@ fn blurb(sec: SettingsSection) -> &'static str {
     }
 }
 
+/// The Accounts row at the head of the list.
+fn accounts_nav_row(t: &Theme, selected: bool) -> El {
+    let fg = if selected { t.text } else { t.muted };
+    row()
+        .key("st-nav-accounts")
+        .h(40.0)
+        .w_full()
+        .px(14.0)
+        .gap(12.0)
+        .center_y()
+        .radius(sz::R_MD)
+        .fill(if selected {
+            t.accent_soft
+        } else {
+            rune::Color::TRANSPARENT
+        })
+        .hover(if selected { t.accent_soft } else { t.hover })
+        .role("tab")
+        .label(ACCOUNTS_LABEL)
+        .checked(selected)
+        .focusable(true)
+        .cursor(rune::Cursor::Pointer)
+        .on_press(|s: &mut App| {
+            if s.route != Route::Account {
+                s.route = Route::Account;
+                s.menu = None;
+                crate::ui::account::enter(s);
+            }
+        })
+        .child(icon(&ic::USER, 18.0).color(if selected { t.accent } else { fg }))
+        .child(text(ACCOUNTS_LABEL).font(ty::BODY_STRONG).color(fg))
+}
+
 fn nav_row(t: &Theme, sec: SettingsSection, label: &'static str, selected: bool) -> El {
     let fg = if selected { t.text } else { t.muted };
     let r = row()
@@ -419,8 +505,12 @@ fn nav_row(t: &Theme, sec: SettingsSection, label: &'static str, selected: bool)
         .cursor(rune::Cursor::Pointer)
         .on_press(move |s: &mut App| {
             if page_of_route(&s.route) != Some(sec) {
+                let from_accounts = s.route == Route::Account;
                 s.route = Route::Settings(sec);
                 s.menu = None;
+                if from_accounts {
+                    enter(s);
+                }
                 if sec == SettingsSection::Advanced {
                     system::detect_runtime(s);
                 }

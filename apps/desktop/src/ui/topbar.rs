@@ -93,12 +93,8 @@ pub fn view(app: &App, _cx: &mut Cx<App>) -> El {
             },
         )
         .motion(rune::tok::motion::SNAP);
-    // Accounts has nothing to filter and no catalog of its own: a plain search field there.
-    if app.route != Route::Account {
-        search = search.child(scope_chip(app, scope));
-    } else {
-        search = search.pl(14.0);
-    }
+    // Accounts is a Settings page now: it gets the "Settings" scope like the others.
+    search = search.child(scope_chip(app, scope));
     search = search
         .child(icon(&ic::SEARCH, 17.0).color(t.muted))
         .child(field);

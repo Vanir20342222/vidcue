@@ -3,7 +3,7 @@
 //! revoke devices, and show a QR code that pairs a phone. Everything goes through the shared
 //! engine's `sync_*` ops, the same ones the Android app uses.
 
-use rune::{Color, El, TextEdit, Tx, col, el, icon, row, text};
+use rune::{Color, El, TextEdit, Transition, Tx, col, el, icon, row, text};
 use serde_json::{Value, json};
 
 use crate::app::{App, ToastKind};
@@ -39,6 +39,8 @@ pub struct SyncUi {
     /// The QR code that pairs another device, as rows of "0"/"1".
     pub pair: Option<(Vec<String>, String)>,
     pub pair_password: TextEdit,
+    /// "Add a device" was pressed: confirm the password before the server makes a code.
+    pub pair_ask: bool,
     pub busy: Option<&'static str>,
     pub error: Option<String>,
     pub confirm_sign_out: bool,
@@ -71,6 +73,7 @@ impl Default for SyncUi {
             link_check: None,
             pair: None,
             pair_password: TextEdit::new("").secure(),
+            pair_ask: false,
             busy: None,
             error: None,
             confirm_sign_out: false,
@@ -329,6 +332,7 @@ fn start_pairing(app: &mut App) {
     }
     let password = std::mem::take(&mut app.sync.pair_password.text);
     app.sync.pair_password.clear();
+    app.sync.pair_ask = false;
     app.sync.busy = Some("Creating a pairing code…");
     app.be.call(
         op("sync_pair_start", json!({ "password": password })),
@@ -508,7 +512,7 @@ pub fn settings(app: &App) -> El {
             .child(section(t, "Recommendations", recs_card(app)))
             .child(section(t, "What syncs", collections_card(app)));
     } else {
-        c = c.child(section(t, "Account", set_up_card(app)));
+        c = c.child(section(t, "Vidcue Sync", set_up_card(app)));
     }
     c
 }
@@ -522,35 +526,24 @@ pub fn section(t: &crate::theme::Theme, title: &str, body: El) -> El {
         .child(body)
 }
 
-/// Settings → Sync while signed out: connecting lives on the Accounts page.
+/// Settings → Sync while signed out: the same two ways in as on Accounts, right here.
 fn set_up_card(app: &App) -> El {
     let t = &app.theme;
     card(t)
         .key("sync-set-up")
+        .gap(18.0)
         .child(
-            row()
-                .w_full()
-                .gap(16.0)
-                .center_y()
+            col()
+                .gap(3.0)
+                .child(text("Not signed in").font(ty::H3).color(t.text))
                 .child(
-                    col()
-                        .grow(1.0)
-                        .shrink()
-                        .gap(3.0)
-                        .child(text("Vidcue Sync is off").font(ty::BODY_STRONG).color(t.text))
-                        .child(
-                            text("Connect on the Accounts page. Devices and what syncs show here afterwards.")
-                                .font(ty::SMALL)
-                                .color(t.muted)
-                                .wrap(),
-                        ),
-                )
-                .child(
-                    button(t, "Open Accounts", Some(&ic::USER), Kind::Primary)
-                        .key("sync-open-accounts")
-                        .on_press(|a: &mut App| a.go(crate::app::Route::Account)),
+                    text("Sign in to keep history, the queue, saved items and playlists in step on all your devices.")
+                        .font(ty::BODY)
+                        .color(t.muted)
+                        .wrap(),
                 ),
         )
+        .child(account_section(app))
 }
 
 /// The Vidcue Sync card body on the Accounts page. Signed out: two ways in, and only the
@@ -1050,17 +1043,32 @@ fn devices_card(app: &App) -> El {
                             .gap(10.0)
                             .grow(1.0)
                             .shrink()
+                            .child(text("Pair a device").font(ty::BODY_STRONG).color(t.text))
                             .child(
-                                text("Scan with the phone's camera, or open Vidcue account → Join on the phone.")
-                                    .font(ty::BODY)
-                                    .color(t.text)
+                                text("Scan the code with the other device's camera, or open this link on it. It works once.")
+                                    .font(ty::SMALL)
+                                    .color(t.muted)
                                     .wrap(),
+                            )
+                            .child(
+                                text(uri.clone())
+                                    .key("sync-pair-link")
+                                    .font(ty::SMALL)
+                                    .color(t.text)
+                                    .truncate()
+                                    .w_full()
+                                    .px(12.0)
+                                    .py(9.0)
+                                    .radius(sz::R_SM)
+                                    .fill(t.raised)
+                                    .border(1.0, t.hairline),
                             )
                             .child(
                                 row()
                                     .gap(8.0)
                                     .child(
-                                        button(t, "Copy link", Some(&ic::COPY), Kind::Secondary)
+                                        button(t, "Copy link", Some(&ic::COPY), Kind::Primary)
+                                            .key("sync-pair-copy")
                                             .on_press_tx(move |a: &mut App, tx: &mut Tx| {
                                                 tx.copy(uri.clone());
                                                 a.toast(ToastKind::Success, "Link copied");
@@ -1077,30 +1085,89 @@ fn devices_card(app: &App) -> El {
                     ),
             );
         }
+        None if s.pair_ask => {
+            // The server mints a pairing code only for the account's owner: confirm first.
+            c = c.child(
+                col()
+                    .key("sync-pair-ask")
+                    .w_full()
+                    .mt(8.0)
+                    .padding(16.0)
+                    .gap(12.0)
+                    .radius(sz::R_MD)
+                    .fill(t.raised)
+                    .border(1.0, t.hairline)
+                    .transition(Transition::opacity())
+                    .child(
+                        col()
+                            .gap(2.0)
+                            .child(text("Confirm it's you").font(ty::BODY_STRONG).color(t.text))
+                            .child(
+                                text("Enter your Vidcue Sync password to create a one-time pairing code.")
+                                    .font(ty::SMALL)
+                                    .color(t.muted)
+                                    .wrap(),
+                            ),
+                    )
+                    .child(
+                        row()
+                            .w_full()
+                            .gap(10.0)
+                            .center_y()
+                            .child(
+                                widgets::field(t, &s.pair_password, "Password", |a| {
+                                    &mut a.sync.pair_password
+                                })
+                                .key("sync-pair-password")
+                                .label("Vidcue Sync password")
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .on_submit(|a: &mut App, tx: &mut Tx| {
+                                    start_pairing(a);
+                                    tx.blur();
+                                }),
+                            )
+                            .child(
+                                button(t, "Create code", None, Kind::Primary)
+                                    .key("sync-pair-create")
+                                    .on_press(start_pairing),
+                            )
+                            .child(
+                                button(t, "Cancel", None, Kind::Ghost)
+                                    .key("sync-pair-cancel")
+                                    .on_press(|a: &mut App| {
+                                        a.sync.pair_ask = false;
+                                        a.sync.pair_password.clear();
+                                    }),
+                            ),
+                    ),
+            );
+        }
         None => {
             c = c.child(
                 row()
+                    .key("sync-pair-row")
                     .w_full()
                     .pt(6.0)
-                    .gap(10.0)
+                    .gap(12.0)
                     .center_y()
                     .child(
-                        widgets::field(t, &s.pair_password, "Password, to add a device", |a| {
-                            &mut a.sync.pair_password
-                        })
-                        .key("sync-pair-password")
-                        .label("Password to add a device")
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .on_submit(|a: &mut App, tx: &mut Tx| {
-                            start_pairing(a);
-                            tx.blur();
-                        }),
+                        col()
+                            .grow(1.0)
+                            .shrink()
+                            .gap(2.0)
+                            .child(text("Add a device").font(ty::BODY_STRONG).color(t.text))
+                            .child(
+                                text("Pair a phone or another computer with a one-time code.")
+                                    .font(ty::SMALL)
+                                    .color(t.muted)
+                                    .wrap(),
+                            ),
                     )
                     .child(
                         button(t, "Add a device", Some(&ic::PLUS), Kind::Secondary)
                             .key("sync-pair")
-                            .on_press(start_pairing),
+                            .on_press(|a: &mut App| a.sync.pair_ask = true),
                     ),
             );
         }

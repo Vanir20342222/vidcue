@@ -39,9 +39,286 @@ pub struct LibraryUi {
     pub confirm_delete: bool,
     /// The engine's own playlists, followed channels and feed filters.
     pub local: crate::ui::library_local::Local,
+    /// Saved and Recently played: everything, or one kind (the chip row under the title).
+    pub kind: KindFilter,
+}
+
+/// The chip row on Saved and Recently played: everything, or one kind of item.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
+pub enum KindFilter {
+    #[default]
+    All,
+    Videos,
+    Songs,
+    Albums,
+    Artists,
+    Stations,
+}
+
+impl KindFilter {
+    /// The kinds, in the order their chips and sections appear.
+    pub const KINDS: [KindFilter; 5] = [
+        KindFilter::Videos,
+        KindFilter::Songs,
+        KindFilter::Albums,
+        KindFilter::Artists,
+        KindFilter::Stations,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            KindFilter::All => "All",
+            KindFilter::Videos => "Videos",
+            KindFilter::Songs => "Songs",
+            KindFilter::Albums => "Albums",
+            KindFilter::Artists => "Artists",
+            KindFilter::Stations => "Stations",
+        }
+    }
+
+    /// Which chip an item falls under (playlists sit with albums, channels with artists).
+    pub fn of(m: &Media) -> KindFilter {
+        match m.kind {
+            MediaKind::Video => KindFilter::Videos,
+            MediaKind::Song => KindFilter::Songs,
+            MediaKind::Album | MediaKind::Playlist => KindFilter::Albums,
+            MediaKind::Artist | MediaKind::Channel => KindFilter::Artists,
+            MediaKind::Station => KindFilter::Stations,
+        }
+    }
+
+    pub fn keeps(self, m: &Media) -> bool {
+        self == KindFilter::All || KindFilter::of(m) == self
+    }
+}
+
+/// The kinds present in `items`, in chip order.
+pub(super) fn kinds_in(items: &[Media]) -> Vec<KindFilter> {
+    KindFilter::KINDS
+        .into_iter()
+        .filter(|k| items.iter().any(|m| KindFilter::of(m) == *k))
+        .collect()
+}
+
+/// The chosen kind, or All when nothing of that kind is left (it was removed, or filtered out).
+pub(super) fn effective_kind(app: &App, items: &[Media]) -> KindFilter {
+    let k = app.library.kind;
+    if k != KindFilter::All && !items.iter().any(|m| KindFilter::of(m) == k) {
+        KindFilter::All
+    } else {
+        k
+    }
+}
+
+/// All · Videos · Songs · Albums · Artists · Stations, showing only kinds that have items.
+/// Nothing when the page holds a single kind.
+fn kind_chips(app: &App, items: &[Media]) -> Option<El> {
+    let kinds = kinds_in(items);
+    if kinds.len() < 2 {
+        return None;
+    }
+    let t = &app.theme;
+    let current = effective_kind(app, items);
+    let mut r = row()
+        .key("lib-kinds")
+        .w_full()
+        .px(sz::PAGE_PAD)
+        .pb(10.0)
+        .gap(8.0)
+        .role("tablist")
+        .label("Show");
+    for k in std::iter::once(KindFilter::All).chain(kinds) {
+        r = r.child(
+            widgets::chip(t, k.label(), k == current)
+                .key(format!("lib-kind-{}", k.label().to_lowercase()))
+                .focusable(true)
+                .on_press(move |s: &mut App| s.library.kind = k),
+        );
+    }
+    Some(r)
+}
+
+/// The shape a Library grid draws an item in: 16:9 videos and YouTube playlists, square music
+/// covers and stations, round artists and channels.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub(super) enum Shape {
+    Wide,
+    Square,
+    Round,
+}
+
+pub(super) fn shape(m: &Media) -> Shape {
+    match m.kind {
+        MediaKind::Video | MediaKind::Playlist => Shape::Wide,
+        MediaKind::Artist | MediaKind::Channel => Shape::Round,
+        MediaKind::Song | MediaKind::Album | MediaKind::Station => Shape::Square,
+    }
+}
+
+/// Round tiles: more of them per row than square covers, the face capped so a wide window
+/// doesn't blow portraits up.
+const MIN_ROUND: f32 = 148.0;
+const ROUND_MAX: f32 = 168.0;
+
+/// One row of a mixed Library grid.
+pub(super) enum GridRow {
+    /// A kind's section label, with its count (only on "All" with several kinds).
+    Heading(KindFilter, usize),
+    /// Tiles of one shape, `width` each.
+    Tiles(Shape, f32, Vec<Media>),
+}
+
+/// Lays `items` out by kind: on "All" a labelled section per kind; inside a kind, rows never mix
+/// shapes (albums' square covers, then playlists' wide ones), each on the shared grid rule.
+pub(super) fn mixed_grid(items: &[Media], kind: KindFilter, width: f32) -> Vec<GridRow> {
+    let kinds: Vec<KindFilter> = match kind {
+        KindFilter::All => kinds_in(items),
+        k => vec![k],
+    };
+    let labelled = kind == KindFilter::All && kinds.len() > 1;
+    let mut rows = Vec::new();
+    for k in kinds {
+        let group: Vec<&Media> = items.iter().filter(|m| KindFilter::of(m) == k).collect();
+        if group.is_empty() {
+            continue;
+        }
+        if labelled {
+            rows.push(GridRow::Heading(k, group.len()));
+        }
+        for sh in [Shape::Square, Shape::Wide, Shape::Round] {
+            let part: Vec<Media> = group
+                .iter()
+                .filter(|m| shape(m) == sh)
+                .map(|m| (*m).clone())
+                .collect();
+            if part.is_empty() {
+                continue;
+            }
+            let min = match sh {
+                Shape::Wide => MIN_WIDE,
+                Shape::Square => MIN_SQUARE,
+                Shape::Round => MIN_ROUND,
+            };
+            let (cols, w) = grid_columns(width, min);
+            for chunk in part.chunks(cols) {
+                rows.push(GridRow::Tiles(sh, w, chunk.to_vec()));
+            }
+        }
+    }
+    rows
+}
+
+/// A round portrait tile: face, name and a short line under it. Callers add what a press does.
+pub(crate) fn person_tile(
+    t: &crate::theme::Theme,
+    key: &str,
+    face: El,
+    name: &str,
+    sub: &str,
+    w: f32,
+) -> El {
+    col()
+        .key(key.to_owned())
+        .w(w)
+        .gap(10.0)
+        .items_center()
+        .hover_group()
+        .role("listitem")
+        .label(name)
+        .focusable(true)
+        .cursor(rune::Cursor::Pointer)
+        .press_scale(0.97)
+        .child(face)
+        .child(
+            text(name)
+                .font(ty::BODY_STRONG)
+                .color(t.text)
+                .max_lines(2)
+                .align(rune::Align::Center),
+        )
+        .child(
+            text(sub)
+                .font(ty::SMALL)
+                .color(t.muted)
+                .align(rune::Align::Center),
+        )
+}
+
+/// A circle of diameter `d`: the picture at `url`, or the name's initial on the accent tint.
+pub(crate) fn round_face(
+    app: &App,
+    url: &str,
+    size: crate::images::Size,
+    name: &str,
+    d: f32,
+) -> El {
+    let t = &app.theme;
+    let face = el()
+        .size(d, d)
+        .radius(d / 2.0)
+        .clip_rounded(d / 2.0)
+        .fill(t.accent_soft)
+        .center();
+    let face = match app
+        .images
+        .get(url, size)
+        .filter(|_| app.config.thumbnails && !url.is_empty())
+    {
+        Some(img) => face.child(
+            el().w_full()
+                .h_full()
+                .pixels_fit(img.pixels(), rune::SurfaceFit::Fill),
+        ),
+        None => face.child(
+            text(
+                name.chars()
+                    .next()
+                    .map(|c| c.to_uppercase().to_string())
+                    .unwrap_or_default(),
+            )
+            .font(ty::H1)
+            .color(t.accent),
+        ),
+    };
+    // A soft veil on hover, kept inside the circle.
+    face.child(
+        el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .fill(rune::Color::BLACK.alpha(0.16))
+            .group_opacity(0.0, 1.0)
+            .inert(),
+    )
+}
+
+/// A saved artist or channel as a round tile.
+fn media_person(app: &App, m: &Media, w: f32, siblings: &Rc<Vec<Media>>) -> El {
+    let (url, size) = if m.channel_thumbnail.is_empty() {
+        (
+            crate::images::thumb_url(m, crate::images::Size::SQUARE),
+            crate::images::Size::SQUARE,
+        )
+    } else {
+        (m.channel_thumbnail.clone(), crate::images::Size::AVATAR)
+    };
+    let d = w.min(ROUND_MAX);
+    let sub = if m.kind == MediaKind::Channel {
+        "Channel"
+    } else {
+        "Artist"
+    };
+    let (media, sib) = (m.clone(), siblings.clone());
+    person_tile(
+        &app.theme,
+        &format!("lib-person-{}", short_hash(&m.url)),
+        round_face(app, &url, size, &m.title, d),
+        &m.title,
+        sub,
+        w,
+    )
+    .on_press(move |s: &mut App| crate::player::actions::open_item(s, Tab::Home, &media, &sib))
 }
 
 pub fn enter(app: &mut App, tab: LibraryTab) {
+    app.library.kind = KindFilter::All;
     app.library.confirm_clear = false;
     app.library.confirm_delete = false;
     app.library.local.creating = false;
@@ -355,23 +632,35 @@ pub fn view(app: &App, cx: &mut Cx<App>, tab: LibraryTab) -> El {
             )
             .child(bottom_pad(app)),
         LibraryTab::Queue => scroll_page(app)
-            .child(queue::body(app))
+            .child(queue::body(app).max_w(LIST_MAX))
             .child(bottom_pad(app)),
     };
-    // The queue keeps what is playing pinned under its title while the rest scrolls.
-    let pinned = match tab {
-        LibraryTab::Queue => queue::now_row(app),
-        _ => None,
+    // Under the title: the kind chips (Saved, Recently played), or on the Queue what is
+    // playing, pinned while the rest scrolls.
+    let under = match tab {
+        LibraryTab::Queue => queue::now_row(app).map(|r| r.max_w(LIST_MAX)),
+        LibraryTab::Saved => kind_chips(app, &app.library.saved),
+        LibraryTab::History => kind_chips(app, &app.library.history).map(|c| c.max_w(LIST_MAX)),
+        LibraryTab::Playlists => None,
     };
+    // A list reads best at the page template's width; grids keep the full width.
+    let header = if matches!(tab, LibraryTab::Queue | LibraryTab::History) {
+        header.max_w(LIST_MAX)
+    } else {
+        header
+    };
+    // The capsule's fade is drawn once for every page (ui/mod.rs), not here.
     col()
         .w_full()
         .h_full()
         .min_h(0.0)
         .child(header)
-        .child(pinned.unwrap_or_else(|| el().key("q-now-none")))
+        .child(under.unwrap_or_else(|| el().key("lib-under-none")))
         .child(body)
-        .child(widgets::dock_scrim(app))
 }
+
+/// List pages (the Queue) cap at the page template's width, as Settings and Accounts do.
+pub(super) const LIST_MAX: f32 = crate::ui::settings::PAGE_MAX + sz::PAGE_PAD * 2.0;
 
 fn scroll_page(app: &App) -> El {
     col()
@@ -487,7 +776,11 @@ fn saved_body(app: &App, cx: &mut Cx<App>) -> El {
         ));
     }
     let query = app.page_filter.clone();
-    let items = Rc::new(filter_media(&app.library.saved, &query));
+    let kind = effective_kind(app, &app.library.saved);
+    let items: Vec<Media> = filter_media(&app.library.saved, &query)
+        .into_iter()
+        .filter(|m| kind.keeps(m))
+        .collect();
     if items.is_empty() {
         return scroll_page(app).child(widgets::empty_state(
             t,
@@ -497,40 +790,60 @@ fn saved_body(app: &App, cx: &mut Cx<App>) -> El {
         ));
     }
     let width = cx.layout_size("lib-scroll").map(|s| s[0]).unwrap_or(1180.0);
-    let (cols, card_w) = grid_columns(width, MIN_WIDE);
-    let rows = items.len().div_ceil(cols);
-    let list = items.clone();
+    let rows = Rc::new(mixed_grid(&items, kind, width));
+    let list = Rc::new(items);
+    let total = rows.len();
+    let widths: Vec<u32> = rows
+        .iter()
+        .map(|r| match r {
+            GridRow::Tiles(_, w, _) => *w as u32,
+            GridRow::Heading(..) => 0,
+        })
+        .collect();
+    let grid = rows.clone();
     virtual_page(
         "lib-scroll",
-        rows + 1,
-        card_w * 9.0 / 16.0 + 96.0,
+        total + 1,
+        220.0,
         (
             query,
-            items.len(),
-            cols,
-            short_hash(&items.first().map(|m| m.url.clone()).unwrap_or_default()),
+            kind,
+            list.len(),
+            widths,
+            short_hash(&list.first().map(|m| m.url.clone()).unwrap_or_default()),
         ),
         move |s: &App, i| {
-            if i == rows {
+            let Some(r) = grid.get(i) else {
                 return bottom_pad(s);
+            };
+            match r {
+                GridRow::Heading(k, n) => section_title(&s.theme, k.label(), Some(n.to_string()))
+                    .pt(6.0)
+                    .pb(12.0),
+                GridRow::Tiles(sh, w, tiles) => {
+                    let mut r = row()
+                        .w_full()
+                        .px(sz::PAGE_PAD)
+                        .pb(28.0)
+                        .gap(GRID_GAP)
+                        .items_start();
+                    for (n, m) in tiles.iter().enumerate() {
+                        let tile = if *sh == Shape::Round {
+                            media_person(s, m, *w, &list)
+                        } else {
+                            let cx = CardCtx {
+                                key: format!("saved-{}", short_hash(&m.url)),
+                                width: *w,
+                                tab: Tab::Home,
+                                siblings: list.clone(),
+                            };
+                            widgets::media_card(s, m, &cx)
+                        };
+                        r = r.child(tile.enter_delay(n as f32 * 0.03));
+                    }
+                    r
+                }
             }
-            let (start, end) = (i * cols, ((i + 1) * cols).min(list.len()));
-            let mut r = row()
-                .w_full()
-                .px(sz::PAGE_PAD)
-                .pb(28.0)
-                .gap(GRID_GAP)
-                .items_start();
-            for (n, m) in list[start.min(end)..end].iter().enumerate() {
-                let cx = CardCtx {
-                    key: format!("saved-{}", short_hash(&m.url)),
-                    width: card_w,
-                    tab: Tab::Home,
-                    siblings: list.clone(),
-                };
-                r = r.child(widgets::media_card(s, m, &cx).enter_delay(n as f32 * 0.03));
-            }
-            r
         },
     )
 }
@@ -553,7 +866,12 @@ fn history_body(app: &App, _cx: &mut Cx<App>) -> El {
             "Videos and songs you play will show up here.",
         ));
     }
-    let items = Rc::new(filter_media(&app.library.history, &app.page_filter));
+    let kind = effective_kind(app, &app.library.history);
+    let items: Vec<Media> = filter_media(&app.library.history, &app.page_filter)
+        .into_iter()
+        .filter(|m| kind.keeps(m))
+        .collect();
+    let items = Rc::new(items);
     if items.is_empty() {
         return scroll_page(app).child(widgets::empty_state(
             t,
@@ -573,13 +891,18 @@ fn history_body(app: &App, _cx: &mut Cx<App>) -> El {
             n,
             notice.is_some(),
             app.page_filter.clone(),
+            kind,
             items.first().map(|m| short_hash(&m.url)),
         ),
         move |s: &App, i| {
             let t = &s.theme;
             match i {
                 0 => match &notice {
-                    Some(msg) => banner(t, msg, Some(open_privacy(t))).pb(8.0),
+                    Some(msg) => el().w_full().max_w(LIST_MAX).pb(8.0).child(banner(
+                        t,
+                        msg,
+                        Some(open_privacy(t)),
+                    )),
                     None => el().h(0.0),
                 },
                 1 => el().h(4.0),
@@ -590,7 +913,7 @@ fn history_body(app: &App, _cx: &mut Cx<App>) -> El {
                     };
                     let media = m.clone();
                     let key = format!("hist-{}-{}", i - 2, short_hash(&m.url));
-                    el().w_full().px(sz::PAGE_PAD - 10.0).child(
+                    el().w_full().max_w(LIST_MAX).px(sz::PAGE_PAD - 10.0).child(
                         widgets::media_row(s, m, &key, None)
                             .on_press(move |s: &mut App| {
                                 crate::player::actions::open_item(
@@ -623,6 +946,67 @@ mod tests {
             title: title.into(),
             ..Default::default()
         }
+    }
+
+    fn k(url: &str, kind: MediaKind) -> Media {
+        Media {
+            kind,
+            ..m(url, url)
+        }
+    }
+
+    #[test]
+    fn mixed_grid_labels_kinds_and_never_mixes_shapes_in_a_row() {
+        let items = vec![
+            k("v1", MediaKind::Video),
+            k("s1", MediaKind::Song),
+            k("a1", MediaKind::Album),
+            k("p1", MediaKind::Playlist),
+            k("r1", MediaKind::Artist),
+            k("c1", MediaKind::Channel),
+        ];
+        assert_eq!(
+            kinds_in(&items),
+            vec![
+                KindFilter::Videos,
+                KindFilter::Songs,
+                KindFilter::Albums,
+                KindFilter::Artists
+            ]
+        );
+        let rows = mixed_grid(&items, KindFilter::All, 1180.0);
+        let headings: Vec<KindFilter> = rows
+            .iter()
+            .filter_map(|r| match r {
+                GridRow::Heading(k, _) => Some(*k),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(headings, kinds_in(&items));
+        for r in &rows {
+            if let GridRow::Tiles(sh, _, tiles) = r {
+                assert!(tiles.iter().all(|m| shape(m) == *sh));
+            }
+        }
+        // Albums: the square album row comes before the wide playlist row.
+        let albums: Vec<Shape> = rows
+            .iter()
+            .filter_map(|r| match r {
+                GridRow::Tiles(sh, _, t) if KindFilter::of(&t[0]) == KindFilter::Albums => {
+                    Some(*sh)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(albums, vec![Shape::Square, Shape::Wide]);
+        // One kind: no section labels, only its items.
+        let songs = mixed_grid(&items, KindFilter::Songs, 1180.0);
+        assert!(
+            songs
+                .iter()
+                .all(|r| matches!(r, GridRow::Tiles(Shape::Square, _, _)))
+        );
+        assert!(KindFilter::Artists.keeps(&items[5]) && !KindFilter::Artists.keeps(&items[0]));
     }
 
     #[test]
