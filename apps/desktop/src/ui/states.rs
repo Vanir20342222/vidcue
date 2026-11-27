@@ -228,22 +228,8 @@ pub fn shorter_queries(q: &str) -> Vec<String> {
 /// A search that found nothing: what to try, shorter queries to run with one click, the same
 /// query in the other catalog, and a way back into the field to change it.
 pub fn empty_search(app: &App, route: &FeedRoute, query: &str) -> El {
-    use crate::app::Tab;
-    use vidcue_core::BrowseRequest;
     let t = &app.theme;
     let q = query.trim().to_owned();
-    let search = move |tab: Tab, q: String| {
-        move |s: &mut App| {
-            let request = if tab == Tab::Radio {
-                BrowseRequest::RadioSearch(q.clone())
-            } else {
-                BrowseRequest::Search(q.clone())
-            };
-            s.search.replace_text(&q);
-            s.open_feed(tab, request, format!("“{q}”"));
-        }
-    };
-    let here = route.tab;
     let mut actions = row().gap(10.0).pt(10.0).center_y();
     {
         let q = q.clone();
@@ -257,15 +243,19 @@ pub fn empty_search(app: &App, route: &FeedRoute, query: &str) -> El {
                 }),
         );
     }
-    for (tab, label) in [
-        (Tab::Home, "Search videos instead"),
-        (Tab::Music, "Search music instead"),
-    ] {
-        if tab != here {
+    let here = crate::ui::search_view::Catalog::of_route(route);
+    for c in crate::ui::search_view::catalogs(app) {
+        if c != here {
+            let q = q.clone();
             actions = actions.child(
-                button(t, label, None, Kind::Secondary)
-                    .key(format!("empty-in-{tab:?}"))
-                    .on_press(search(tab, q.clone())),
+                button(
+                    t,
+                    &format!("Search {} instead", c.label().to_lowercase()),
+                    None,
+                    Kind::Secondary,
+                )
+                .key(format!("empty-in-{c:?}"))
+                .on_press(move |s: &mut App| crate::ui::search_view::search_in(s, c, &q)),
             );
         }
     }
@@ -314,7 +304,7 @@ pub fn empty_search(app: &App, route: &FeedRoute, query: &str) -> El {
                     .role("button")
                     .label(format!("Search {s}").as_str())
                     .cursor(rune::Cursor::Pointer)
-                    .on_press(search(here, s)),
+                    .on_press(move |a: &mut App| crate::ui::search_view::search_in(a, here, &s)),
             );
         }
         c = c.child(chips.pt(14.0));

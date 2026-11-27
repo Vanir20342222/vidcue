@@ -47,9 +47,6 @@ impl Tab {
 pub enum SearchScope {
     Catalog(Tab),
     Movies,
-    /// The current page's own items (a Library page, Downloads, Settings): the top bar
-    /// filters them live, into [`App::page_filter`], instead of searching online.
-    Page,
 }
 
 impl SearchScope {
@@ -60,16 +57,15 @@ impl SearchScope {
             SearchScope::Catalog(Tab::Music) => "Music",
             SearchScope::Catalog(Tab::Radio) => "Radio",
             SearchScope::Movies => "Movies",
-            SearchScope::Page => "This page",
         }
     }
 }
 
-/// A page whose own items the top bar filters: its chip name, the field's hint and glyph.
+/// A page that filters its own items (with the field beside its heading): its name and the
+/// field's hint.
 pub struct PageScope {
     pub chip: &'static str,
     pub hint: &'static str,
-    pub icon: &'static rune::Icon,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -105,6 +101,7 @@ pub enum LibraryTab {
     Saved,
     History,
     Playlists,
+    Following,
     Queue,
 }
 
@@ -180,6 +177,10 @@ pub struct Prefs {
     pub card_details_applied: bool,
     /// A release tag the user chose to skip: the startup offer stays quiet for it.
     pub skipped_update: Option<String>,
+    /// When this computer saw each Recently played item played (unix seconds), so the page
+    /// can group by day. The engine's history keeps order, not time; items played before this
+    /// was recorded fall under "Earlier". Pruned to what the history holds.
+    pub played_at: std::collections::BTreeMap<String, i64>,
 }
 
 impl Default for Prefs {
@@ -202,6 +203,7 @@ impl Default for Prefs {
             grid_dense: false,
             card_details_applied: false,
             skipped_update: None,
+            played_at: Default::default(),
         }
     }
 }
@@ -479,7 +481,7 @@ impl App {
     fn on_route(&mut self) {
         // The new page starts at its top; its scroll viewport takes over from here.
         self.topbar_k.set(0.0);
-        if matches!(self.route, Route::Feed(_) | Route::Movies) || self.page_scope().is_some() {
+        if matches!(self.route, Route::Feed(_) | Route::Movies) {
             self.search_pick = None;
         }
         // A page filter belongs to the page it was typed on (Settings' sections are one page).
@@ -562,10 +564,6 @@ impl App {
             return;
         }
         let scope = self.search_scope();
-        if scope == SearchScope::Page {
-            // The field already filters the page as you type.
-            return;
-        }
         if scope == SearchScope::Movies {
             self.movies.search.replace_text(&q);
             crate::movies::search(self);
@@ -600,16 +598,13 @@ impl App {
         self.search_open = false;
     }
 
-    /// What the top bar searches: the scope picked on its chip, else the page's own: Saved
-    /// filters itself, a catalog searches itself, the player searches the kind that is playing,
-    /// and other library and settings pages search the last catalog visited.
+    /// What the top bar searches, always a catalog: the scope picked on its chip, else the
+    /// page's own (a catalog searches itself, the player searches the kind that is playing),
+    /// and library and settings pages search the last catalog visited. Pages filter their own
+    /// items with the field beside their heading instead (`library::page_filter_field`).
     pub fn search_scope(&self) -> SearchScope {
-        let page = self.page_scope().is_some();
-        match self.search_pick {
-            Some(SearchScope::Page) if !page => {}
-            Some(p) => return p,
-            None if page => return SearchScope::Page,
-            None => {}
+        if let Some(p) = self.search_pick {
+            return p;
         }
         let from_route = |r: &Route| match r {
             Route::Feed(f) => Some(SearchScope::Catalog(f.tab)),
@@ -631,23 +626,19 @@ impl App {
             .unwrap_or(SearchScope::Catalog(Tab::Home))
     }
 
-    /// The page's own filter scope, when the current page has items the top bar can filter.
+    /// The page's own filter, when the current page lists items it can filter.
     pub fn page_scope(&self) -> Option<PageScope> {
-        use crate::icons as ic;
-        let (chip, hint, icon) = match self.route {
-            Route::Library(LibraryTab::Queue) => ("Queue", "Search the queue", &ic::QUEUE),
-            Route::Library(LibraryTab::History) => {
-                ("Recently played", "Search recently played", &ic::HISTORY)
-            }
-            Route::Library(LibraryTab::Saved) => ("Saved", "Search saved", &ic::BOOKMARK),
-            Route::Library(LibraryTab::Playlists) => {
-                ("Playlists", "Search playlists", &ic::LIBRARY)
-            }
-            Route::Downloads => ("Downloads", "Search downloads", &ic::DOWNLOAD),
-            Route::Settings(_) | Route::Account => ("Settings", "Search settings", &ic::SETTINGS),
+        let (chip, hint) = match self.route {
+            Route::Library(LibraryTab::Queue) => ("Queue", "Filter the queue"),
+            Route::Library(LibraryTab::History) => ("Recently played", "Filter recently played"),
+            Route::Library(LibraryTab::Saved) => ("Saved", "Filter saved"),
+            Route::Library(LibraryTab::Playlists) => ("Playlists", "Filter playlists"),
+            Route::Library(LibraryTab::Following) => ("Following", "Filter channels"),
+            Route::Downloads => ("Downloads", "Filter downloads"),
+            Route::Settings(_) | Route::Account => ("Settings", "Find a setting"),
             _ => return None,
         };
-        Some(PageScope { chip, hint, icon })
+        Some(PageScope { chip, hint })
     }
 
     /// Sets the page filter and the field that shows it.
@@ -891,19 +882,8 @@ impl App {
                 }
             }
             MenuAction::SearchScope(scope) => {
-                if scope != SearchScope::Page {
-                    // Searching online from a page: show all of the page again.
-                    self.set_page_filter("");
-                }
                 self.search_pick = Some(scope);
-                tx.focus(
-                    if scope == SearchScope::Page {
-                        "search-page"
-                    } else {
-                        "search-field"
-                    },
-                    false,
-                );
+                tx.focus("search-field", false);
             }
         }
     }

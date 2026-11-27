@@ -2,7 +2,7 @@
 
 use rune::{Key, KeyEvent, Tx};
 
-use crate::app::{App, Route, SettingsSection};
+use crate::app::{App, Route};
 use crate::player::session;
 
 pub fn on_key(app: &mut App, e: &KeyEvent, tx: &mut Tx) -> bool {
@@ -34,7 +34,8 @@ pub fn on_key(app: &mut App, e: &KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         Key::Command(',') => {
-            app.go_root(Route::Settings(SettingsSection::Appearance));
+            // Settings opens on its first page, Accounts.
+            app.go_root(Route::Account);
             true
         }
         Key::Command('[') => {

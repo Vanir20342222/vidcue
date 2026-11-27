@@ -108,6 +108,11 @@ pub const SCENES: &[Scene] = &[
         watch(a);
         a.player.side_hidden = true;
     }),
+    // Theatre mode: the stage takes the width and most of the height; details follow below.
+    ("watch-theater", |a| {
+        watch(a);
+        a.player.theater = true;
+    }),
     ("song-lyrics", |a| {
         song(a, "classic");
         a.prefs.show_lyrics = true;
@@ -179,6 +184,18 @@ pub const SCENES: &[Scene] = &[
         let mut items = mixed_library(a);
         // Played order, not grouped: kinds interleave as they would in real history.
         items.sort_by_key(|m| crate::ui::browse::short_hash(&m.url));
+        // When each was played: three today, two yesterday, three earlier this week; the
+        // rest predate the record and fall under "Earlier".
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let ago = [0, 0, 0, 1, 1, 3, 3, 4];
+        a.prefs.played_at = items
+            .iter()
+            .zip(ago)
+            .map(|(m, d)| (m.url.clone(), now - d * 86_400 - 60))
+            .collect();
         a.library.history = items;
         a.route = Route::Library(LibraryTab::History);
     }),
@@ -193,21 +210,16 @@ pub const SCENES: &[Scene] = &[
         a.menu = Some(crate::app::MenuState {
             anchor: "search-scope".into(),
             items: [
-                crate::app::SearchScope::Page,
                 crate::app::SearchScope::Catalog(Tab::Home),
                 crate::app::SearchScope::Catalog(Tab::Music),
                 crate::app::SearchScope::Catalog(Tab::Radio),
             ]
             .into_iter()
             .map(|s| crate::app::MenuItem {
-                label: if s == crate::app::SearchScope::Page {
-                    "Saved".into()
-                } else {
-                    s.label().into()
-                },
+                label: s.label().into(),
                 icon: None,
                 action: crate::app::MenuAction::SearchScope(s),
-                checked: s == crate::app::SearchScope::Page,
+                checked: s == crate::app::SearchScope::Catalog(Tab::Home),
             })
             .collect(),
         });
@@ -265,8 +277,7 @@ pub const SCENES: &[Scene] = &[
                 thumbnail: String::new(),
             })
             .collect();
-        a.library.local.show_following = true;
-        a.route = Route::Library(LibraryTab::Playlists);
+        a.route = Route::Library(LibraryTab::Following);
     }),
     ("settings-feeds", |a| {
         a.library.local.filters = vec![
@@ -300,7 +311,9 @@ pub const SCENES: &[Scene] = &[
         ];
         a.route = Route::Settings(SettingsSection::Sync)
     }),
-    ("settings", |a| {
+    // Settings opens on its first page, Accounts (the gear and Ctrl+, land here).
+    ("settings", |a| a.route = Route::Account),
+    ("settings-appearance", |a| {
         a.route = Route::Settings(SettingsSection::Appearance)
     }),
     ("settings-search", |a| {
@@ -333,6 +346,11 @@ pub const SCENES: &[Scene] = &[
     }),
     ("account-signed-in", |a| {
         a.account.connected = true;
+        a.account.identity = Some(crate::ui::account::Identity {
+            name: "Alex Rivera".into(),
+            handle: Some("@alexrivera".into()),
+            photo: None,
+        });
         a.sync.status = serde_json::json!({
             "signed_in": true, "username": "alex", "server": "https://vidcue.example.org",
             "state": "idle", "connected": true, "last_success": 0, "pending": 0,
@@ -341,7 +359,18 @@ pub const SCENES: &[Scene] = &[
     }),
     ("account-picker", |a| {
         a.account.connected = true;
+        a.account.identity = Some(crate::ui::account::Identity {
+            name: "Alex Rivera".into(),
+            handle: Some("@alexrivera".into()),
+            photo: None,
+        });
         a.account.picker = true;
+        a.route = Route::Account
+    }),
+    ("account-unnamed", |a| {
+        a.account.connected = true;
+        a.account.identity_failed = true;
+        a.account.more = true;
         a.route = Route::Account
     }),
     ("settings-sync-pair", |a| {
@@ -721,7 +750,12 @@ fn radio(a: &mut App) {
     };
     let favs = vec![items[1].clone(), items[4].clone(), items[2].clone()];
     fill(a, saved, favs, "Saved stations");
-    fill(a, FeedRoute::root(Tab::Radio), items, "Radio");
+    let root = FeedRoute::root(Tab::Radio);
+    fill(a, root.clone(), items, "Radio");
+    // The fixture is the whole directory: the page ends with "You're all caught up".
+    if let Some(p) = a.feeds.pages.get_mut(&root.key()) {
+        p.continuation = None;
+    }
 }
 
 fn now(a: &mut App, media: Media, audio: bool, source: Source) {

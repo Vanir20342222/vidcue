@@ -240,8 +240,7 @@ pub fn accounts_view(app: &App, cx: &mut Cx<App>) -> El {
 }
 
 const ACCOUNTS_LABEL: &str = "Accounts";
-const ACCOUNTS_BLURB: &str =
-    "YouTube and Vidcue Sync. Both are optional: search, watch and listen work without them.";
+const ACCOUNTS_BLURB: &str = "Both are optional: search, watch and listen work without them.";
 /// What a search can find on the Accounts page.
 const ACCOUNTS_TERMS: &str = "accounts youtube google sign in sign out signed connect connected \
     disconnect vidcue sync server username password pair pairing device browser cookies import \
@@ -283,13 +282,25 @@ fn shell(app: &App, cx: &mut Cx<App>, section: Option<SettingsSection>) -> El {
     }
     FILTER.with(|f| f.borrow_mut().clear());
 
-    let mut nav = col().w(232.0).gap(2.0).child(
-        text("Settings")
-            .font(ty::H1)
-            .color(t.text)
-            .px(14.0)
-            .pb(14.0),
-    );
+    // The page's one search: it filters every settings page at once (the top bar only ever
+    // searches the catalog).
+    let mut nav = col()
+        .w(232.0)
+        .gap(2.0)
+        .child(
+            text("Settings")
+                .font(ty::H1)
+                .color(t.text)
+                .px(14.0)
+                .pb(14.0),
+        )
+        .child(
+            el().w_full().pb(12.0).child(
+                crate::ui::library::page_filter_field(app, "Search settings")
+                    .w_full()
+                    .min_w(0.0),
+            ),
+        );
     let mut tabs = col().w_full().gap(2.0).role("tablist").focus_group();
     if filter.is_empty() || accounts_hit {
         tabs = tabs.child(accounts_nav_row(t, on_accounts && filter.is_empty()));

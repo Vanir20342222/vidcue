@@ -583,3 +583,126 @@ fn heading(app: &App, title: &str) -> El {
         .center_y()
         .child(text(title).font(ty::SHELF).color(app.theme.text))
 }
+
+/// Where a query can be run again from its results: one of the catalogs, or Movies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Catalog {
+    Videos,
+    Music,
+    Radio,
+    Movies,
+}
+
+impl Catalog {
+    pub fn label(self) -> &'static str {
+        match self {
+            Catalog::Videos => "Videos",
+            Catalog::Music => "Music",
+            Catalog::Radio => "Radio",
+            Catalog::Movies => "Movies",
+        }
+    }
+
+    pub fn of_route(route: &FeedRoute) -> Catalog {
+        match route.tab {
+            Tab::Home => Catalog::Videos,
+            Tab::Music => Catalog::Music,
+            Tab::Radio => Catalog::Radio,
+        }
+    }
+}
+
+/// The query of any search results page, radio's included.
+pub fn query_of(route: &FeedRoute) -> Option<String> {
+    match &route.request {
+        vidcue_core::BrowseRequest::RadioSearch(q) => Some(q.clone()),
+        r => crate::feed::search_query(r),
+    }
+}
+
+/// Runs `query` again in `target`, keeping the words: the results replace the page, as a
+/// new search from the top bar does, and the field shows the query.
+pub fn search_in(s: &mut App, target: Catalog, query: &str) {
+    use vidcue_core::BrowseRequest;
+    let q = query.trim().to_owned();
+    if q.is_empty() {
+        return;
+    }
+    s.search.replace_text(&q);
+    s.search_pick = None;
+    let (tab, request) = match target {
+        Catalog::Movies => {
+            s.movies.search.replace_text(&q);
+            crate::movies::search(s);
+            s.go(crate::app::Route::Movies);
+            return;
+        }
+        Catalog::Videos => (Tab::Home, BrowseRequest::Search(q.clone())),
+        Catalog::Music => (Tab::Music, BrowseRequest::Search(q.clone())),
+        Catalog::Radio => (Tab::Radio, BrowseRequest::RadioSearch(q.clone())),
+    };
+    s.open_feed(tab, request, format!("“{q}”"));
+}
+
+/// The catalogs a query can move to: Movies only while the Movies alpha is on.
+pub fn catalogs(app: &App) -> Vec<Catalog> {
+    let mut v = vec![Catalog::Videos, Catalog::Music, Catalog::Radio];
+    if app.prefs.alpha_movies {
+        v.push(Catalog::Movies);
+    }
+    v
+}
+
+/// "Search in: Videos · Music · Radio · Movies" over a results page. The current catalog is
+/// selected; the others rerun the same words there.
+pub fn scope_row(app: &App, route: &FeedRoute) -> El {
+    let t = &app.theme;
+    let Some(q) = query_of(route) else {
+        return el().key("search-scope-row");
+    };
+    let here = Catalog::of_route(route);
+    let mut seg = row()
+        .key("search-scope-seg")
+        .padding(3.0)
+        .gap(2.0)
+        .radius(sz::R_PILL)
+        .fill(t.surface)
+        .border(1.0, t.hairline)
+        .role("tablist")
+        .focus_group();
+    for c in catalogs(app) {
+        let on = c == here;
+        let q = q.clone();
+        let mut b = row()
+            .key(format!("search-in-{}", c.label()))
+            .h(32.0)
+            .px(16.0)
+            .center()
+            .radius(sz::R_PILL)
+            .role("tab")
+            .label(format!("Search {} for “{q}”", c.label()))
+            .child(
+                text(c.label())
+                    .font(if on { ty::SMALL_STRONG } else { ty::SMALL })
+                    .color(if on { t.on_accent } else { t.muted }),
+            );
+        if on {
+            b = b.fill(t.accent);
+        } else {
+            b = b
+                .hover(t.hover)
+                .cursor(rune::Cursor::Pointer)
+                .press_scale(0.96)
+                .on_press(move |s: &mut App| search_in(s, c, &q));
+        }
+        seg = seg.child(b);
+    }
+    row()
+        .key("search-scope-row")
+        .w_full()
+        .px(sz::PAGE_PAD)
+        .gap(12.0)
+        .center_y()
+        .child(text("Search in").font(ty::SMALL).color(t.faint))
+        .child(seg)
+}

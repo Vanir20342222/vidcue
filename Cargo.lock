@@ -7381,6 +7381,7 @@ name = "vidcue-desktop"
 version = "0.2.0-alpha.20"
 dependencies = [
  "anyhow",
+ "chrono",
  "futures-util",
  "png 0.18.1",
  "reqwest",

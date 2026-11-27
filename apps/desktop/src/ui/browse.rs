@@ -295,42 +295,79 @@ pub fn short_hash(s: &str) -> u64 {
     h.finish() & 0xffff_ffff
 }
 
-fn footer(app: &App, route: &FeedRoute, state: &FeedState) -> El {
+/// Height of the paging footer's one slot: every state is centred in it, so the page never
+/// jumps as it goes from loading to more to done.
+pub const FOOTER_SLOT: f32 = 44.0;
+
+/// The foot of a feed: one slot showing exactly one [`feed::Footer`] state. The slot lands
+/// state changes at once (`instant_changes`), so an outgoing label never fades out on top of
+/// the incoming one.
+pub(crate) fn footer(app: &App, route: &FeedRoute, state: &FeedState) -> El {
     let t = &app.theme;
-    let more = state.continuation.is_some() || state.radio_more;
     let r = route.clone();
-    let mut f = col()
+    let shown = state.footer();
+    let slot = match shown {
+        feed::Footer::Hidden => el(),
+        feed::Footer::LoadingMore => row()
+            .gap(10.0)
+            .center_y()
+            .cycle(widgets::PULSE)
+            .child(el().size(8.0, 8.0).radius(4.0).fill(t.accent))
+            .child(text("Loading more").font(ty::SMALL).color(t.muted)),
+        feed::Footer::More => button(t, "Load more", None, Kind::Secondary)
+            .on_press(move |s: &mut App| feed::more(s, &r)),
+        feed::Footer::Failed => {
+            let detail = state.more_error.clone().unwrap_or_default();
+            row()
+                .gap(12.0)
+                .center_y()
+                .child(
+                    text("Couldn't load more")
+                        .font(ty::SMALL)
+                        .color(t.muted)
+                        .help(detail),
+                )
+                .child(
+                    button(t, "Retry", Some(&ic::REFRESH), Kind::Secondary)
+                        .on_press(move |s: &mut App| feed::more(s, &r)),
+                )
+        }
+        feed::Footer::CaughtUp => row()
+            .gap(8.0)
+            .center_y()
+            .child(icon(&ic::CHECK, 14.0).color(t.faint))
+            .child(text("You're all caught up").font(ty::SMALL).color(t.faint)),
+    };
+    let slot = slot.key(format!("feed-footer-{shown:?}"));
+    col()
+        .key("feed-footer")
         .w_full()
         .pt(28.0)
         .pb(widgets::dock_inset(app))
-        .items_center();
-    if state.loading_more {
-        f = f.child(
-            row()
-                .gap(10.0)
-                .center_y()
-                .cycle(widgets::PULSE)
-                .child(el().size(8.0, 8.0).radius(4.0).fill(t.accent))
-                .child(text("Loading more").font(ty::SMALL).color(t.muted)),
-        );
-    } else if more {
-        f = f.child(
-            button(t, "Load more", None, Kind::Secondary)
-                .on_press(move |s: &mut App| feed::more(s, &r)),
-        );
-    } else if !state.items.is_empty() {
-        f = f.child(text("You're all caught up").font(ty::SMALL).color(t.faint));
-    }
-    f.on_visible(move |s: &mut App, visible: bool, _tx: &mut Tx| {
-        if visible {
-            feed::more(
-                s,
-                route_clone(&s.route)
-                    .as_ref()
-                    .unwrap_or(&FeedRoute::root(Tab::Home)),
-            );
-        }
-    })
+        .items_center()
+        .instant_changes()
+        .child(
+            el().key("feed-footer-slot")
+                .h(FOOTER_SLOT)
+                .center()
+                .child(slot),
+        )
+        .on_visible(move |s: &mut App, visible: bool, _tx: &mut Tx| {
+            if !visible {
+                return;
+            }
+            let Some(route) = route_clone(&s.route) else {
+                return;
+            };
+            // A failed page waits for Retry instead of asking again on every scroll.
+            if s.feeds
+                .pages
+                .get(&route.key())
+                .is_some_and(|p| p.footer() == feed::Footer::More)
+            {
+                feed::more(s, &route);
+            }
+        })
 }
 
 fn route_clone(r: &Route) -> Option<FeedRoute> {
@@ -430,6 +467,9 @@ fn header(app: &App, route: &FeedRoute, state: &FeedState, width: f32) -> El {
             el().px(sz::PAGE_PAD)
                 .child(widgets::page_title(t, &title, sub)),
         );
+        if crate::ui::search_view::query_of(route).is_some() {
+            h = h.child(crate::ui::search_view::scope_row(app, route));
+        }
         let filters = feed::search_filters(route.tab, &route.request);
         if !filters.is_empty() {
             let mut r = row()
@@ -952,6 +992,19 @@ fn saved_strip(app: &App, route: &FeedRoute, items: &[Media]) -> El {
             None => art.child(widgets::art_fallback(t, m, 14.0)),
         };
         let playing = playing_url.as_deref() == Some(m.url.as_str());
+        // Hover shows a play mark over the logo; the playing station keeps a dimmed logo with
+        // its equalizer on top, so it reads as "on" from across the page.
+        art = art.child(
+            el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .center()
+                .fill(Color::BLACK.alpha(0.45))
+                .group_opacity(if playing { 1.0 } else { 0.0 }, 1.0)
+                .child(if playing {
+                    widgets::equalizer(Color::WHITE, 12.0)
+                } else {
+                    icon(&ic::PLAY, 14.0).color(Color::WHITE)
+                }),
+        );
         let (media, tab, sib) = (m.clone(), route.tab, sib.clone());
         strip = strip.child(
             row()
@@ -965,8 +1018,12 @@ fn saved_strip(app: &App, route: &FeedRoute, items: &[Media]) -> El {
                 .center_y()
                 .radius(sz::R_PILL)
                 .fill(if playing { t.accent_soft } else { t.surface })
-                .border(1.0, t.hairline)
+                .border(
+                    if playing { 1.5 } else { 1.0 },
+                    if playing { t.accent } else { t.hairline },
+                )
                 .hover(t.hover)
+                .hover_group()
                 .press_scale(0.97)
                 .cursor(rune::Cursor::Pointer)
                 .on_press(move |s: &mut App| {
@@ -981,7 +1038,7 @@ fn saved_strip(app: &App, route: &FeedRoute, items: &[Media]) -> El {
                         .max_w(200.0),
                 )
                 .child(if playing {
-                    widgets::now_playing_marker(t)
+                    text("Playing").font(ty::SMALL_STRONG).color(t.accent)
                 } else {
                     live_dot(t)
                 }),

@@ -26,42 +26,28 @@ pub fn view(app: &App, _cx: &mut Cx<App>) -> El {
         .dim(if app.forward.is_empty() { 0.35 } else { 1.0 });
 
     let scope = app.search_scope();
-    let page = app.page_scope();
     let placeholder = match scope {
         SearchScope::Catalog(Tab::Radio) => "Search radio stations",
         SearchScope::Catalog(Tab::Music) => "Search songs, albums and artists",
         SearchScope::Catalog(Tab::Home) => "Search videos, or paste a YouTube link",
         SearchScope::Movies => "Search films and series",
-        SearchScope::Page => page.as_ref().map_or("Search this page", |p| p.hint),
     };
-    // On a page with its own items (Library, Downloads, Settings) the field filters that page
-    // as you type; every other scope searches on Return.
-    let local = scope == SearchScope::Page;
-    let edit = if local {
-        &app.library.filter
-    } else {
-        &app.search
-    };
-    let field = if local {
-        text_input(&app.library.filter, ty::BODY)
-            .key("search-page")
-            .on_edit(|s: &mut App| &mut s.library.filter)
-            .on_input_change(|s: &mut App, _tx: &mut Tx| s.sync_page_filter())
-    } else {
-        text_input(&app.search, ty::BODY)
-            .key("search-field")
-            .on_edit(|s: &mut App| &mut s.search)
-    }
-    .single_line()
-    .placeholder(placeholder, t.muted)
-    .on_submit(|s: &mut App, tx: &mut Tx| {
-        let q = s.search.text.clone();
-        s.search_submit(&q);
-        tx.blur();
-    })
-    .color(t.text)
-    .grow(1.0)
-    .label(if local { placeholder } else { "Search" });
+    // Always a catalog search, on Return. Pages that list their own items filter them with the
+    // field beside their heading (`library::page_filter_field`), never with this one.
+    let edit = &app.search;
+    let field = text_input(&app.search, ty::BODY)
+        .key("search-field")
+        .on_edit(|s: &mut App| &mut s.search)
+        .single_line()
+        .placeholder(placeholder, t.muted)
+        .on_submit(|s: &mut App, tx: &mut Tx| {
+            let q = s.search.text.clone();
+            s.search_submit(&q);
+            tx.blur();
+        })
+        .color(t.text)
+        .grow(1.0)
+        .label("Search");
     let focused = edit.focused;
     let mut search = row()
         .key("search")
@@ -93,7 +79,6 @@ pub fn view(app: &App, _cx: &mut Cx<App>) -> El {
             },
         )
         .motion(rune::tok::motion::SNAP);
-    // Accounts is a Settings page now: it gets the "Settings" scope like the others.
     search = search.child(scope_chip(app, scope));
     search = search
         .child(icon(&ic::SEARCH, 17.0).color(t.muted))
@@ -107,13 +92,7 @@ pub fn view(app: &App, _cx: &mut Cx<App>) -> El {
                 .role("button")
                 .label("Clear search")
                 .cursor(rune::Cursor::Pointer)
-                .on_press(move |s: &mut App| {
-                    if local {
-                        s.set_page_filter("")
-                    } else {
-                        s.search.clear()
-                    }
-                })
+                .on_press(|s: &mut App| s.search.clear())
                 .child(icon(&ic::CLOSE, 13.0).color(t.muted)),
         );
     }
@@ -198,7 +177,6 @@ pub fn view(app: &App, _cx: &mut Cx<App>) -> El {
         )
         .child(bar);
     if app.search.focused
-        && !local
         && let Some(recents) = recents(app)
     {
         layer = layer.child(recents);
@@ -206,18 +184,13 @@ pub fn view(app: &App, _cx: &mut Cx<App>) -> El {
     layer
 }
 
-/// The scopes the chip offers here: this page's own items when it has some, the catalogs,
-/// and Movies when it is on.
+/// The catalogs the chip offers, and Movies when it is on.
 fn scopes(app: &App) -> Vec<SearchScope> {
-    let mut v = Vec::new();
-    if app.page_scope().is_some() {
-        v.push(SearchScope::Page);
-    }
-    v.extend([
+    let mut v = vec![
         SearchScope::Catalog(Tab::Home),
         SearchScope::Catalog(Tab::Music),
         SearchScope::Catalog(Tab::Radio),
-    ]);
+    ];
     if app.prefs.alpha_movies {
         v.push(SearchScope::Movies);
     }
@@ -227,11 +200,7 @@ fn scopes(app: &App) -> Vec<SearchScope> {
 /// What the field searches, shown and picked at its left edge.
 fn scope_chip(app: &App, scope: SearchScope) -> El {
     let t = &app.theme;
-    let page = app.page_scope();
-    let name = |s: SearchScope| match (s, &page) {
-        (SearchScope::Page, Some(p)) => p.chip,
-        _ => s.label(),
-    };
+    let name = |s: SearchScope| s.label();
     let items: Vec<MenuItem> = scopes(app)
         .into_iter()
         .map(|s| MenuItem {
@@ -241,7 +210,6 @@ fn scope_chip(app: &App, scope: SearchScope) -> El {
                 SearchScope::Catalog(Tab::Music) => &ic::MUSIC,
                 SearchScope::Catalog(Tab::Radio) => &ic::RADIO,
                 SearchScope::Movies => &ic::FILM,
-                SearchScope::Page => page.as_ref().map_or(&ic::SEARCH, |p| p.icon),
             }),
             action: MenuAction::SearchScope(s),
             checked: s == scope,

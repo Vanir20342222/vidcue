@@ -347,6 +347,13 @@ impl Browser {
         );
         Ok(())
     }
+    /// The signed-in Google identity for the selected account index: name, @handle or email,
+    /// and photo URL, from the same `account_menu` call `validate` makes. Read-only.
+    pub async fn identity(&self) -> Result<Value> {
+        ensure!(self.session.is_some(), "No session loaded");
+        let data = self.post(false, "account/account_menu", json!({})).await?;
+        account_identity(&data).context("YouTube did not name the selected account")
+    }
     pub async fn validate(&self) -> Result<String> {
         ensure!(self.session.is_some(), "No session loaded");
         let data = self.post(false, "account/account_menu", json!({})).await?;
@@ -887,6 +894,34 @@ pub fn text(value: &Value) -> String {
         String::new()
     };
     clean_text(&result)
+}
+/// Name, handle (or email) and the largest photo of the active account in an
+/// `account/account_menu` response; `None` when it names no account.
+pub fn account_identity(data: &Value) -> Option<Value> {
+    let header = find_key(data, "activeAccountHeaderRenderer");
+    let name = header
+        .and_then(|h| h.get("accountName"))
+        .map(text)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            find_key(data, "accountName")
+                .map(text)
+                .filter(|s| !s.is_empty())
+        })?;
+    let handle = header
+        .and_then(|h| h.get("channelHandle").or_else(|| h.get("email")))
+        .map(text)
+        .filter(|s| !s.is_empty());
+    let photo = header
+        .and_then(|h| h.get("accountPhoto"))
+        .and_then(|p| find_key(p, "thumbnails"))
+        .and_then(Value::as_array)
+        .and_then(|t| t.last())
+        .and_then(|t| t.get("url"))
+        .and_then(Value::as_str)
+        .filter(|u| u.starts_with("https://"))
+        .map(str::to_owned);
+    Some(json!({"name": name, "handle": handle, "photo": photo}))
 }
 fn find_key<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
     match value {
@@ -1637,6 +1672,28 @@ pub fn parse_page(data: &Value, music: bool) -> Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn account_menu_names_the_active_identity() {
+        let data = json!({"actions":[{"openPopupAction":{"popup":{"multiPageMenuRenderer":{
+            "header":{"activeAccountHeaderRenderer":{
+                "accountName":{"simpleText":"Synthetic Person"},
+                "channelHandle":{"runs":[{"text":"@synthetic"}]},
+                "accountPhoto":{"thumbnails":[
+                    {"url":"https://yt3.ggpht.com/synthetic=s48","width":48},
+                    {"url":"https://yt3.ggpht.com/synthetic=s88","width":88}]}}}}}}}]});
+        let id = account_identity(&data).unwrap();
+        assert_eq!(id["name"], "Synthetic Person");
+        assert_eq!(id["handle"], "@synthetic");
+        assert_eq!(id["photo"], "https://yt3.ggpht.com/synthetic=s88");
+        // A plain-name response still names the account; a non-https photo is dropped.
+        let bare = json!({"header":{"activeAccountHeaderRenderer":{
+            "accountName":{"runs":[{"text":"Only Name"}]},
+            "accountPhoto":{"thumbnails":[{"url":"http://insecure/p"}]}}}});
+        let id = account_identity(&bare).unwrap();
+        assert_eq!(id["name"], "Only Name");
+        assert!(id["handle"].is_null() && id["photo"].is_null());
+        assert!(account_identity(&json!({"responseContext":{}})).is_none());
+    }
     #[test]
     fn podcast_episodes_and_shows_become_playable_items() {
         let data = json!({"contents":[{"musicCarouselShelfRenderer":{

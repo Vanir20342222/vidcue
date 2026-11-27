@@ -396,14 +396,23 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
         .gap(16.0)
         .center_y()
         .child(widgets::page_title(t, "Downloads", None))
-        .child(spacer())
-        .child(
-            button(t, "Open folder", Some(&ic::FOLDER), Kind::Ghost).on_press_tx(
-                move |_: &mut App, tx: &mut Tx| {
-                    open_folder(tx, &open_dir);
-                },
-            ),
-        );
+        .child(spacer());
+    let filterable = !app.downloads.queue.jobs.is_empty() || !app.page_filter.is_empty();
+    let head = if filterable {
+        head.child(crate::ui::library::page_filter_field(
+            app,
+            "Filter downloads",
+        ))
+    } else {
+        head
+    };
+    let head = head.child(
+        button(t, "Open folder", Some(&ic::FOLDER), Kind::Ghost).on_press_tx(
+            move |_: &mut App, tx: &mut Tx| {
+                open_folder(tx, &open_dir);
+            },
+        ),
+    );
     let shown = |j: &&Job| app.page_match([j.media.title.as_str(), j.media.creator.as_str()]);
     let jobs = &app.downloads.queue.jobs;
     let active = jobs.iter().filter(shown).any(|j| j.state != JobState::Done);
@@ -414,7 +423,7 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
             t,
             &ic::SEARCH,
             "No matches",
-            "No download matches that search.",
+            "No download matches that filter.",
         ));
     } else if !active && !done {
         body = body.child(widgets::empty_state(

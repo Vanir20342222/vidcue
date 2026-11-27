@@ -77,8 +77,6 @@ pub struct Local {
     pub hide: TextEdit,
     /// A reorder is on its way to the engine; further moves wait for it.
     pub moving: bool,
-    /// The Playlists page shows followed channels instead of playlists.
-    pub show_following: bool,
 }
 
 impl Local {
@@ -615,68 +613,44 @@ fn following_grid(app: &App, width: f32) -> El {
     grid
 }
 
-/// Playlists · Following: which half of the page shows.
-fn view_switch(app: &App) -> El {
+/// The Following page: the channels this library follows, as round tiles. The page's filter
+/// narrows them.
+pub fn following(app: &App, cx: &mut rune::Cx<App>) -> El {
     let t = &app.theme;
-    let following = app.library.local.show_following;
-    let n = app.library.local.follows.len();
-    let follow_label = if n > 0 {
-        format!("Following · {n}")
+    let l = &app.library.local;
+    let width = cx.layout_size("lib-scroll").map(|s| s[0]).unwrap_or(1180.0);
+    let shown = l
+        .follows
+        .iter()
+        .filter(|f| app.page_match([f.title.as_str()]))
+        .count();
+    if l.follows.is_empty() {
+        crate::ui::widgets::empty_state(
+            t,
+            &ic::FOLLOWING,
+            "Not following anyone yet",
+            "Follow channels and artists from their page and they show up here.",
+        )
+    } else if shown == 0 {
+        crate::ui::widgets::empty_state(
+            t,
+            &ic::SEARCH,
+            "No matches",
+            "No channel you follow matches that filter.",
+        )
     } else {
-        "Following".to_owned()
-    };
-    row()
-        .key("lp-switch")
-        .gap(8.0)
-        .role("tablist")
-        .label("Show")
-        .child(
-            widgets::chip(t, "Playlists", !following)
-                .key("lp-switch-playlists")
-                .focusable(true)
-                .on_press(|s: &mut App| s.library.local.show_following = false),
-        )
-        .child(
-            widgets::chip(t, &follow_label, following)
-                .key("lp-switch-following")
-                .focusable(true)
-                .on_press(|s: &mut App| s.library.local.show_following = true),
-        )
+        following_grid(app, width)
+    }
 }
 
-/// The Playlists page: a Playlists · Following switch, then either the account lists and one
-/// grid (the create card, this library's playlists, offline playlists with a download badge),
-/// or the followed channels. The top bar's search filters whichever half shows.
+/// The Playlists page: the account's lists, then one grid (the create card, this library's
+/// playlists, offline playlists with a download badge). The page's filter narrows it.
 pub fn overview(app: &App, cx: &mut rune::Cx<App>) -> El {
     let t = &app.theme;
     let l = &app.library.local;
     let width = cx.layout_size("lib-scroll").map(|s| s[0]).unwrap_or(1180.0);
     let filtering = !app.page_filter.is_empty();
-    let c = col().w_full().gap(20.0).child(view_switch(app));
-    if l.show_following {
-        let shown = l
-            .follows
-            .iter()
-            .filter(|f| app.page_match([f.title.as_str()]))
-            .count();
-        return c.child(if l.follows.is_empty() {
-            crate::ui::widgets::empty_state(
-                t,
-                &ic::USER,
-                "Not following anyone yet",
-                "Follow channels from their page and they show up here.",
-            )
-        } else if shown == 0 {
-            crate::ui::widgets::empty_state(
-                t,
-                &ic::SEARCH,
-                "No matches",
-                "No channel you follow matches that search.",
-            )
-        } else {
-            following_grid(app, width)
-        });
-    }
+    let c = col().w_full().gap(20.0);
     // One grid for every playlist: the create card, synced playlists, then offline ones
     // (download badge). Square tiles on the shared grid rule, so the row fills the page.
     let (cols, card_w) = crate::ui::library::grid_columns(width, crate::ui::library::MIN_SQUARE);

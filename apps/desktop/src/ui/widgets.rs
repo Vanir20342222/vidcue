@@ -672,6 +672,9 @@ pub fn media_card(app: &App, m: &Media, cx: &CardCtx) -> El {
     };
     let radius = if round { art_h / 2.0 } else { sz::R_CARD };
     let key = cx.key.clone();
+    if m.kind == MediaKind::Station {
+        return station_card(app, m, cx);
+    }
     let mut art = el()
         .key(format!("{key}-art"))
         .w(cx.width)
@@ -701,7 +704,6 @@ pub fn media_card(app: &App, m: &Media, cx: &CardCtx) -> El {
                 .transition(Transition::opacity()),
         );
     }
-    // Every station is live, so a badge on each would only repeat itself down the grid.
     // Albums and playlists name their kind once, in the line under the title, and carry no
     // song-length badge; round (artist/channel) art never carries badges.
     if let Some(d) = duration_text(m).filter(|_| {
@@ -772,40 +774,6 @@ pub fn media_card(app: &App, m: &Media, cx: &CardCtx) -> El {
                     .max_lines(1),
             );
         }
-    } else if m.kind == MediaKind::Station {
-        // A station is a live stream: a red dot, then what is on (the one playing says so),
-        // else its genre.
-        let playing = app
-            .player
-            .now
-            .as_ref()
-            .is_some_and(|n| n.media.url == m.url);
-        let line = if playing {
-            "Playing now".to_owned()
-        } else {
-            let meta = meta_parts(app, m, true);
-            if meta.is_empty() {
-                "Live".to_owned()
-            } else {
-                meta
-            }
-        };
-        words = words.child(
-            row()
-                .gap(6.0)
-                .center_y()
-                .child(if playing {
-                    equalizer(t.accent, 12.0)
-                } else {
-                    el().size(7.0, 7.0).radius(3.5).fill(t.error)
-                })
-                .child(
-                    text(line)
-                        .font(ty::SMALL)
-                        .color(if playing { t.accent } else { t.muted })
-                        .max_lines(1),
-                ),
-        );
     } else {
         let meta = if m.collection() {
             collection_meta(m)
@@ -875,6 +843,183 @@ pub fn media_card(app: &App, m: &Media, cx: &CardCtx) -> El {
                 .child(art),
         )
         .child(info)
+}
+
+/// What a station is airing right now, when it is the one playing and its stream names the
+/// track (ICY metadata arrives as mpv's media title).
+pub fn station_now(app: &App, m: &Media) -> Option<String> {
+    let now = app.player.now.as_ref()?;
+    if now.media.url != m.url {
+        return None;
+    }
+    app.player
+        .snap
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != m.title && !s.starts_with("http"))
+        .map(str::to_owned)
+}
+
+/// The tint behind a station's logo: its picture's own colours once sampled, else the
+/// title-seeded pair the art fallback uses, both pulled toward the page so the logo reads.
+fn station_tint(app: &App, m: &Media) -> (Color, Color) {
+    let t = &app.theme;
+    let url = thumb_url(m, Size::SQUARE);
+    let base = |c: [u8; 3]| crate::theme::rgb((c[0], c[1], c[2]));
+    let (a, b) = match app.images.swatch(&url) {
+        Some((l, r)) => (base(l), base(r)),
+        None => {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            m.title.hash(&mut h);
+            let v = h.finish();
+            let hue = (v % 360) as f32 / 360.0 * std::f32::consts::TAU;
+            let c = 0.10;
+            let l = if t.dark { 0.42 } else { 0.78 };
+            let a = Color::from_oklab([l, c * hue.cos(), c * hue.sin(), 1.0]);
+            let b =
+                Color::from_oklab([l - 0.12, c * (hue + 0.8).cos(), c * (hue + 0.8).sin(), 1.0]);
+            (a, b)
+        }
+    };
+    let pull = if t.dark { 0.55 } else { 0.35 };
+    (a.mix(t.bg, pull), b.mix(t.bg, pull + 0.1))
+}
+
+/// A radio station: its logo contained on a tinted tile (stations are brands, not covers),
+/// a LIVE badge on the artwork, the name, and what is on air (or its genre).
+pub fn station_card(app: &App, m: &Media, cx: &CardCtx) -> El {
+    let t = &app.theme;
+    let key = cx.key.clone();
+    let side = cx.width;
+    let playing = app
+        .player
+        .now
+        .as_ref()
+        .is_some_and(|n| n.media.url == m.url);
+    let (a, b) = station_tint(app, m);
+    let logo_side = (side * 0.58).round();
+    let logo_r = (logo_side * 0.16).max(8.0);
+    let logo = match app
+        .images
+        .get(&thumb_url(m, Size::SQUARE), Size::SQUARE)
+        .filter(|_| app.config.thumbnails)
+    {
+        Some(img) => el()
+            .size(logo_side, logo_side)
+            .radius(logo_r)
+            .clip_rounded(logo_r)
+            .fill(t.raised)
+            .shadow(0.0, 10.0, Color::BLACK.alpha(0.28))
+            .child(
+                el().w_full()
+                    .h_full()
+                    .pixels_fit(img.pixels(), rune::SurfaceFit::Fill)
+                    .transition(Transition::opacity()),
+            ),
+        None => el()
+            .size(logo_side, logo_side)
+            .radius(logo_r)
+            .center()
+            .fill(Color::WHITE.alpha(0.10))
+            .child(icon(&ic::RADIO, logo_side * 0.38).color(Color::WHITE.alpha(0.7))),
+    };
+    let more_key = format!("{key}-more");
+    let menu_items = media_menu(app, m);
+    let live = row()
+        .h(20.0)
+        .px(7.0)
+        .gap(5.0)
+        .center_y()
+        .radius(sz::R_XS)
+        .fill(t.error)
+        .child(el().size(6.0, 6.0).radius(3.0).fill(Color::WHITE))
+        .child(text("LIVE").font(ty::BADGE).color(Color::WHITE));
+    let mut art = el()
+        .key(format!("{key}-art"))
+        .w(side)
+        .h(side)
+        .radius(sz::R_CARD)
+        .clip_rounded(sz::R_CARD)
+        .linear_gradient(0.75, [(0.0, a), (1.0, b)])
+        .matched(format!("art-{}", m.url))
+        .center()
+        .child(logo)
+        .child(el().pin(Some(10.0), Some(10.0), None, None).child(live))
+        .child(
+            el().key(more_key.clone())
+                .pin(None, Some(8.0), Some(8.0), None)
+                .size(32.0, 32.0)
+                .radius(16.0)
+                .center()
+                .fill(Color::BLACK.alpha(0.55))
+                .group_opacity(0.0, 1.0)
+                .press_scale(0.9)
+                .role("button")
+                .label("More actions")
+                .cursor(rune::Cursor::Pointer)
+                .on_press(move |s: &mut App| open_menu(s, more_key.clone(), menu_items.clone()))
+                .child(icon(&ic::MORE, 16.0).color(Color::WHITE)),
+        );
+    // A play mark over the logo on hover; the playing station shows its equalizer instead.
+    art = art.child(
+        el().pin(None, None, Some(10.0), Some(10.0))
+            .size(40.0, 40.0)
+            .radius(20.0)
+            .center()
+            .fill(if playing { t.accent } else { Color::WHITE })
+            .group_opacity(if playing { 1.0 } else { 0.0 }, 1.0)
+            .shadow(0.0, 6.0, Color::BLACK.alpha(0.3))
+            .child(if playing {
+                equalizer(t.on_accent, 14.0)
+            } else {
+                icon(&ic::PLAY, 18.0).color(Color::BLACK)
+            }),
+    );
+    let on_air = station_now(app, m);
+    let (line, line_color) = match (&on_air, playing) {
+        (Some(track), _) => (track.clone(), if playing { t.accent } else { t.muted }),
+        (None, true) => ("Playing now".to_owned(), t.accent),
+        (None, false) => {
+            let meta = meta_parts(app, m, true);
+            (
+                if meta.is_empty() {
+                    "Live radio".to_owned()
+                } else {
+                    meta
+                },
+                t.muted,
+            )
+        }
+    };
+    let words = col()
+        .gap(3.0)
+        .w(side)
+        .pt(10.0)
+        .child(text(&m.title).font(ty::TITLE).color(t.text).max_lines(1))
+        .child(text(line).font(ty::SMALL).color(line_color).max_lines(1));
+    let media = m.clone();
+    let siblings = cx.siblings.clone();
+    let tab = cx.tab;
+    col()
+        .key(key)
+        .w(side)
+        .hover_group()
+        .role("listitem")
+        .label(m.title.as_str())
+        .focusable(true)
+        .cursor(rune::Cursor::Pointer)
+        .press_scale(0.975)
+        .on_press(move |s: &mut App| crate::player::actions::open_item(s, tab, &media, &siblings))
+        .child(
+            el().w(side)
+                .h(side)
+                .radius(sz::R_CARD)
+                .shadow(0.0, 0.0, t.shadow)
+                .child(art),
+        )
+        .child(words)
 }
 
 /// Artwork for an item whose picture is missing (or switched off): a two-colour gradient

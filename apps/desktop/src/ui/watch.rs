@@ -130,14 +130,19 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
     };
     let room_h = win_h - sz::TOPBAR - inset;
 
+    // The standard layout keeps the title, the creator and actions row and the collapsed
+    // description in the first view under the video; theatre mode gives the stage the height.
     let max_stage_h = if p.theater {
         win_h - sz::TOPBAR - 40.0
     } else {
-        (win_h - sz::TOPBAR - 150.0).max(320.0)
+        (win_h - sz::TOPBAR - 4.0 - 18.0 - DETAILS_ROOM).max(240.0)
     };
     let (sw, sh) = fit_16_9(left_w, max_stage_h);
+    // Details take the video's width, as on YouTube, and the pair centres in the room left
+    // when the video is height-capped (column hidden, or a narrow window).
+    let col_w = sw.max(left_w.min(640.0));
     let left = col()
-        .w(left_w)
+        .w(col_w)
         .gap(18.0)
         .child(
             el().w_full()
@@ -149,7 +154,15 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
     let which = panel(app, now);
     if split {
         let side = if show_side {
-            side_panel(app, cx, now, which, side_w, room_h - inset, Some(false))
+            side_panel(
+                app,
+                cx,
+                now,
+                which,
+                side_w,
+                room_h - inset,
+                Mount::VideoColumn,
+            )
         } else {
             side_rail(app, side_w)
         };
@@ -168,6 +181,7 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
                     .pl(sz::PAGE_PAD)
                     .pt(sz::TOPBAR + 4.0)
                     .pb(80.0)
+                    .items_center()
                     .child(left),
             );
         let mut root = el().key("watch-page").w_full().h_full().child(
@@ -190,9 +204,10 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
         .pt(sz::TOPBAR + 4.0)
         .pb(80.0)
         .gap(28.0)
+        .items_center()
         .child(left);
     if !split {
-        page = page.child(side_panel(app, cx, now, which, left_w, 640.0, None));
+        page = page.child(side_panel(app, cx, now, which, left_w, 640.0, Mount::Plain));
     }
     let mut root = el().key("watch-page").w_full().h_full().child(
         col()
@@ -210,6 +225,10 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
     }
     root
 }
+
+/// Height kept under the video in the standard layout: a two-line title, the creator and
+/// actions row, and the description card collapsed to two lines.
+const DETAILS_ROOM: f32 = 262.0;
 
 /// Width of the collapsed video column: the toggle (34 pt) at the column's tabs padding.
 const RAIL_W: f32 = 20.0 + 34.0 + 20.0;
@@ -268,9 +287,21 @@ fn immersive(app: &App, cx: &mut Cx<App>, now: &session::Now, w: f32, h: f32) ->
     } else {
         w - side_w - pad * 3.0
     };
-    let left_w = if show_side { size_w } else { w - pad * 2.0 };
     let room_h = h - top - pad;
     let which = panel(app, now);
+    // Lyrics want long lines: their panel widens to about 45% of the window, taking only the
+    // room the block leaves free, so the block keeps its size and just moves aside.
+    let panel_w = if which == Panel::Lyrics && !narrow {
+        let block_w = crate::ui::music::block_width(size_w, room_h);
+        (w * 0.45).min(w - pad * 3.0 - block_w).max(side_w)
+    } else {
+        side_w
+    };
+    let left_w = if show_side {
+        w - panel_w - pad * 3.0
+    } else {
+        w - pad * 2.0
+    };
     let panel_open = show_side || sheet;
     let fill_all = |e: El| e.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
 
@@ -342,7 +373,15 @@ fn immersive(app: &App, cx: &mut Cx<App>, now: &session::Now, w: f32, h: f32) ->
         body = body.child(el().w(left_w).h_full().center().child(block));
     }
     if show_side {
-        body = body.child(side_panel(app, cx, now, which, side_w, room_h, None));
+        body = body.child(side_panel(
+            app,
+            cx,
+            now,
+            which,
+            panel_w,
+            room_h,
+            Mount::Plain,
+        ));
     }
 
     let mut root = el()
@@ -373,7 +412,15 @@ fn immersive(app: &App, cx: &mut Cx<App>, now: &session::Now, w: f32, h: f32) ->
                     .backdrop_blur(30.0)
                     .shadow(18.0, 48.0, Color::BLACK.alpha(0.5))
                     .transition(Transition::offset(0.0, 32.0).combined(Transition::opacity()))
-                    .child(side_panel(app, cx, now, which, sheet_w, sheet_h, None)),
+                    .child(side_panel(
+                        app,
+                        cx,
+                        now,
+                        which,
+                        sheet_w,
+                        sheet_h,
+                        Mount::Sheet,
+                    )),
             )
             .child(
                 el().pin(Some(x), None, None, Some(16.0))
@@ -446,7 +493,7 @@ fn style_menu(app: &App) -> El {
 }
 
 /// The Now Playing panel: tabs, then the chosen list filling the rest, with "Open queue" as
-/// its footer. `closable` adds a hide button (`Some(narrow)`), used beside a video; music has
+/// its footer. `Mount::VideoColumn` adds a hide button, used beside a video; music has
 /// its toggle in the top bar. Over the artwork wash it is frosted glass, not a card.
 fn side_panel(
     app: &App,
@@ -455,8 +502,9 @@ fn side_panel(
     which: Panel,
     w: f32,
     h: f32,
-    closable: Option<bool>,
+    mount: Mount,
 ) -> El {
+    let sheet = mount == Mount::Sheet;
     let t = &app.theme;
     let music = now.is_music();
     let mut tabs = row()
@@ -500,11 +548,11 @@ fn side_panel(
                 ),
         );
     }
-    if let Some(narrow) = closable {
+    if mount == Mount::VideoColumn {
         tabs = tabs.child(spacer()).child(
             widgets::icon_button(t, &PANEL_RIGHT, "Hide Up next", 34.0)
                 .key("np-hide")
-                .on_press(move |s: &mut App| toggle_side(s, narrow)),
+                .on_press(move |s: &mut App| toggle_side(s, false)),
         );
     }
     let inner_w = w - 24.0;
@@ -533,28 +581,95 @@ fn side_panel(
         .border(1.0, line)
         .child(tabs)
         .child(el().h(1.0).w_full().fill(line));
-    if which == Panel::UpNext {
+    if which == Panel::UpNext && !sheet {
         // The playing item, pinned above the list so the list reads as what comes after it.
+        // In the narrow sheet the compact player under it already shows it.
         c = c.child(now_playing_row(app, now, inner_w));
     }
     let mut c = c.child(body);
     if footer {
-        c = c.child(
-            row()
-                .key("np-footer")
-                .w_full()
-                .h(FOOTER_H)
-                .px(14.0)
-                .center_y()
-                .border_sides([1.0, 0.0, 0.0, 0.0], line)
-                .child(
-                    button(t, "Open queue", Some(&ic::QUEUE), Kind::Ghost).on_press(
-                        |s: &mut App| s.go_root(Route::Library(crate::app::LibraryTab::Queue)),
-                    ),
-                ),
-        );
+        c = c.child(queue_footer(
+            app,
+            "np-footer",
+            line,
+            button(t, "Open queue", Some(&ic::QUEUE), Kind::Ghost)
+                .on_press(|s: &mut App| s.go_root(Route::Library(crate::app::LibraryTab::Queue))),
+        ));
     }
     c
+}
+
+/// The pinned foot of every Up next list: the way on to the Queue page, then the queue's
+/// policy (shuffle and repeat for videos, whose transport has none; Autoplay for all), so
+/// they stay put while the list scrolls above them.
+fn queue_footer(app: &App, key: &str, line: Color, link: El) -> El {
+    let t = &app.theme;
+    let p = &app.player;
+    let autoplay = app.config.autoplay_related;
+    let music = p.now.as_ref().is_some_and(|n| n.is_music());
+    let mut r = row()
+        .key(key.to_owned())
+        .w_full()
+        .h(FOOTER_H)
+        .pl(8.0)
+        .pr(14.0)
+        .gap(4.0)
+        .center_y()
+        .border_sides([1.0, 0.0, 0.0, 0.0], line)
+        .child(link)
+        .child(spacer());
+    if !music {
+        let shuffle = p.shuffle;
+        let (rglyph, rlabel, next) = match p.repeat {
+            session::Repeat::Off => (&ic::REPEAT, "Repeat off", session::Repeat::All),
+            session::Repeat::All => (&ic::REPEAT, "Repeat all", session::Repeat::One),
+            session::Repeat::One => (&ic::REPEAT_ONE, "Repeat one", session::Repeat::Off),
+        };
+        let flag = |glyph: &'static Icon, label: &str, on: bool| {
+            widgets::icon_button(t, glyph, label, 32.0)
+                .role("switch")
+                .checked(on)
+                .fill(if on {
+                    t.accent_soft
+                } else {
+                    Color::TRANSPARENT
+                })
+        };
+        r = r
+            .child(
+                flag(&ic::SHUFFLE, "Shuffle", shuffle)
+                    .on_press(move |s: &mut App| s.player.shuffle = !shuffle),
+            )
+            .child(
+                flag(rglyph, rlabel, p.repeat != session::Repeat::Off)
+                    .on_press(move |s: &mut App| s.player.repeat = next),
+            )
+            .child(el().w(1.0).h(20.0).mx(6.0).fill(line));
+    }
+    r.child(
+        row()
+            .key("np-autoplay-switch")
+            .gap(8.0)
+            .center_y()
+            .child(text("Autoplay").font(ty::SMALL_STRONG).color(if autoplay {
+                t.text
+            } else {
+                t.muted
+            }))
+            .child(
+                widgets::switch(t, "autoplay", autoplay)
+                    .on_press(move |s: &mut App| s.edit_config(|c| c.autoplay_related = !autoplay)),
+            ),
+    )
+}
+
+/// Where the side panel sits: the video page's collapsible column, the narrow music sheet
+/// (whose compact player already shows the playing item), or anywhere else.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mount {
+    Plain,
+    VideoColumn,
+    Sheet,
 }
 
 const TABS_H: f32 = 56.0;
@@ -688,7 +803,7 @@ fn details(app: &App, now: &session::Now) -> El {
         text(&m.title)
             .font(ty::H1)
             .color(t.text)
-            .max_lines(3)
+            .max_lines(2)
             .selectable(true),
     );
 
@@ -949,6 +1064,9 @@ fn description(app: &App, raw: &str, open: bool) -> El {
     for l in links {
         el_ = el_.link(l);
     }
+    if !open {
+        el_ = el_.max_lines(2);
+    }
     el_.font(ty::BODY)
         .color(t.muted)
         .wrap()
@@ -982,41 +1100,6 @@ fn up_next(app: &App, w: f32) -> El {
     let p = &app.player;
     let mut c = col().key("up-next").w(w).gap(2.0);
     let autoplay = app.config.autoplay_related;
-    let music = p.now.as_ref().is_some_and(|n| n.is_music());
-    // Songs have shuffle and repeat in their transport; videos get them here.
-    if !music {
-        let shuffle = p.shuffle;
-        let (rglyph, rlabel, next) = match p.repeat {
-            session::Repeat::Off => (&ic::REPEAT, "Repeat off", session::Repeat::All),
-            session::Repeat::All => (&ic::REPEAT, "Repeat all", session::Repeat::One),
-            session::Repeat::One => (&ic::REPEAT_ONE, "Repeat one", session::Repeat::Off),
-        };
-        let flag = |glyph: &'static Icon, label: &str, on: bool| {
-            widgets::icon_button(t, glyph, label, 34.0)
-                .role("switch")
-                .checked(on)
-                .fill(if on {
-                    t.accent_soft
-                } else {
-                    Color::TRANSPARENT
-                })
-        };
-        c = c.child(
-            row()
-                .w_full()
-                .pb(6.0)
-                .gap(6.0)
-                .center_y()
-                .child(
-                    flag(&ic::SHUFFLE, "Shuffle", shuffle)
-                        .on_press(move |s: &mut App| s.player.shuffle = !shuffle),
-                )
-                .child(
-                    flag(rglyph, rlabel, p.repeat != session::Repeat::Off)
-                        .on_press(move |s: &mut App| s.player.repeat = next),
-                ),
-        );
-    }
     let section = |label: String| {
         text(label)
             .font(ty::LABEL)
@@ -1042,7 +1125,8 @@ fn up_next(app: &App, w: f32) -> El {
             c = c.child(next_row(app, m, &format!("q-{i}"), Some((i, len))));
         }
     }
-    // Autoplay picks are set apart under their own divider, with the switch on it.
+    // Autoplay picks are set apart under their own divider. Its switch lives in the pinned
+    // footer (`queue_footer`), so it is never scrolled away or covered.
     let divider = || {
         row()
             .key("np-autoplay")
@@ -1055,10 +1139,6 @@ fn up_next(app: &App, w: f32) -> El {
             .child(icon(&ic::SPARKLES, 14.0).color(if autoplay { t.accent } else { t.muted }))
             .child(text("Autoplay").font(ty::LABEL).color(t.muted))
             .child(el().h(1.0).grow(1.0).fill(t.hairline))
-            .child(
-                widgets::switch(t, "autoplay", autoplay)
-                    .on_press(move |s: &mut App| s.edit_config(|c| c.autoplay_related = !autoplay)),
-            )
     };
     let ctx: Vec<Media> = p
         .context_items()
@@ -1347,21 +1427,17 @@ pub fn quick_queue(app: &App, window_h: f32) -> Option<El> {
                 .key("qq-close")
                 .on_press(close),
         );
-    let footer = row()
-        .key("qq-footer")
-        .w_full()
-        .h(FOOTER_H)
-        .px(14.0)
-        .center_y()
-        .border_sides([1.0, 0.0, 0.0, 0.0], t.hairline)
-        .child(
-            button(t, "Open full queue", Some(&ic::QUEUE), Kind::Ghost)
-                .key("qq-full")
-                .on_press(|s: &mut App| {
-                    s.scratch.remove(QUICK_QUEUE);
-                    s.go_root(Route::Library(crate::app::LibraryTab::Queue))
-                }),
-        );
+    let footer = queue_footer(
+        app,
+        "qq-footer",
+        t.hairline,
+        button(t, "Open full queue", Some(&ic::QUEUE), Kind::Ghost)
+            .key("qq-full")
+            .on_press(|s: &mut App| {
+                s.scratch.remove(QUICK_QUEUE);
+                s.go_root(Route::Library(crate::app::LibraryTab::Queue))
+            }),
+    );
     let inner_w = w - 24.0;
     let panel = col()
         .key("quick-queue")

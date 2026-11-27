@@ -241,7 +241,11 @@ fn card_menu_saves_and_queues_through_the_engine() {
 #[test]
 fn settings_switch_theme_and_persist_through_the_engine() {
     let mut rt = runtime(Some("home"));
+    let home = rt.state.route.clone();
     click(&mut rt, "nav-settings");
+    // Settings opens on its first page, Accounts.
+    assert_eq!(rt.state.route, Route::Account);
+    click(&mut rt, "st-nav-Appearance");
     assert_eq!(rt.state.route, Route::Settings(SettingsSection::Appearance));
     click(&mut rt, "st-theme-nord");
     assert_eq!(rt.state.config.theme, "nord");
@@ -264,6 +268,36 @@ fn settings_switch_theme_and_persist_through_the_engine() {
     assert_eq!(saved["theme"], "nord");
     click(&mut rt, "st-nav-Playback");
     assert_eq!(rt.state.route, Route::Settings(SettingsSection::Playback));
+    // Moving between Settings pages adds no history: Back leaves Settings for where it was
+    // opened from.
+    rt.state.go_back();
+    assert_eq!(rt.state.route, home);
+}
+
+#[test]
+fn the_account_card_names_the_signed_in_identity_and_switching_offers_another_account() {
+    let mut rt = runtime(Some("account-signed-in"));
+    let identity = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("acct-identity"))
+        .expect("identity row shown");
+    assert!(
+        identity
+            .label
+            .as_deref()
+            .is_some_and(|l| l.contains("Alex Rivera")),
+        "{:?}",
+        identity.label
+    );
+    assert!(text_present(&rt, "@alexrivera"));
+    // The ten numbered slots are not in the main view.
+    assert!(rt.find("acct-slot-3").is_none());
+    click(&mut rt, "acct-picker");
+    assert!(rt.find("acct-current").is_some() && rt.find("acct-another").is_some());
+    // Numbered slots live under Advanced sign-in.
+    click(&mut rt, "acct-more");
+    assert!(rt.find("acct-slot").is_some());
 }
 
 #[test]
@@ -497,12 +531,27 @@ fn now_playing_controls_stay_put_across_styles_and_the_panel() {
             assert_eq!(&rect_of(&rt, k), r, "{k} moved in the {style} style");
         }
     }
-    // Lyrics swap the panel's list, not the block.
+    // Lyrics widen the panel for long lines: the block moves aside but keeps its size and
+    // height, so nothing in it jumps vertically or rescales.
     click(&mut rt, "np-tab-Lyrics");
     assert!(rt.state.prefs.show_lyrics);
     for (k, r) in anchors.iter().zip(&first) {
-        assert_eq!(&rect_of(&rt, k), r, "{k} moved with lyrics on");
+        let now = rect_of(&rt, k);
+        assert_eq!(
+            [now[1], now[2], now[3]],
+            [r[1], r[2], r[3]],
+            "{k} resized or lifted with lyrics on"
+        );
     }
+    let up_next_w = {
+        click(&mut rt, "np-tab-Up next");
+        rect_of(&rt, "np-panel")[2]
+    };
+    click(&mut rt, "np-tab-Lyrics");
+    assert!(
+        rect_of(&rt, "np-panel")[2] > up_next_w + 100.0,
+        "the lyrics panel is wider than Up next"
+    );
     // Hiding the panel recentres the block sideways but never resizes or lifts it.
     click(&mut rt, "np-side-toggle");
     let play = rect_of(&rt, "music-play");
@@ -545,7 +594,7 @@ fn up_next_queue_rows_reorder_and_remove_with_undo() {
 }
 
 #[test]
-fn the_settings_rail_expands_and_saved_filters_from_the_top_bar() {
+fn the_settings_rail_expands_and_saved_filters_beside_its_heading() {
     // Settings shows the icon rail (its own section list is the second column); the visible
     // toggle pins the full sidebar open.
     let mut rt = runtime(Some("settings"));
@@ -558,15 +607,32 @@ fn the_settings_rail_expands_and_saved_filters_from_the_top_bar() {
     click(&mut rt, "nav-toggle");
     assert!(!rt.state.sidebar_open, "and folds it back");
 
-    // Saved has one search field: the top bar's, scoped to Saved, filtering live.
-    let rt = runtime(Some("library-saved"));
-    assert_eq!(rt.state.search_scope(), crate::app::SearchScope::Page);
+    // Saved keeps the top bar a catalog search and filters itself with its own field, beside
+    // the heading: two jobs, two fields, never one field changing behaviour by page.
+    let mut rt = runtime(Some("library-saved"));
+    assert!(matches!(
+        rt.state.search_scope(),
+        crate::app::SearchScope::Catalog(_)
+    ));
     let keys: Vec<String> = rt.elements().into_iter().filter_map(|e| e.key).collect();
-    assert!(keys.iter().any(|k| k == "search-page"));
+    assert!(keys.iter().any(|k| k == "search-field"), "catalog search");
     assert!(keys.iter().any(|k| k == "search-scope"));
+    assert!(keys.iter().any(|k| k == "page-filter-field"), "page filter");
+    assert!(!keys.iter().any(|k| k == "search-page"), "no page scope");
+    let shown = |rt: &Runtime<App>| {
+        rt.elements()
+            .into_iter()
+            .filter_map(|e| e.key)
+            .filter(|k| k.starts_with("saved-"))
+            .count()
+    };
+    let all = shown(&rt);
+    rt.update(|s, _| s.set_page_filter("midnight"));
+    settle(&mut rt);
+    assert!(shown(&rt) < all, "the filter narrows the page");
     assert!(
-        !keys.iter().any(|k| k == "lib-filter"),
-        "no second search field"
+        rt.state.search.text.is_empty(),
+        "filtering never touches the catalog search"
     );
 }
 
@@ -590,11 +656,16 @@ fn back_and_forward_restore_each_search_query_and_pages_filter_themselves() {
     click(&mut rt, "nav-back");
     assert_eq!(rt.state.search.text, "", "Home itself has no query");
 
-    // Library pages scope the field to themselves; a filter stays with its page.
-    rt.state.go_root(Route::Library(LibraryTab::Queue));
-    settle(&mut rt);
-    assert_eq!(rt.state.search_scope(), crate::app::SearchScope::Page);
-    assert!(rt.find("search-page").is_some());
+    // Library pages filter with their own field; the top bar stays a catalog search, and a
+    // filter stays with its page.
+    let mut rt = runtime(Some("library-queue-list"));
+    assert_eq!(rt.state.route, Route::Library(LibraryTab::Queue));
+    assert!(matches!(
+        rt.state.search_scope(),
+        crate::app::SearchScope::Catalog(_)
+    ));
+    assert!(rt.find("page-filter-field").is_some());
+    assert!(rt.find("search-field").is_some());
     rt.state.set_page_filter("Northern");
     assert!(rt.state.page_match(["Northern Lights"]));
     assert!(!rt.state.page_match(["Paper Planes"]));
@@ -602,11 +673,13 @@ fn back_and_forward_restore_each_search_query_and_pages_filter_themselves() {
     settle(&mut rt);
     assert_eq!(rt.state.page_filter, "", "a new page starts unfiltered");
 
-    // Accounts is the first Settings page: its field searches settings, like the rest.
+    // Accounts is the first Settings page: its filter finds settings, like the rest.
     rt.state.go_root(Route::Account);
     settle(&mut rt);
-    assert_eq!(rt.state.search_scope(), crate::app::SearchScope::Page);
-    assert!(rt.find("search-page").is_some());
+    assert!(matches!(
+        rt.state.search_scope(),
+        crate::app::SearchScope::Catalog(_)
+    ));
     assert!(
         rt.find("st-nav-accounts").is_some(),
         "the settings list is beside it"
@@ -617,6 +690,30 @@ fn back_and_forward_restore_each_search_query_and_pages_filter_themselves() {
         rt.find("st-hit-accounts").is_some(),
         "a search finds Accounts"
     );
+}
+
+#[test]
+fn following_is_its_own_library_page_and_history_groups_by_day() {
+    let rt = runtime(Some("library-playlists"));
+    assert!(
+        rt.find("nav-library-following").is_some(),
+        "Following has its own sidebar entry"
+    );
+    assert!(
+        rt.find("following-grid").is_none(),
+        "Playlists no longer holds the channels"
+    );
+    let rt = runtime(Some("library-following"));
+    assert_eq!(rt.state.route, Route::Library(LibraryTab::Following));
+    assert!(
+        rt.find("following-grid").is_some(),
+        "Following lists the channels"
+    );
+
+    let rt = runtime(Some("library-history"));
+    for day in ["Today", "Yesterday", "This week", "Earlier"] {
+        assert!(text_present(&rt, day), "history groups under {day}");
+    }
 }
 
 #[test]
@@ -776,4 +873,54 @@ fn the_sung_line_rests_at_forty_percent_of_the_lyrics_viewport() {
         (at - crate::ui::lyrics_panel::ACTIVE_AT).abs() < 0.06,
         "sung line at {at:.2} of the viewport {vp:?}, line {line:?}"
     );
+}
+
+#[test]
+fn a_feed_footer_shows_exactly_one_paging_state_through_every_change() {
+    use crate::feed::Footer;
+    let mut rt = runtime(Some("radio"));
+    let key = FeedRoute::root(Tab::Radio).key();
+    // Footer states drawn this frame (not still fading out from the last one).
+    let shown = |rt: &Runtime<App>| -> Vec<String> {
+        rt.elements()
+            .iter()
+            .filter(|e| e.opacity > 0.01)
+            .filter_map(|e| e.key.clone())
+            .filter(|k| k.starts_with("feed-footer-") && k != "feed-footer-slot")
+            .collect()
+    };
+    assert_eq!(shown(&rt), vec!["feed-footer-CaughtUp".to_owned()]);
+    let steps: [(&str, fn(&mut crate::feed::FeedState)); 4] = [
+        ("LoadingMore", |p| p.loading_more = true),
+        ("Failed", |p| {
+            p.loading_more = false;
+            p.continuation = Some("next".into());
+            p.more_error = Some("offline".into());
+        }),
+        ("More", |p| p.more_error = None),
+        ("CaughtUp", |p| {
+            p.continuation = None;
+            p.loading_more = false;
+        }),
+    ];
+    for (want, change) in steps {
+        rt.update(|s, _| change(s.feeds.pages.get_mut(&key).expect("radio page")));
+        // Check every frame of the change, not only after it settles: the outgoing state
+        // must never be drawn on top of the incoming one.
+        for _ in 0..8 {
+            rt.frame(1.0 / 60.0);
+            let now = shown(&rt);
+            assert_eq!(now.len(), 1, "one footer state at a time, got {now:?}");
+        }
+        // "More" pages on its own as soon as it is in view, so it moves on by itself.
+        if want != "More" {
+            assert_eq!(shown(&rt), vec![format!("feed-footer-{want}")]);
+            let expect = match want {
+                "LoadingMore" => Footer::LoadingMore,
+                "Failed" => Footer::Failed,
+                _ => Footer::CaughtUp,
+            };
+            assert_eq!(rt.state.feeds.pages[&key].footer(), expect);
+        }
+    }
 }

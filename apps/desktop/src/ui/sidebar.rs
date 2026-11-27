@@ -6,7 +6,7 @@
 use rune::tok::motion;
 use rune::{Color, Cx, El, Icon, col, el, icon, row, text};
 
-use crate::app::{App, FeedRoute, LibraryTab, Route, SettingsSection, Tab};
+use crate::app::{App, FeedRoute, LibraryTab, Route, Tab};
 use crate::icons as ic;
 use crate::theme::{sz, ty};
 
@@ -80,6 +80,13 @@ fn items(app: &App) -> (Vec<Item>, Vec<Item>) {
             glyph: &ic::LIBRARY,
             selected_glyph: None,
             route: Route::Library(LibraryTab::Playlists),
+        },
+        Item {
+            id: "library-following",
+            label: "Following",
+            glyph: &ic::FOLLOWING,
+            selected_glyph: None,
+            route: Route::Library(LibraryTab::Following),
         },
         Item {
             id: "downloads",
@@ -432,7 +439,7 @@ fn foot(app: &App, selected: &str, compact: bool) -> El {
         .checked(settings_on)
         .focusable(true)
         .cursor(rune::Cursor::Pointer)
-        .on_press(|s: &mut App| s.go_root(Route::Settings(SettingsSection::Appearance)))
+        .on_press(|s: &mut App| s.go_root(Route::Account))
         .child(icon(&ic::SETTINGS, 20.0).color(if settings_on { t.text } else { t.muted }));
     if compact {
         account = account.w_full().justify_center().help(label);

@@ -51,16 +51,18 @@ pub enum KindFilter {
     Videos,
     Songs,
     Albums,
+    Playlists,
     Artists,
     Stations,
 }
 
 impl KindFilter {
     /// The kinds, in the order their chips and sections appear.
-    pub const KINDS: [KindFilter; 5] = [
+    pub const KINDS: [KindFilter; 6] = [
         KindFilter::Videos,
         KindFilter::Songs,
         KindFilter::Albums,
+        KindFilter::Playlists,
         KindFilter::Artists,
         KindFilter::Stations,
     ];
@@ -71,17 +73,19 @@ impl KindFilter {
             KindFilter::Videos => "Videos",
             KindFilter::Songs => "Songs",
             KindFilter::Albums => "Albums",
+            KindFilter::Playlists => "Playlists",
             KindFilter::Artists => "Artists",
             KindFilter::Stations => "Stations",
         }
     }
 
-    /// Which chip an item falls under (playlists sit with albums, channels with artists).
+    /// Which chip an item falls under (channels sit with artists).
     pub fn of(m: &Media) -> KindFilter {
         match m.kind {
             MediaKind::Video => KindFilter::Videos,
             MediaKind::Song => KindFilter::Songs,
-            MediaKind::Album | MediaKind::Playlist => KindFilter::Albums,
+            MediaKind::Album => KindFilter::Albums,
+            MediaKind::Playlist => KindFilter::Playlists,
             MediaKind::Artist | MediaKind::Channel => KindFilter::Artists,
             MediaKind::Station => KindFilter::Stations,
         }
@@ -110,7 +114,8 @@ pub(super) fn effective_kind(app: &App, items: &[Media]) -> KindFilter {
     }
 }
 
-/// All · Videos · Songs · Albums · Artists · Stations, showing only kinds that have items.
+/// All · Videos · Songs · Albums · Playlists · Artists · Stations, showing only kinds that
+/// have items.
 /// Nothing when the page holds a single kind.
 fn kind_chips(app: &App, items: &[Media]) -> Option<El> {
     let kinds = kinds_in(items);
@@ -327,7 +332,7 @@ pub fn enter(app: &mut App, tab: LibraryTab) {
     match tab {
         LibraryTab::Saved => app.refresh_saved(),
         LibraryTab::History => refresh_history(app),
-        LibraryTab::Playlists => crate::ui::library_local::refresh(app),
+        LibraryTab::Playlists | LibraryTab::Following => crate::ui::library_local::refresh(app),
         LibraryTab::Queue => app.player.refresh_up_next(&app.be),
     }
 }
@@ -335,10 +340,16 @@ pub fn enter(app: &mut App, tab: LibraryTab) {
 pub fn refresh_history(app: &mut App) {
     app.be.call(op("history_list", json!({})), |app, r, _| {
         if let Ok(Value::Array(items)) = r {
+            // Only a head read earlier in this run dates new plays; the first read after a
+            // start has nothing to compare with.
+            let head = (!app.library.history.is_empty())
+                .then(|| app.library.history.first().map(|m| m.url.clone()))
+                .flatten();
             app.library.history = items
                 .into_iter()
                 .filter_map(|m| serde_json::from_value(m).ok())
                 .collect();
+            stamp_history(app, head);
         }
     });
 }
@@ -567,6 +578,62 @@ pub(super) fn section_title(t: &crate::theme::Theme, title: &str, detail: Option
     r
 }
 
+/// The page's own filter, beside its heading: filters what the page lists as you type, into
+/// [`App::page_filter`]. The top bar's field always searches a catalog; this one never does.
+/// Library pages, Downloads and Settings use it.
+pub fn page_filter_field(app: &App, placeholder: &str) -> El {
+    let t = &app.theme;
+    let edit = &app.library.filter;
+    let focused = edit.focused;
+    let mut field = row()
+        .key("page-filter")
+        .h(36.0)
+        .w(260.0)
+        .shrink()
+        .min_w(160.0)
+        .pl(12.0)
+        .pr(6.0)
+        .gap(8.0)
+        .center_y()
+        .radius(sz::R_PILL)
+        .fill(if focused { t.overlay } else { t.hover })
+        .border(
+            1.0,
+            if focused {
+                t.text.alpha(0.28)
+            } else {
+                rune::Color::TRANSPARENT
+            },
+        )
+        .motion(rune::tok::motion::SNAP)
+        .child(icon(&ic::FILTER, 15.0).color(t.muted))
+        .child(
+            rune::text_input(edit, ty::BODY)
+                .key("page-filter-field")
+                .on_edit(|s: &mut App| &mut s.library.filter)
+                .on_input_change(|s: &mut App, _tx: &mut rune::Tx| s.sync_page_filter())
+                .single_line()
+                .placeholder(placeholder, t.muted)
+                .color(t.text)
+                .grow(1.0)
+                .label(placeholder),
+        );
+    if !edit.text.is_empty() {
+        field = field.child(
+            el().size(24.0, 24.0)
+                .radius(12.0)
+                .center()
+                .hover(t.hover)
+                .role("button")
+                .label("Clear filter")
+                .cursor(rune::Cursor::Pointer)
+                .on_press(|s: &mut App| s.set_page_filter(""))
+                .child(icon(&ic::CLOSE, 12.0).color(t.muted)),
+        );
+    }
+    field
+}
+
 /// The room after a page's last row: clears the capsule player while something plays.
 pub(super) fn bottom_pad(app: &App) -> El {
     el().w_full().h(widgets::dock_inset(app))
@@ -597,6 +664,413 @@ fn banner(t: &crate::theme::Theme, message: &str, action: Option<El>) -> El {
 }
 
 // ---------------------------------------------------------------------------------------------
+// List rows
+
+/// A list row's height: 8 pt padding around 52 pt art. The queue's drag counts whole rows.
+pub(super) const ROW_H: f32 = 68.0;
+/// The art slot every list row reserves: a 16:9 video thumbnail; square covers and round faces
+/// sit centred in it, so titles start on one line in a mixed list.
+const ART_W: f32 = 92.0;
+const ART_H: f32 = 52.0;
+const LEAD_W: f32 = 24.0;
+const MORE_W: f32 = 32.0;
+const ROW_GAP: f32 = 14.0;
+
+/// Column widths for a Library list (Queue, Recently played, saved songs), as YouTube Music's
+/// tables: Title (with the artist under it while there is no Artist column) | Artist |
+/// Album or plays | duration, right-aligned at the column edge | ⋮. The flexible columns split
+/// what the fixed slots leave 50 / 28 / 22; narrow lists drop the third column, then Artist.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct ListCols {
+    pub title: f32,
+    pub artist: Option<f32>,
+    pub third: Option<f32>,
+}
+
+/// `width`: the list's inner width (inside the page padding); `lead`: a leading slot (the
+/// queue's drag handle or playing mark).
+pub(super) fn list_cols(width: f32, lead: bool) -> ListCols {
+    let fixed = 20.0
+        + if lead { LEAD_W + ROW_GAP } else { 0.0 }
+        + ART_W
+        + widgets::DURATION_COL
+        + MORE_W
+        + ROW_GAP * 3.0;
+    let artist = width >= 720.0;
+    let third = width >= 980.0;
+    let extra = ROW_GAP * (artist as u8 + third as u8) as f32;
+    let rest = (width - fixed - extra).max(120.0);
+    match (artist, third) {
+        (true, true) => ListCols {
+            title: rest * 0.5,
+            artist: Some(rest * 0.28),
+            third: Some(rest * 0.22),
+        },
+        (true, false) => ListCols {
+            title: rest * 0.62,
+            artist: Some(rest * 0.38),
+            third: None,
+        },
+        _ => ListCols {
+            title: rest,
+            artist: None,
+            third: None,
+        },
+    }
+}
+
+/// How a list row reads: the one playing, an ordinary row, or a quieter autoplay pick.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Tone {
+    Now,
+    Normal,
+    Quiet,
+}
+
+/// What a list row carries besides its item.
+pub(super) struct RowOpts {
+    /// The queue's drag handle or playing mark; `None` leaves no slot.
+    pub lead: Option<El>,
+    /// The ⋮ menu (the item's own actions when `None`).
+    pub menu: Option<Vec<crate::app::MenuItem>>,
+    /// The ⋮ always shows (the queue, where it carries moves), not only on hover.
+    pub more_always: bool,
+    pub tone: Tone,
+}
+
+impl Default for RowOpts {
+    fn default() -> Self {
+        Self {
+            lead: None,
+            menu: None,
+            more_always: false,
+            tone: Tone::Normal,
+        }
+    }
+}
+
+/// A row's art in the fixed slot: a video's 16:9 thumbnail, a square cover centred, or a round
+/// face for artists and channels. The play cue (or the equaliser while playing) shows over it.
+fn row_art(app: &App, m: &Media, playing: bool) -> El {
+    let t = &app.theme;
+    let round = matches!(m.kind, MediaKind::Artist | MediaKind::Channel);
+    let wide = matches!(m.kind, MediaKind::Video | MediaKind::Playlist);
+    let (w, h, r) = if wide {
+        (ART_W, ART_H, sz::R_SM)
+    } else if round {
+        (ART_H, ART_H, ART_H / 2.0)
+    } else {
+        (ART_H, ART_H, sz::R_SM)
+    };
+    let (url, size) = if round && !m.channel_thumbnail.is_empty() {
+        (m.channel_thumbnail.clone(), crate::images::Size::AVATAR)
+    } else if wide {
+        (
+            crate::images::thumb_url(m, crate::images::Size::CARD),
+            crate::images::Size::CARD,
+        )
+    } else {
+        (
+            crate::images::thumb_url(m, crate::images::Size::SQUARE),
+            crate::images::Size::SQUARE,
+        )
+    };
+    let mut art = el()
+        .w(w)
+        .h(h)
+        .radius(r)
+        .clip_rounded(r)
+        .fill(t.raised)
+        .center();
+    art = match app
+        .images
+        .get(&url, size)
+        .filter(|_| app.config.thumbnails && !url.is_empty())
+    {
+        Some(img) => art.child(
+            el().w_full()
+                .h_full()
+                .pixels_fit(img.pixels(), rune::SurfaceFit::Fill),
+        ),
+        None => art.child(widgets::art_fallback(t, m, 18.0)),
+    };
+    if !m.collection() || matches!(m.kind, MediaKind::Album | MediaKind::Playlist) {
+        art = art.child(
+            el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .center()
+                .fill(rune::Color::BLACK.alpha(0.45))
+                .group_opacity(if playing { 1.0 } else { 0.0 }, 1.0)
+                .child(if playing {
+                    widgets::equalizer(rune::Color::WHITE, 16.0)
+                } else {
+                    icon(&ic::PLAY, 18.0).color(rune::Color::WHITE)
+                }),
+        );
+    }
+    el().w(ART_W).h(ART_H).center().child(art)
+}
+
+/// The third column: what an album, playlist or station is, a play or view count for songs
+/// and videos, else nothing (the art already says "video"; a lone "Song" is noise).
+fn third_text(m: &Media) -> String {
+    match m.kind {
+        MediaKind::Album => return "Album".into(),
+        MediaKind::Playlist => return "Playlist".into(),
+        MediaKind::Station => return "Station".into(),
+        MediaKind::Artist | MediaKind::Channel => return String::new(),
+        MediaKind::Song | MediaKind::Video => {}
+    }
+    let v = m.views_text.trim();
+    if !v.is_empty() {
+        return v.to_owned();
+    }
+    m.view_count
+        .map(|n| {
+            let word = if m.kind == MediaKind::Video {
+                "views"
+            } else {
+                "plays"
+            };
+            format!("{} {word}", widgets::count(n))
+        })
+        .unwrap_or_default()
+}
+
+/// One row of a Library list on [`list_cols`]: lead, art, title, artist, album or plays, the
+/// duration right-aligned at the column edge, then the ⋮. `width` is the list's inner width.
+pub(super) fn list_row(app: &App, m: &Media, key: &str, width: f32, opts: RowOpts) -> El {
+    let t = &app.theme;
+    let cols = list_cols(width, opts.lead.is_some());
+    let playing = opts.tone == Tone::Now
+        || app
+            .player
+            .now
+            .as_ref()
+            .is_some_and(|n| n.media.url == m.url);
+    // An artist or channel row names its kind where the creator would repeat its own name.
+    let creator = match m.kind {
+        MediaKind::Artist if m.creator.is_empty() || m.creator == m.title => "Artist".to_owned(),
+        MediaKind::Channel if m.creator.is_empty() || m.creator == m.title => "Channel".to_owned(),
+        _ => m.creator.clone(),
+    };
+    let mut title = col().w(cols.title).gap(2.0).child(
+        text(&m.title)
+            .font(ty::BODY_STRONG)
+            .color(match opts.tone {
+                _ if playing => t.accent,
+                Tone::Quiet => t.text.mix(t.muted, 0.35),
+                _ => t.text,
+            })
+            .max_lines(1),
+    );
+    if cols.artist.is_none() && !creator.is_empty() {
+        title = title.child(text(&creator).font(ty::SMALL).color(t.muted).max_lines(1));
+    }
+    let mut r = row()
+        .key(key.to_owned())
+        .label(m.title.as_str())
+        .w_full()
+        .h(ROW_H)
+        .px(10.0)
+        .gap(ROW_GAP)
+        .center_y()
+        .radius(sz::R_MD)
+        .hover(t.hover)
+        .hover_group()
+        .fill(if opts.tone == Tone::Now {
+            t.accent_soft
+        } else {
+            rune::Color::TRANSPARENT
+        })
+        .cursor(rune::Cursor::Pointer);
+    if let Some(lead) = opts.lead {
+        r = r.child(el().w(LEAD_W).center().child(lead));
+    }
+    r = r.child(row_art(app, m, playing)).child(title);
+    if let Some(w) = cols.artist {
+        r = r.child(
+            el().w(w)
+                .child(text(creator).font(ty::BODY).color(t.muted).max_lines(1)),
+        );
+    }
+    if let Some(w) = cols.third {
+        r = r.child(
+            el().w(w).child(
+                text(third_text(m))
+                    .font(ty::BODY)
+                    .color(t.muted)
+                    .max_lines(1),
+            ),
+        );
+    }
+    let duration = widgets::duration_text(m)
+        .filter(|_| !m.collection())
+        .unwrap_or_else(|| if m.live { "Live".into() } else { String::new() });
+    let more_key = format!("{key}-more");
+    let items = opts.menu.unwrap_or_else(|| widgets::media_menu(app, m));
+    let more = el()
+        .key(more_key.clone())
+        .size(MORE_W, MORE_W)
+        .radius(MORE_W / 2.0)
+        .center()
+        .group_opacity(if opts.more_always { 1.0 } else { 0.0 }, 1.0)
+        .hover(t.hover)
+        .role("button")
+        .label("More actions")
+        .help("More actions")
+        .focusable(true)
+        .cursor(rune::Cursor::Pointer)
+        .on_press(move |s: &mut App| widgets::open_menu(s, more_key.clone(), items.clone()))
+        .child(icon(&ic::MORE, 16.0).color(t.muted));
+    // The spare width (rounding) goes before the duration, so durations sit at the edge.
+    r.child(el().grow(1.0))
+        .child(
+            el().w(widgets::DURATION_COL)
+                .items_end()
+                .child(text(duration).font(ty::NUM).color(t.muted)),
+        )
+        .child(more)
+}
+
+/// A plain list of items on the page's columns (saved songs, a shelf's songs).
+fn list_rows(app: &App, items: &[Media], key: &str, width: f32, siblings: &Rc<Vec<Media>>) -> El {
+    let mut c = col().w_full().px(sz::PAGE_PAD - 10.0);
+    for (i, m) in items.iter().enumerate() {
+        let (media, sib) = (m.clone(), siblings.clone());
+        c = c.child(
+            list_row(
+                app,
+                m,
+                &format!("{key}-{i}-{}", short_hash(&m.url)),
+                width,
+                RowOpts::default(),
+            )
+            .on_press(move |s: &mut App| {
+                crate::player::actions::open_item(s, Tab::Home, &media, &sib)
+            }),
+        );
+    }
+    c
+}
+
+// ---------------------------------------------------------------------------------------------
+// Days
+
+/// Recently played, grouped as YouTube's history is.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
+pub(super) enum Day {
+    Today,
+    Yesterday,
+    ThisWeek,
+    Earlier,
+}
+
+impl Day {
+    pub fn label(self) -> &'static str {
+        match self {
+            Day::Today => "Today",
+            Day::Yesterday => "Yesterday",
+            Day::ThisWeek => "This week",
+            Day::Earlier => "Earlier",
+        }
+    }
+}
+
+/// The day a play at `at` (unix seconds) falls in, seen from `now`, on the local calendar.
+/// Unknown times are "Earlier".
+pub(super) fn day_of(at: Option<i64>, now: i64) -> Day {
+    use chrono::{Local, TimeZone};
+    let Some(at) = at else {
+        return Day::Earlier;
+    };
+    let (Some(then), Some(today)) = (
+        Local.timestamp_opt(at, 0).single(),
+        Local.timestamp_opt(now, 0).single(),
+    ) else {
+        return Day::Earlier;
+    };
+    let days = (today.date_naive() - then.date_naive()).num_days();
+    match days {
+        ..=0 => Day::Today,
+        1 => Day::Yesterday,
+        2..=6 => Day::ThisWeek,
+        _ => Day::Earlier,
+    }
+}
+
+/// Each item's day, newest first. An item with no recorded time (played elsewhere, or before
+/// times were kept) was played after the next timed item below it, so it takes that item's
+/// day, and the unknown tail is "Earlier". The history is newest first, so a day never steps
+/// back to a newer one.
+pub(super) fn history_days(
+    items: &[Media],
+    played_at: &std::collections::BTreeMap<String, i64>,
+    now: i64,
+) -> Vec<Day> {
+    let stamped: Vec<Option<Day>> = items
+        .iter()
+        .map(|m| played_at.get(&m.url).map(|at| day_of(Some(*at), now)))
+        .collect();
+    let mut below = Day::Earlier;
+    let mut filled = vec![Day::Earlier; items.len()];
+    for i in (0..items.len()).rev() {
+        if let Some(d) = stamped[i] {
+            below = d;
+        }
+        filled[i] = stamped[i].unwrap_or(below);
+    }
+    let mut last = Day::Today;
+    filled
+        .into_iter()
+        .map(|d| {
+            last = d.max(last);
+            last
+        })
+        .collect()
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// After the history was read: stamps what was played since the last read (the items now above
+/// the previous head) with the time, and forgets stamps for items the history dropped.
+fn stamp_history(app: &mut App, previous_head: Option<String>) {
+    let now = unix_now();
+    let mut changed = false;
+    if app.config.playback_history
+        && let Some(head) = previous_head
+    {
+        let fresh: Vec<String> = app
+            .library
+            .history
+            .iter()
+            .take_while(|m| m.url != head)
+            .map(|m| m.url.clone())
+            .collect();
+        // A head that vanished (history cleared elsewhere) stamps nothing: the order says no
+        // more than "newer than before".
+        if fresh.len() < app.library.history.len() {
+            for url in fresh {
+                app.prefs.played_at.insert(url, now);
+                changed = true;
+            }
+        }
+    }
+    let before = app.prefs.played_at.len();
+    let keep: std::collections::HashSet<&str> =
+        app.library.history.iter().map(|m| m.url.as_str()).collect();
+    app.prefs.played_at.retain(|u, _| keep.contains(u.as_str()));
+    changed |= app.prefs.played_at.len() != before;
+    if changed {
+        app.prefs.save(&app.be);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // Page
 
 /// The page's own name: each Library item in the sidebar is its own page.
@@ -605,13 +1079,29 @@ pub fn title(tab: LibraryTab) -> &'static str {
         LibraryTab::Saved => "Saved",
         LibraryTab::History => "Recently played",
         LibraryTab::Playlists => "Playlists",
+        LibraryTab::Following => "Following",
         LibraryTab::Queue => "Queue",
+    }
+}
+
+/// Whether the page has anything its filter could narrow (an empty page shows no filter).
+fn filterable(app: &App, tab: LibraryTab) -> bool {
+    match tab {
+        LibraryTab::Saved => !app.library.saved.is_empty(),
+        LibraryTab::History => !app.library.history.is_empty(),
+        LibraryTab::Playlists => {
+            !app.library.local.playlists.is_empty() || !app.library.playlists.is_empty()
+        }
+        LibraryTab::Following => !app.library.local.follows.is_empty(),
+        LibraryTab::Queue => !app.player.queue.is_empty() || !app.player.context_items().is_empty(),
     }
 }
 
 pub fn view(app: &App, cx: &mut Cx<App>, tab: LibraryTab) -> El {
     let t = &app.theme;
-    let header = row()
+    // The heading row: title, the page's own filter, then its actions. The top bar's field
+    // stays a catalog search on every page.
+    let mut header = row()
         .w_full()
         .px(sz::PAGE_PAD)
         .pt(sz::TOPBAR + 24.0)
@@ -619,7 +1109,13 @@ pub fn view(app: &App, cx: &mut Cx<App>, tab: LibraryTab) -> El {
         .gap(16.0)
         .center_y()
         .child(widgets::page_title(t, title(tab), None))
-        .child(toolbar(app, tab));
+        .child(el().grow(1.0));
+    if filterable(app, tab) || !app.page_filter.is_empty() {
+        let hint = app.page_scope().map_or("Filter", |p| p.hint);
+        header = header.child(page_filter_field(app, hint));
+    }
+    header = header.child(toolbar(app, tab));
+    let inner = cx.layout_size("lib-scroll").map(|s| s[0]).unwrap_or(1180.0) - sz::PAGE_PAD * 2.0;
     let body = match tab {
         LibraryTab::Saved => saved_body(app, cx),
         LibraryTab::History => history_body(app, cx),
@@ -631,23 +1127,26 @@ pub fn view(app: &App, cx: &mut Cx<App>, tab: LibraryTab) -> El {
                     .pb(16.0),
             )
             .child(bottom_pad(app)),
+        LibraryTab::Following => scroll_page(app)
+            .child(
+                el().w_full()
+                    .px(sz::PAGE_PAD)
+                    .pt(4.0)
+                    .pb(16.0)
+                    .child(crate::ui::library_local::following(app, cx)),
+            )
+            .child(bottom_pad(app)),
         LibraryTab::Queue => scroll_page(app)
-            .child(queue::body(app).max_w(LIST_MAX))
+            .child(queue::body(app, inner))
             .child(bottom_pad(app)),
     };
     // Under the title: the kind chips (Saved, Recently played), or on the Queue what is
     // playing, pinned while the rest scrolls.
     let under = match tab {
-        LibraryTab::Queue => queue::now_row(app).map(|r| r.max_w(LIST_MAX)),
+        LibraryTab::Queue => queue::now_row(app, inner),
         LibraryTab::Saved => kind_chips(app, &app.library.saved),
-        LibraryTab::History => kind_chips(app, &app.library.history).map(|c| c.max_w(LIST_MAX)),
-        LibraryTab::Playlists => None,
-    };
-    // A list reads best at the page template's width; grids keep the full width.
-    let header = if matches!(tab, LibraryTab::Queue | LibraryTab::History) {
-        header.max_w(LIST_MAX)
-    } else {
-        header
+        LibraryTab::History => kind_chips(app, &app.library.history),
+        LibraryTab::Playlists | LibraryTab::Following => None,
     };
     // The capsule's fade is drawn once for every page (ui/mod.rs), not here.
     col()
@@ -658,9 +1157,6 @@ pub fn view(app: &App, cx: &mut Cx<App>, tab: LibraryTab) -> El {
         .child(under.unwrap_or_else(|| el().key("lib-under-none")))
         .child(body)
 }
-
-/// List pages (the Queue) cap at the page template's width, as Settings and Accounts do.
-pub(super) const LIST_MAX: f32 = crate::ui::settings::PAGE_MAX + sz::PAGE_PAD * 2.0;
 
 fn scroll_page(app: &App) -> El {
     col()
@@ -676,16 +1172,8 @@ fn scroll_page(app: &App) -> El {
 
 fn toolbar(app: &App, tab: LibraryTab) -> El {
     let t = &app.theme;
-    let mut bar = row().grow(1.0).gap(10.0).center_y().justify_end();
+    let mut bar = row().gap(10.0).center_y();
     match tab {
-        LibraryTab::Saved => {
-            // The top bar's search field filters this page (its scope chip reads "Saved").
-            bar = bar.child(
-                text(plural(app.library.saved.len(), "item"))
-                    .font(ty::SMALL)
-                    .color(t.muted),
-            );
-        }
         LibraryTab::History => {
             if app.library.confirm_clear {
                 bar = bar
@@ -716,7 +1204,7 @@ fn toolbar(app: &App, tab: LibraryTab) -> El {
                 );
             }
         }
-        LibraryTab::Playlists => {}
+        LibraryTab::Saved | LibraryTab::Playlists | LibraryTab::Following => {}
     }
     bar
 }
@@ -724,6 +1212,8 @@ fn toolbar(app: &App, tab: LibraryTab) -> El {
 fn clear_history(app: &mut App) {
     app.library.confirm_clear = false;
     app.library.history.clear();
+    app.prefs.played_at.clear();
+    app.prefs.save(&app.be);
     app.be
         .call(op("history_clear", json!({})), |app, r, _| match r {
             Ok(_) => app.toast(ToastKind::Success, "History cleared"),
@@ -765,6 +1255,98 @@ fn virtual_page(
         .child(rows)
 }
 
+/// How many of a kind a Saved shelf shows before "Show all".
+const SHELF_MAX: usize = 20;
+/// Songs in the All view: a short list, as YouTube Music's library shows them.
+const SHELF_SONGS: usize = 4;
+
+/// The tile width for a shape on the shared grid rule.
+fn tile_width(shape: Shape, inner: f32) -> f32 {
+    let min = match shape {
+        Shape::Wide => MIN_WIDE,
+        Shape::Square => MIN_SQUARE,
+        Shape::Round => MIN_ROUND,
+    };
+    grid_fit(inner.max(1.0), min).1
+}
+
+/// One kind's heading on the All view: its name, the count, and Show all (picks its chip).
+fn shelf_heading(t: &crate::theme::Theme, k: KindFilter, n: usize, more: bool) -> El {
+    let mut r = row()
+        .w_full()
+        .px(sz::PAGE_PAD)
+        .gap(10.0)
+        .center_y()
+        .child(text(k.label()).font(ty::H2).color(t.text))
+        .child(text(n.to_string()).font(ty::SMALL).color(t.muted))
+        .child(el().grow(1.0));
+    if more {
+        r = r.child(
+            button(t, "Show all", None, Kind::Ghost)
+                .key(format!("saved-all-{}", k.label().to_lowercase()))
+                .on_press(move |s: &mut App| s.library.kind = k),
+        );
+    }
+    r
+}
+
+/// Saved, All: one shelf per kind (songs as a short list), each with its count and Show all,
+/// so every kind is in reach without scrolling past the others.
+fn saved_shelves(app: &App, items: &[Media], inner: f32) -> El {
+    let t = &app.theme;
+    let list = Rc::new(items.to_vec());
+    let mut page = col().w_full().pt(4.0).gap(30.0);
+    for k in kinds_in(items) {
+        let group: Vec<Media> = items
+            .iter()
+            .filter(|m| KindFilter::of(m) == k)
+            .cloned()
+            .collect();
+        let n = group.len();
+        let mut shelf = col().w_full().gap(12.0);
+        if k == KindFilter::Songs {
+            shelf = shelf
+                .child(shelf_heading(t, k, n, n > SHELF_SONGS))
+                .child(list_rows(
+                    app,
+                    &group[..n.min(SHELF_SONGS)],
+                    "saved-song",
+                    inner,
+                    &list,
+                ));
+            page = page.child(shelf);
+            continue;
+        }
+        let sh = group.first().map(shape).unwrap_or(Shape::Square);
+        let w = tile_width(sh, inner);
+        let fits = ((inner + GRID_GAP) / (w + GRID_GAP)).floor() as usize;
+        let mut strip = row().px(sz::PAGE_PAD).gap(GRID_GAP).items_start();
+        for (i, m) in group.iter().take(SHELF_MAX).enumerate() {
+            let tile = if shape(m) == Shape::Round {
+                media_person(app, m, w, &list)
+            } else {
+                let cx = CardCtx {
+                    key: format!("saved-{}-{i}-{}", k.label(), short_hash(&m.url)),
+                    width: w,
+                    tab: Tab::Home,
+                    siblings: list.clone(),
+                };
+                widgets::media_card(app, m, &cx)
+            };
+            strip = strip.child(tile);
+        }
+        shelf = shelf.child(shelf_heading(t, k, n, n > fits)).child(
+            el().key(format!("saved-shelf-{}", k.label().to_lowercase()))
+                .w_full()
+                .scroll_x()
+                .scroll_edge_fade(sz::PAGE_PAD)
+                .child(strip),
+        );
+        page = page.child(shelf);
+    }
+    page
+}
+
 fn saved_body(app: &App, cx: &mut Cx<App>) -> El {
     let t = &app.theme;
     if app.library.saved.is_empty() {
@@ -786,10 +1368,53 @@ fn saved_body(app: &App, cx: &mut Cx<App>) -> El {
             t,
             &ic::SEARCH,
             "No matches",
-            "Nothing saved matches that search.",
+            "Nothing saved matches that filter.",
         ));
     }
     let width = cx.layout_size("lib-scroll").map(|s| s[0]).unwrap_or(1180.0);
+    let inner = width - sz::PAGE_PAD * 2.0;
+    // All, with more than one kind: a shelf per kind.
+    if kind == KindFilter::All && kinds_in(&items).len() > 1 {
+        return scroll_page(app)
+            .child(saved_shelves(app, &items, inner))
+            .child(bottom_pad(app));
+    }
+    // Songs: a track list, not cards.
+    if kinds_in(&items) == [KindFilter::Songs] {
+        let list = Rc::new(items);
+        let n = list.len();
+        let rows = list.clone();
+        return virtual_page(
+            "lib-scroll",
+            n + 1,
+            ROW_H,
+            (
+                query,
+                kind,
+                n,
+                inner as u32,
+                rows.first().map(|m| short_hash(&m.url)),
+            ),
+            move |s: &App, i| {
+                let Some(m) = rows.get(i) else {
+                    return bottom_pad(s);
+                };
+                let (media, sib) = (m.clone(), rows.clone());
+                el().w_full().px(sz::PAGE_PAD - 10.0).child(
+                    list_row(
+                        s,
+                        m,
+                        &format!("saved-song-{i}-{}", short_hash(&m.url)),
+                        inner,
+                        RowOpts::default(),
+                    )
+                    .on_press(move |s: &mut App| {
+                        crate::player::actions::open_item(s, Tab::Home, &media, &sib)
+                    }),
+                )
+            },
+        );
+    }
     let rows = Rc::new(mixed_grid(&items, kind, width));
     let list = Rc::new(items);
     let total = rows.len();
@@ -848,7 +1473,16 @@ fn saved_body(app: &App, cx: &mut Cx<App>) -> El {
     )
 }
 
-fn history_body(app: &App, _cx: &mut Cx<App>) -> El {
+/// One line of the Recently played list: a day's label, or an item (its index in the list).
+#[derive(Clone, Copy)]
+enum HistLine {
+    Notice,
+    Day(Day),
+    Item(usize),
+    End,
+}
+
+fn history_body(app: &App, cx: &mut Cx<App>) -> El {
     let t = &app.theme;
     let mut notice = None;
     if !app.config.playback_history {
@@ -867,68 +1501,89 @@ fn history_body(app: &App, _cx: &mut Cx<App>) -> El {
         ));
     }
     let kind = effective_kind(app, &app.library.history);
-    let items: Vec<Media> = filter_media(&app.library.history, &app.page_filter)
-        .into_iter()
-        .filter(|m| kind.keeps(m))
+    // Days come from the whole history, so a filter doesn't move an item to another day.
+    let days = history_days(&app.library.history, &app.prefs.played_at, unix_now());
+    let kept: Vec<(Media, Day)> = app
+        .library
+        .history
+        .iter()
+        .zip(days)
+        .filter(|(m, _)| kind.keeps(m) && app.page_match([m.title.as_str(), m.creator.as_str()]))
+        .map(|(m, d)| (m.clone(), d))
         .collect();
-    let items = Rc::new(items);
-    if items.is_empty() {
+    if kept.is_empty() {
         return scroll_page(app).child(widgets::empty_state(
             t,
             &ic::SEARCH,
             "No matches",
-            "Nothing you played matches that search.",
+            "Nothing you played matches that filter.",
         ));
     }
-    let n = items.len();
-    let total = n + 3;
-    let list = items.clone();
-    virtual_page(
-        "lib-scroll",
+    let inner = cx.layout_size("lib-scroll").map(|s| s[0]).unwrap_or(1180.0) - sz::PAGE_PAD * 2.0;
+    let mut lines = vec![HistLine::Notice];
+    let mut last = None;
+    for (i, (_, d)) in kept.iter().enumerate() {
+        if last != Some(*d) {
+            lines.push(HistLine::Day(*d));
+            last = Some(*d);
+        }
+        lines.push(HistLine::Item(i));
+    }
+    lines.push(HistLine::End);
+    let items = Rc::new(kept.into_iter().map(|(m, _)| m).collect::<Vec<_>>());
+    let lines = Rc::new(lines);
+    let total = lines.len();
+    let version = (
+        items.len(),
+        notice.is_some(),
+        app.page_filter.clone(),
+        kind,
+        inner as u32,
+        items.first().map(|m| short_hash(&m.url)),
         total,
-        68.0,
-        (
-            n,
-            notice.is_some(),
-            app.page_filter.clone(),
-            kind,
-            items.first().map(|m| short_hash(&m.url)),
-        ),
-        move |s: &App, i| {
-            let t = &s.theme;
-            match i {
-                0 => match &notice {
-                    Some(msg) => el().w_full().max_w(LIST_MAX).pb(8.0).child(banner(
-                        t,
-                        msg,
-                        Some(open_privacy(t)),
-                    )),
-                    None => el().h(0.0),
-                },
-                1 => el().h(4.0),
-                i if i == total - 1 => bottom_pad(s),
-                i => {
-                    let Some(m) = list.get(i - 2) else {
-                        return el();
-                    };
-                    let media = m.clone();
-                    let key = format!("hist-{}-{}", i - 2, short_hash(&m.url));
-                    el().w_full().max_w(LIST_MAX).px(sz::PAGE_PAD - 10.0).child(
-                        widgets::media_row(s, m, &key, None)
-                            .on_press(move |s: &mut App| {
-                                crate::player::actions::open_item(
-                                    s,
-                                    Tab::Home,
-                                    &media,
-                                    std::slice::from_ref(&media),
-                                )
-                            })
-                            .cursor(rune::Cursor::Pointer),
+    );
+    virtual_page("lib-scroll", total, ROW_H, version, move |s: &App, i| {
+        let t = &s.theme;
+        match lines.get(i).copied() {
+            Some(HistLine::Notice) => match &notice {
+                Some(msg) => el()
+                    .w_full()
+                    .pb(8.0)
+                    .child(banner(t, msg, Some(open_privacy(t)))),
+                None => el().h(0.0),
+            },
+            Some(HistLine::Day(d)) => row()
+                .w_full()
+                .px(sz::PAGE_PAD)
+                .pt(if i <= 1 { 4.0 } else { 20.0 })
+                .pb(6.0)
+                .child(text(d.label()).font(ty::LABEL).color(t.muted)),
+            Some(HistLine::Item(n)) => {
+                let Some(m) = items.get(n) else {
+                    return el();
+                };
+                let media = m.clone();
+                el().w_full().px(sz::PAGE_PAD - 10.0).child(
+                    list_row(
+                        s,
+                        m,
+                        &format!("hist-{n}-{}", short_hash(&m.url)),
+                        inner,
+                        RowOpts::default(),
                     )
-                }
+                    .on_press(move |s: &mut App| {
+                        crate::player::actions::open_item(
+                            s,
+                            Tab::Home,
+                            &media,
+                            std::slice::from_ref(&media),
+                        )
+                    }),
+                )
             }
-        },
-    )
+            Some(HistLine::End) | None => bottom_pad(s),
+        }
+    })
 }
 
 fn open_privacy(t: &crate::theme::Theme) -> El {
@@ -971,6 +1626,7 @@ mod tests {
                 KindFilter::Videos,
                 KindFilter::Songs,
                 KindFilter::Albums,
+                KindFilter::Playlists,
                 KindFilter::Artists
             ]
         );
@@ -988,17 +1644,21 @@ mod tests {
                 assert!(tiles.iter().all(|m| shape(m) == *sh));
             }
         }
-        // Albums: the square album row comes before the wide playlist row.
-        let albums: Vec<Shape> = rows
-            .iter()
-            .filter_map(|r| match r {
-                GridRow::Tiles(sh, _, t) if KindFilter::of(&t[0]) == KindFilter::Albums => {
-                    Some(*sh)
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(albums, vec![Shape::Square, Shape::Wide]);
+        // Albums and playlists are kinds of their own: square covers, then wide playlists.
+        let shapes = |k: KindFilter| -> Vec<Shape> {
+            rows.iter()
+                .filter_map(|r| match r {
+                    GridRow::Tiles(sh, _, t) if KindFilter::of(&t[0]) == k => Some(*sh),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(shapes(KindFilter::Albums), vec![Shape::Square]);
+        assert_eq!(shapes(KindFilter::Playlists), vec![Shape::Wide]);
+        assert!(
+            !KindFilter::Albums.keeps(&items[3]),
+            "a playlist is not an album"
+        );
         // One kind: no section labels, only its items.
         let songs = mixed_grid(&items, KindFilter::Songs, 1180.0);
         assert!(
@@ -1007,6 +1667,55 @@ mod tests {
                 .all(|r| matches!(r, GridRow::Tiles(Shape::Square, _, _)))
         );
         assert!(KindFilter::Artists.keeps(&items[5]) && !KindFilter::Artists.keeps(&items[0]));
+    }
+
+    #[test]
+    fn history_groups_by_local_day_and_never_steps_back_to_a_newer_day() {
+        let now = 1_800_000_000;
+        let day = 86_400;
+        let items: Vec<Media> = ["a", "b", "c", "d", "e"].iter().map(|u| m(u, u)).collect();
+        let mut at = std::collections::BTreeMap::new();
+        at.insert("a".to_owned(), now - 30);
+        at.insert("b".to_owned(), now - day);
+        // "c" has no time: it was played after "d" (this week), so it takes that day.
+        at.insert("d".to_owned(), now - 3 * day);
+        at.insert("e".to_owned(), now - 30);
+        let days = history_days(&items, &at, now);
+        assert_eq!(
+            days,
+            vec![
+                Day::Today,
+                Day::Yesterday,
+                Day::ThisWeek,
+                Day::ThisWeek,
+                // Newer than the one above it in a newest-first list: an old play replayed
+                // without a fresh read. It stays in the older group rather than jump back.
+                Day::ThisWeek,
+            ]
+        );
+        assert_eq!(day_of(None, now), Day::Earlier);
+        // An untimed tail is "Earlier".
+        at.clear();
+        at.insert("a".to_owned(), now);
+        assert_eq!(
+            history_days(&items[..3], &at, now),
+            vec![Day::Today, Day::Earlier, Day::Earlier]
+        );
+        assert_eq!(day_of(Some(now - 30 * day), now), Day::Earlier);
+    }
+
+    #[test]
+    fn list_columns_drop_album_then_artist_as_the_list_narrows() {
+        let wide = list_cols(1180.0, false);
+        assert!(wide.artist.is_some() && wide.third.is_some());
+        let mid = list_cols(800.0, true);
+        assert!(mid.artist.is_some() && mid.third.is_none());
+        let narrow = list_cols(600.0, false);
+        assert!(narrow.artist.is_none() && narrow.third.is_none());
+        assert!(
+            wide.title > wide.artist.unwrap(),
+            "Title is the widest column"
+        );
     }
 
     #[test]

@@ -37,6 +37,32 @@ pub struct AccountUi {
     pub more: bool,
     /// The Google account picker is open.
     pub picker: bool,
+    /// Who the selected Google account is, as YouTube names it (read once per change).
+    pub identity: Option<Identity>,
+    /// The identity request is in flight.
+    pub identity_loading: bool,
+    /// YouTube didn't name the account (offline, or an older session).
+    pub identity_failed: bool,
+}
+
+/// The signed-in Google identity: name, @handle or email, and photo.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Identity {
+    pub name: String,
+    pub handle: Option<String>,
+    pub photo: Option<String>,
+}
+
+impl Identity {
+    pub fn from_value(v: &Value) -> Option<Self> {
+        let name = v["name"].as_str().filter(|s| !s.is_empty())?.to_owned();
+        let some = |k: &str| v[k].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+        Some(Self {
+            name,
+            handle: some("handle"),
+            photo: some("photo"),
+        })
+    }
 }
 
 impl Default for AccountUi {
@@ -51,6 +77,9 @@ impl Default for AccountUi {
             confirm_disconnect: false,
             more: false,
             picker: false,
+            identity: None,
+            identity_loading: false,
+            identity_failed: false,
         }
     }
 }
@@ -74,8 +103,34 @@ pub fn refresh(app: &mut App) {
         if let Ok(v) = r {
             app.account.connected = v["connected"].as_bool().unwrap_or(false);
             app.account.notice = v["notice"].as_str().map(str::to_owned);
+            fetch_identity(app, false);
         }
     });
+}
+
+/// Asks YouTube who the selected account is. `announce` confirms a switch with a toast that
+/// names the account now in use.
+pub fn fetch_identity(app: &mut App, announce: bool) {
+    if !app.account.connected {
+        app.account.identity = None;
+        app.account.identity_loading = false;
+        app.account.identity_failed = false;
+        return;
+    }
+    app.account.identity_loading = true;
+    app.be
+        .call(op("account_identity", json!({})), move |app, r, _| {
+            app.account.identity_loading = false;
+            let id = r.ok().as_ref().and_then(Identity::from_value);
+            app.account.identity_failed = id.is_none();
+            if announce {
+                let who = id
+                    .as_ref()
+                    .map_or_else(|| slot_name(app.config.account_index), |i| i.name.clone());
+                app.toast(ToastKind::Success, format!("Now using {who}"));
+            }
+            app.account.identity = id;
+        });
 }
 
 // ---- actions ----
@@ -283,13 +338,35 @@ fn use_terminal_session(app: &mut App) {
     );
 }
 
+/// Switches the Google account slot. The settings are saved first, then YouTube is asked who
+/// the new slot is, so the toast names the account actually in use.
 fn set_index(app: &mut App, i: u32) {
     let i = i.min(MAX_ACCOUNT_INDEX);
-    if i != app.config.account_index {
-        app.edit_config(|c| c.account_index = i);
-        app.feeds.pages.clear();
-        app.toast(ToastKind::Info, format!("Using {}", slot_name(i)));
+    if i == app.config.account_index {
+        return;
     }
+    let previous = app.config.clone();
+    let mut next = previous.clone();
+    next.account_index = i;
+    if let Err(e) = next.validate() {
+        app.toast(ToastKind::Error, e.to_string());
+        return;
+    }
+    app.apply_config(next.clone());
+    app.feeds.pages.clear();
+    app.account.identity = None;
+    app.account.identity_loading = true;
+    app.be.call(
+        op("save_settings", json!({ "config": next })),
+        move |app, r, _| match r {
+            Ok(_) => fetch_identity(app, true),
+            Err(e) => {
+                app.apply_config(previous);
+                app.account.identity_loading = false;
+                app.toast(ToastKind::Error, format!("Settings were not saved: {e}"));
+            }
+        },
+    );
 }
 
 pub fn browser_label(id: &str) -> String {
@@ -572,6 +649,7 @@ fn advanced(app: &App, busy: bool) -> El {
         }
         body = body
             .children(browser_rows(app, busy))
+            .child(slot_row(app, busy))
             .child(file_row(t, busy))
             .child(header_row(app, busy))
             .child(terminal_row(t, busy))
@@ -793,123 +871,237 @@ fn session_block(app: &App, busy: bool) -> El {
                 .on_press(|s: &mut App| s.account.confirm_disconnect = true),
         );
     }
-    panel(t, "m-session")
+    col()
+        .key("m-session")
+        .w_full()
+        .gap(16.0)
+        .child(el().w_full().h(1.0).fill(t.hairline))
+        .child(identity_row(app))
         .child(account_picker(app))
         .child(actions)
 }
 
-/// A round badge with the slot's number: the picker's stand-in for an avatar.
-fn slot_badge(t: &Theme, i: u32, selected: bool) -> El {
-    el().size(32.0, 32.0)
-        .radius(16.0)
-        .fill(if selected { t.accent } else { t.raised })
-        .center()
-        .child(
-            text((i + 1).to_string())
-                .font(ty::SMALL_STRONG.features("'tnum' 1"))
-                .color(if selected { t.on_accent } else { t.text }),
-        )
+/// The identity's photo, else its initial on the accent tint (a person glyph while unknown).
+fn identity_avatar(app: &App, id: Option<&Identity>, d: f32) -> El {
+    let t = &app.theme;
+    let mut a = el()
+        .size(d, d)
+        .radius(d / 2.0)
+        .clip_rounded(d / 2.0)
+        .fill(t.accent_soft)
+        .center();
+    let photo = id
+        .and_then(|i| i.photo.as_deref())
+        .and_then(|u| app.images.get(u, crate::images::Size::AVATAR));
+    if let Some(img) = photo {
+        return a.child(
+            el().w_full()
+                .h_full()
+                .pixels_fit(img.pixels(), rune::SurfaceFit::Fill),
+        );
+    }
+    a = match id.and_then(|i| i.name.chars().next()) {
+        Some(c) => a.child(
+            text(c.to_uppercase().collect::<String>())
+                .font(ty::H3)
+                .color(t.accent),
+        ),
+        None => a.child(icon(&ic::USER, d * 0.45).color(t.accent)),
+    };
+    a
 }
 
-/// Which Google account to use when the browser was signed in to several: a dropdown of
-/// the slots, the browser's own order.
-fn account_picker(app: &App) -> El {
+/// Who is signed in: avatar, name and @handle as YouTube names them, plus "Switch account".
+/// While YouTube hasn't answered (or can't), it says so in one line instead of guessing.
+fn identity_row(app: &App) -> El {
     let t = &app.theme;
-    let idx = app.config.account_index;
-    let open = app.account.picker;
-    let trigger = row()
-        .key("acct-picker")
-        .h(44.0)
-        .pl(6.0)
-        .pr(14.0)
-        .gap(10.0)
-        .center_y()
-        .radius(22.0)
-        .fill(t.raised)
-        .border(1.0, t.hairline)
-        .hover(t.hover)
-        .motion(motion::SNAP)
-        .focusable(true)
-        .role("button")
-        .checked(open)
-        .label(format!("Google account: {}", slot_name(idx)))
-        .cursor(rune::Cursor::Pointer)
-        .on_press(|s: &mut App| s.account.picker = !s.account.picker)
-        .child(slot_badge(t, idx, true))
-        .child(text(slot_name(idx)).font(ty::BODY_STRONG).color(t.text))
-        .child(icon(if open { &ic::UP } else { &ic::DOWN }, 16.0).color(t.muted));
-    let head = row()
+    let a = &app.account;
+    let slot = slot_name(app.config.account_index);
+    let (name, detail) = match (&a.identity, a.identity_loading, a.identity_failed) {
+        (Some(i), _, _) => (
+            i.name.clone(),
+            i.handle.clone().unwrap_or_else(|| "Google account".into()),
+        ),
+        (None, true, _) => ("Checking your account…".into(), slot.clone()),
+        (None, _, true) => (
+            slot.clone(),
+            "YouTube didn't share this account's name. Reload to try again.".into(),
+        ),
+        (None, _, _) => (slot.clone(), "Google account".into()),
+    };
+    let open = a.picker;
+    let switch = button(
+        t,
+        "Switch account",
+        Some(if open { &ic::UP } else { &ic::DOWN }),
+        Kind::Secondary,
+    )
+    .key("acct-picker")
+    .checked(open)
+    .label(if open {
+        "Close the account list"
+    } else {
+        "Switch Google account"
+    })
+    .on_press(|s: &mut App| s.account.picker = !s.account.picker);
+    row()
+        .key("acct-identity")
         .w_full()
-        .gap(14.0)
+        .gap(16.0)
         .center_y()
+        .role("status")
+        .label(format!("Signed in to YouTube as {name}"))
+        .child(identity_avatar(app, a.identity.as_ref(), 56.0))
         .child(
             col()
                 .grow(1.0)
                 .shrink()
                 .gap(2.0)
-                .child(text("Google account").font(ty::BODY_STRONG).color(t.text))
-                .child(
-                    text("If your browser is signed in to several, pick the one to use. Account 1 is the browser's first.")
-                        .font(ty::SMALL)
-                        .color(t.muted)
-                        .wrap(),
-                ),
+                .child(text(name).font(ty::H3).color(t.text).truncate())
+                .child(text(detail).font(ty::SMALL).color(t.muted).wrap()),
         )
-        .child(trigger);
-    let mut c = col().w_full().gap(10.0).child(head);
-    if open {
-        let mut list = row()
-            .key("acct-picker-list")
+        .child(switch)
+}
+
+/// "Switch account": the account in use (checked) and a way to bring in another one. YouTube
+/// only names the selected account, so other browser slots live under Advanced sign-in.
+fn account_picker(app: &App) -> El {
+    let t = &app.theme;
+    if !app.account.picker {
+        return el().key("acct-picker-none");
+    }
+    let busy = app.account.busy.is_some();
+    let a = &app.account;
+    let current_name = a
+        .identity
+        .as_ref()
+        .map_or_else(|| slot_name(app.config.account_index), |i| i.name.clone());
+    let current_detail = a
+        .identity
+        .as_ref()
+        .and_then(|i| i.handle.clone())
+        .unwrap_or_else(|| "In use now".into());
+    let option = |key: &str, lead: El, title: String, detail: String| {
+        row()
+            .key(key.to_owned())
             .w_full()
-            .flex_wrap()
-            .padding(8.0)
-            .gap(6.0)
+            .h(60.0)
+            .px(12.0)
+            .gap(14.0)
+            .center_y()
             .radius(sz::R_MD)
-            .fill(t.raised)
-            .border(1.0, t.hairline)
-            .role("listbox")
-            .focus_group();
-        for i in 0..=MAX_ACCOUNT_INDEX {
-            let selected = i == idx;
-            let mut r = row()
-                .key(format!("acct-slot-{i}"))
-                .w(148.0)
-                .h(44.0)
-                .pl(6.0)
-                .pr(10.0)
-                .gap(10.0)
-                .center_y()
-                .radius(22.0)
-                .fill(if selected {
-                    t.accent_soft
-                } else {
-                    rune::Color::TRANSPARENT
-                })
-                .hover(if selected { t.accent_soft } else { t.hover })
-                .role("option")
-                .checked(selected)
-                .label(slot_name(i))
+            .child(lead)
+            .child(
+                col()
+                    .grow(1.0)
+                    .shrink()
+                    .gap(1.0)
+                    .child(text(title).font(ty::BODY_STRONG).color(t.text).truncate())
+                    .child(text(detail).font(ty::SMALL).color(t.muted).truncate()),
+            )
+    };
+    let current = option(
+        "acct-current",
+        identity_avatar(app, a.identity.as_ref(), 36.0),
+        current_name.clone(),
+        current_detail,
+    )
+    .fill(t.accent_soft)
+    .role("option")
+    .checked(true)
+    .label(format!("{current_name}, in use"))
+    .child(icon(&ic::CHECK, 18.0).color(t.accent));
+    let another = dim(
+        option(
+            "acct-another",
+            el().size(36.0, 36.0)
+                .radius(18.0)
+                .fill(t.raised)
+                .center()
+                .child(icon(&ic::PLUS, 18.0).color(t.text)),
+            "Use another Google account".into(),
+            "Sign in with Google in a Vidcue window".into(),
+        )
+        .hover(t.hover)
+        .motion(motion::SNAP)
+        .role("option")
+        .focusable(true)
+        .cursor(rune::Cursor::Pointer)
+        .label("Use another Google account")
+        .on_press(|s: &mut App| {
+            s.account.picker = false;
+            sign_in_with_google(s);
+        }),
+        busy,
+    );
+    col()
+        .key("acct-picker-list")
+        .w_full()
+        .padding(6.0)
+        .gap(2.0)
+        .radius(sz::R_PANEL)
+        .fill(t.raised)
+        .border(1.0, t.hairline)
+        .role("listbox")
+        .focus_group()
+        .child(current)
+        .child(another)
+        .transition(Transition::opacity())
+}
+
+/// Advanced: which of a browser's signed-in Google accounts to use, by its position there.
+fn slot_row(app: &App, busy: bool) -> El {
+    let t = &app.theme;
+    let idx = app.config.account_index;
+    let step = |key: &str, glyph: &'static rune::Icon, label: &str, to: Option<u32>| {
+        let b = el()
+            .key(key.to_owned())
+            .size(32.0, 32.0)
+            .radius(16.0)
+            .center()
+            .role("button")
+            .label(label.to_owned())
+            .child(icon(glyph, 16.0).color(if to.is_some() { t.text } else { t.faint }));
+        match to {
+            Some(i) if !busy => b
+                .hover(t.hover)
                 .focusable(true)
                 .cursor(rune::Cursor::Pointer)
-                .on_press(move |s: &mut App| {
-                    s.account.picker = false;
-                    set_index(s, i);
-                })
-                .child(slot_badge(t, i, selected))
-                .child(
-                    text(slot_name(i))
-                        .font(ty::BODY_STRONG)
-                        .color(if selected { t.text } else { t.muted })
-                        .grow(1.0),
-                );
-            if selected {
-                r = r.child(icon(&ic::CHECK, 16.0).color(t.accent));
-            }
-            list = list.child(r);
+                .on_press(move |s: &mut App| set_index(s, i)),
+            _ => b.opacity(0.5),
         }
-        c = c.child(list.transition(Transition::opacity()));
-    }
-    c
+    };
+    let control = row()
+        .key("acct-slot")
+        .gap(4.0)
+        .center_y()
+        .child(step(
+            "acct-slot-prev",
+            &ic::BACK,
+            "Previous account",
+            idx.checked_sub(1),
+        ))
+        .child(
+            text(slot_name(idx))
+                .font(ty::BODY_STRONG.features("'tnum' 1"))
+                .color(t.text)
+                .w(92.0)
+                .align(rune::Align::Center),
+        )
+        .child(step(
+            "acct-slot-next",
+            &ic::FORWARD,
+            "Next account",
+            (idx < MAX_ACCOUNT_INDEX).then_some(idx + 1),
+        ));
+    method_row(
+        t,
+        "m-slot".into(),
+        &ic::USER,
+        "Account in a shared browser",
+        "Signed in to several Google accounts? Pick yours by its place in the browser's list",
+        control,
+    )
 }
 
 #[cfg(test)]

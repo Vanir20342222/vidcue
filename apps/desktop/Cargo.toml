@@ -32,6 +32,7 @@ wgpu = { version = "~30.0.1", default-features = false, features = ["std", "park
 wry = "0.57.2"
 tao = "0.37.2"
 png = "0.18"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 [dev-dependencies]
 tempfile.workspace = true

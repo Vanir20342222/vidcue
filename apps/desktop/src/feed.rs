@@ -28,12 +28,46 @@ pub struct FeedState {
     pub fetched_at: Option<f64>,
     /// Radio pages continue by offset; this is false once a page came back short.
     pub radio_more: bool,
+    /// The last "load the next page" failed; the footer offers Retry and does not page on
+    /// its own until it is pressed (so a dead link cannot loop).
+    pub more_error: Option<String>,
     pub generation: u64,
+}
+
+/// What the foot of a feed shows: exactly one of these at a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Footer {
+    /// Nothing loaded yet (or the page is empty): no footer.
+    Hidden,
+    LoadingMore,
+    /// Another page exists; it loads when the footer scrolls into view, or on press.
+    More,
+    /// The last page request failed; Retry asks again.
+    Failed,
+    CaughtUp,
 }
 
 impl FeedState {
     pub fn loaded(&self) -> bool {
         self.fetched_at.is_some()
+    }
+
+    pub fn has_more(&self) -> bool {
+        self.continuation.is_some() || self.radio_more
+    }
+
+    pub fn footer(&self) -> Footer {
+        if self.items.is_empty() {
+            Footer::Hidden
+        } else if self.loading_more {
+            Footer::LoadingMore
+        } else if self.more_error.is_some() && self.has_more() {
+            Footer::Failed
+        } else if self.has_more() {
+            Footer::More
+        } else {
+            Footer::CaughtUp
+        }
     }
 }
 
@@ -101,6 +135,7 @@ pub fn ensure(app: &mut App, route: &FeedRoute, force: bool) {
                     state.radio_more = route.tab == Tab::Radio
                         && !page.items.is_empty()
                         && page.continuation.is_none();
+                    state.more_error = None;
                     state.title = page.title;
                     state.items = page.items;
                     state.categories = page.categories;
@@ -149,6 +184,7 @@ pub fn more(app: &mut App, route: &FeedRoute) {
         return;
     };
     state.loading_more = true;
+    state.more_error = None;
     let generation = state.generation;
     let mut req = json!({ "request": request, "tab": route.tab.id() });
     if let Some(o) = offset {
@@ -181,14 +217,9 @@ pub fn more(app: &mut App, route: &FeedRoute) {
                     state.radio_more = state.items.len() > before;
                 }
             }
-            Err(e) => {
-                state.continuation = None;
-                state.radio_more = false;
-                app.toast(
-                    crate::app::ToastKind::Error,
-                    format!("More results could not load: {e}"),
-                );
-            }
+            // Keep the continuation so Retry can ask for the same page again; the footer
+            // shows the failure in place instead of a toast with the raw error.
+            Err(e) => state.more_error = Some(e.to_string()),
         }
     });
 }

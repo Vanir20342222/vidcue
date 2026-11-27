@@ -868,6 +868,15 @@ impl Engine {
             "account" => Ok(
                 json!({"connected":self.session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some(),"notice":self.account_notice.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()}),
             ),
+            "account_identity" => {
+                // Read-only: who the selected account index is (name, handle, photo).
+                let browser = self
+                    .browser
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                browser.identity().await
+            }
             "reload_account" => {
                 let _commit = self
                     .settings_commit
@@ -1767,6 +1776,16 @@ mod format_tests {
         }
     }
 
+    #[tokio::test]
+    async fn account_identity_needs_a_session_and_makes_no_request_without_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::new(&dir.path().join("files"), &dir.path().join("cache")).unwrap();
+        let err = engine
+            .request(json!({"op":"account_identity"}))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("No session"), "{err}");
+    }
     #[tokio::test]
     async fn watched_videos_are_not_related_recommendations_but_explicit_playlists_remain() {
         let dir = tempfile::tempdir().unwrap();

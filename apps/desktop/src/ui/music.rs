@@ -432,6 +432,13 @@ pub fn immersive(app: &App, size_w: f32, h: f32, actions: El) -> El {
         )
 }
 
+/// How wide the block drawn by [`immersive`] is for the same `size_w` × `h`: the wider of
+/// the visual slot and the info area. Callers use it to see how much room the panel may take.
+pub fn block_width(size_w: f32, h: f32) -> f32 {
+    let s = slot_side(size_w, h);
+    (s * SLOT_RATIO).min(size_w).max(s.max(480.0).min(size_w))
+}
+
 /// The slot's height for a `w` × `h` room: as tall as the room allows above the info area,
 /// never wider than the room.
 pub fn slot_side(w: f32, h: f32) -> f32 {

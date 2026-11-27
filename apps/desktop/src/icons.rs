@@ -311,6 +311,17 @@ solid!(
     r#"<path fill-rule="evenodd" d="M5.5 3h13A2.5 2.5 0 0 1 21 5.5v13a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 18.5v-13A2.5 2.5 0 0 1 5.5 3zM5 6.5v2h2v-2zm0 4.5v2h2v-2zm0 4.5v2h2v-2zm12-9v2h2v-2zm0 4.5v2h2v-2zm0 4.5v2h2v-2z"/>"#
 );
 
+stroke!(
+    FILTER,
+    "vc-filter",
+    r#"<path d="M4 5h16l-6 7.5V19l-4-2v-4.5z"/>"#
+);
+stroke!(
+    FOLLOWING,
+    "vc-following",
+    r#"<circle cx="9" cy="8" r="4"/><path d="M2 21v-1a6 6 0 0 1 6-6h2a6 6 0 0 1 4 1.5"/><path d="m16 18 2 2 4-4"/>"#
+);
+
 /// The app mark, drawn in its own colours (same art as the Android launcher icon).
 pub static LOGO: Icon = Icon {
     name: "vc-logo",
