@@ -410,6 +410,24 @@ impl Player {
         }
     }
 
+    /// The manual queue as Up next lists it, with each entry's index in `queue`. The engine
+    /// drops an entry when its playback commits, so only while the playing item has not yet
+    /// committed is its own entry (the first one with its URL) left out. A deliberate repeat
+    /// of the playing item, added while it plays, stays listed.
+    pub fn visible_queue(&self) -> Vec<(usize, &Media)> {
+        let pending = self
+            .now
+            .as_ref()
+            .filter(|n| !n.committed)
+            .map(|n| n.media.url.as_str());
+        let skip = pending.and_then(|url| self.queue.iter().position(|m| m.url == url));
+        self.queue
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| Some(*i) != skip)
+            .collect()
+    }
+
     /// Context items (the tail after the queue), as the engine reports them.
     pub fn context_items(&self) -> Vec<Media> {
         self.context["items"]

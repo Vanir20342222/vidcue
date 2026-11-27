@@ -171,9 +171,8 @@ fn kind_chips(app: &App, items: &[Media]) -> Option<El> {
     let current = effective_kind(app, items);
     let mut r = row()
         .key("lib-kinds")
-        .w_full()
-        .px(sz::PAGE_PAD)
-        .pb(10.0)
+        .shrink()
+        .min_w(0.0)
         .gap(8.0)
         .role("tablist")
         .label("Show");
@@ -679,6 +678,141 @@ pub fn page_filter_field(app: &App, placeholder: &str) -> El {
     field
 }
 
+/// What an overflow action runs.
+pub(crate) type MoreRun = Rc<dyn Fn(&mut App, &mut rune::Tx)>;
+
+/// One action in a page's "…" overflow (Clear history, Open folder): page-specific actions
+/// live there so the header row keeps the same shape on every Library page.
+pub(crate) struct MoreItem {
+    pub key: &'static str,
+    pub glyph: &'static rune::Icon,
+    pub label: String,
+    pub danger: bool,
+    pub run: MoreRun,
+}
+
+/// While a page's overflow is open (in `App::scratch`, so a page change can't strand it).
+const MORE_KEY: &str = "lib-more";
+/// The overflow button's slot. Pages without actions keep it empty, so the filter field sits
+/// at the same place on every Library page.
+const MORE_SLOT: f32 = 36.0;
+
+/// The first header row of every Library page (and Downloads): the title and its count on the
+/// left; the sort (when the page has an order to pick), the page's filter field and the "…"
+/// overflow on the right, always in that order and at those places.
+pub(crate) fn page_header(
+    app: &App,
+    title: &str,
+    count: Option<String>,
+    sort: Option<El>,
+    filter: Option<El>,
+    more: Vec<MoreItem>,
+) -> El {
+    let t = &app.theme;
+    let mut heading = row()
+        .gap(12.0)
+        .items_end()
+        .child(text(title).font(ty::H1).color(t.text));
+    if let Some(n) = count {
+        heading = heading.child(
+            text(n)
+                .key("lib-count")
+                .font(ty::SMALL)
+                .color(t.muted)
+                .pb(6.0),
+        );
+    }
+    let mut r = row()
+        .key("lib-header")
+        .w_full()
+        .gap(12.0)
+        .center_y()
+        .child(heading)
+        .child(el().grow(1.0));
+    if let Some(s) = sort {
+        r = r.child(s);
+    }
+    if let Some(f) = filter {
+        r = r.child(f);
+    }
+    if more.is_empty() {
+        return r.child(el().key("lib-more-slot").w(MORE_SLOT));
+    }
+    let open = app.scratch.contains_key(MORE_KEY);
+    r = r.child(
+        el().key(MORE_KEY)
+            .size(MORE_SLOT, MORE_SLOT)
+            .radius(MORE_SLOT / 2.0)
+            .center()
+            .fill(if open {
+                t.hover
+            } else {
+                rune::Color::TRANSPARENT
+            })
+            .hover(t.hover)
+            .role("button")
+            .label("More page actions")
+            .help("More")
+            .focusable(true)
+            .cursor(rune::Cursor::Pointer)
+            .on_press(|s: &mut App| {
+                if s.scratch.remove(MORE_KEY).is_none() {
+                    s.scratch.insert(MORE_KEY.into(), String::new());
+                }
+            })
+            .child(icon(&ic::MORE, 18.0).color(t.muted)),
+    );
+    if open {
+        r = r.child(more_menu(app, more));
+    }
+    r
+}
+
+fn more_menu(app: &App, items: Vec<MoreItem>) -> El {
+    let t = &app.theme;
+    let mut list = col()
+        .key("lib-more-menu")
+        .w(220.0)
+        .padding(6.0)
+        .gap(1.0)
+        .radius(sz::R_CARD)
+        .fill(t.overlay.alpha(0.94))
+        .backdrop_blur(24.0)
+        .border(1.0, t.border)
+        .shadow(18.0, 48.0, t.shadow)
+        .role("menu")
+        .focus_group();
+    for item in items {
+        let run = item.run.clone();
+        let tone = if item.danger { t.error } else { t.text };
+        list = list.child(
+            row()
+                .key(format!("lib-more-{}", item.key))
+                .h(38.0)
+                .px(12.0)
+                .gap(12.0)
+                .center_y()
+                .radius(sz::R_SM)
+                .hover(t.hover)
+                .focus_highlight(t.hover)
+                .role("menuitem")
+                .label(item.label.as_str())
+                .cursor(rune::Cursor::Pointer)
+                .on_press_tx(move |s: &mut App, tx: &mut rune::Tx| {
+                    s.scratch.remove(MORE_KEY);
+                    run(s, tx);
+                })
+                .child(icon(item.glyph, 16.0).color(if item.danger { t.error } else { t.muted }))
+                .child(text(item.label).font(ty::BODY).color(tone).grow(1.0)),
+        );
+    }
+    list.anchored(MORE_KEY, rune::Side::Bottom, rune::Align::End, 6.0)
+        .transition(Transition::scale(0.94).combined(Transition::opacity()))
+        .modal(true, |s: &mut App| {
+            s.scratch.remove(MORE_KEY);
+        })
+}
+
 /// The room after a page's last row: clears the capsule player while something plays.
 pub(super) fn bottom_pad(app: &App) -> El {
     el().w_full().h(widgets::dock_inset(app))
@@ -720,8 +854,9 @@ const ART: f32 = 52.0;
 const LEAD_W: f32 = 24.0;
 const MORE_W: f32 = 32.0;
 const ROW_GAP: f32 = 14.0;
-/// The widest a list's rows get: past this, columns would drift apart on a wide window.
-pub(super) const LIST_MAX: f32 = 1100.0;
+/// The widest a list's rows get: past this, columns would drift apart on a wide window and a
+/// duration would sit far from its title. Lists read as one tight table at any window width.
+pub(super) const LIST_MAX: f32 = 880.0;
 
 /// How a list lays out its item.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -745,9 +880,21 @@ pub(super) struct ListCols {
     pub third: Option<f32>,
 }
 
+/// A mixed list has no data columns (kind and creator sit under the title), so it stops
+/// sooner: its durations stay within reach of their titles.
+pub(super) const MIXED_MAX: f32 = 720.0;
+
 /// The width a list's rows take inside `inner` (the page's width inside its padding).
 pub(super) fn list_width(inner: f32) -> f32 {
     inner.min(LIST_MAX)
+}
+
+/// [`list_width`] for a list laid out as `layout`.
+pub(super) fn list_width_for(inner: f32, layout: Layout) -> f32 {
+    match layout {
+        Layout::Table => list_width(inner),
+        Layout::Mixed => inner.min(MIXED_MAX),
+    }
 }
 
 /// `width`: the row's width (see [`list_width`]); `lead`: a leading slot (the queue's drag
@@ -760,8 +907,8 @@ pub(super) fn list_cols(width: f32, lead: bool, layout: Layout, has_third: bool)
         + MORE_W
         + ROW_GAP * 3.0;
     let table = layout == Layout::Table;
-    let artist = table && width >= 720.0;
-    let third = table && has_third && width >= 960.0;
+    let artist = table && width >= 600.0;
+    let third = table && has_third && width >= 840.0;
     let extra = ROW_GAP * (artist as u8 + third as u8) as f32;
     let rest = (width - fixed - extra).max(120.0);
     match (artist, third) {
@@ -980,7 +1127,7 @@ pub(super) fn list_header(app: &App, width: f32, lead: bool, third: Option<&str>
 /// column edge, then the ⋮. `width` is the list's inner width; rows stop at [`LIST_MAX`].
 pub(super) fn list_row(app: &App, m: &Media, key: &str, width: f32, opts: RowOpts) -> El {
     let t = &app.theme;
-    let width = list_width(width);
+    let width = list_width_for(width, opts.layout);
     let cols = list_cols(width, opts.lead.is_some(), opts.layout, opts.third);
     let playing = opts.tone == Tone::Now
         || app
@@ -1067,6 +1214,17 @@ pub(super) fn list_row(app: &App, m: &Media, key: &str, width: f32, opts: RowOpt
         .cursor(rune::Cursor::Pointer)
         .on_press(move |s: &mut App| widgets::open_menu(s, more_key.clone(), items.clone()))
         .child(icon(&ic::MORE, 16.0).color(t.muted));
+    // A hairline between rows ties a title to its columns across the table (not under the
+    // highlighted playing row).
+    if opts.tone != Tone::Now {
+        r = r.child(
+            el().key(format!("{key}-sep"))
+                .pin(Some(10.0), None, Some(10.0), Some(0.0))
+                .h(1.0)
+                .fill(t.hairline.alpha(0.6))
+                .inert(),
+        );
+    }
     // The spare width (rounding) goes before the duration, so durations sit at the edge.
     r.child(el().grow(1.0))
         .child(
@@ -1255,39 +1413,28 @@ fn filterable(app: &App, tab: LibraryTab) -> bool {
 }
 
 pub fn view(app: &App, cx: &mut Cx<App>, tab: LibraryTab) -> El {
-    let t = &app.theme;
-    // The heading row: the title with its count, the page's own filter, then its actions. The
-    // top bar's field stays a catalog search on every page.
-    let mut heading = row()
-        .gap(12.0)
-        .items_end()
-        .child(text(title(tab)).font(ty::H1).color(t.text));
-    if let Some(n) = page_count(app, tab) {
-        heading = heading.child(
-            text(n)
-                .key("lib-count")
-                .font(ty::SMALL)
-                .color(t.muted)
-                .pb(6.0),
-        );
-    }
-    let mut header = row()
+    // Row 1, the same on every Library page: title and count; sort, filter and "…" on the right.
+    // The top bar's field stays a catalog search on every page.
+    let filter = (filterable(app, tab) || !app.page_filter.is_empty()).then(|| {
+        let hint = app.page_scope().map_or("Filter", |p| p.hint);
+        page_filter_field(app, hint)
+    });
+    let mut header = col()
         .w_full()
         .px(sz::PAGE_PAD)
         .pt(sz::TOPBAR + 24.0)
         .pb(12.0)
-        .gap(16.0)
-        .center_y()
-        .child(heading)
-        .child(el().grow(1.0));
-    if let Some(sort) = sort_for_page(app, tab) {
-        header = header.child(sort);
+        .child(page_header(
+            app,
+            title(tab),
+            page_count(app, tab),
+            sort_for_page(app, tab),
+            filter,
+            page_actions(app, tab),
+        ));
+    if let Some(confirm) = confirm_row(app, tab) {
+        header = header.child(confirm);
     }
-    if filterable(app, tab) || !app.page_filter.is_empty() {
-        let hint = app.page_scope().map_or("Filter", |p| p.hint);
-        header = header.child(page_filter_field(app, hint));
-    }
-    header = header.child(toolbar(app, tab));
     let inner = cx.layout_size("lib-scroll").map(|s| s[0]).unwrap_or(1180.0) - sz::PAGE_PAD * 2.0;
     let body = match tab {
         LibraryTab::Saved => saved_body(app, cx),
@@ -1353,7 +1500,15 @@ fn page_count(app: &App, tab: LibraryTab) -> Option<String> {
 /// order, minus collections (an album or channel opens; it isn't one track).
 pub(super) fn page_playable(app: &App, tab: LibraryTab) -> Vec<Media> {
     let items = match tab {
-        LibraryTab::Saved => saved_items(app),
+        // All, across kinds, is shelves: each playable shelf has its own Play, so nothing plays
+        // in an order the page doesn't show. The header plays one kind's list, as listed.
+        LibraryTab::Saved => {
+            let items = saved_items(app);
+            if kinds_in(&items).len() > 1 {
+                return Vec::new();
+            }
+            items
+        }
         LibraryTab::History => {
             let kind = effective_kind(app, &app.library.history);
             app.library
@@ -1381,21 +1536,30 @@ fn saved_items(app: &App) -> Vec<Media> {
     items
 }
 
-/// The row under a Library title, as on an album page: Play and Shuffle (when the page has
-/// tracks), the kind chips, and the sort on the right.
+/// Row 2 under a Library title: the kind chips from the content edge, and Play / Shuffle pinned
+/// right, so the chips never move when Play appears or goes.
 fn action_row(app: &App, tab: LibraryTab) -> Option<El> {
     let t = &app.theme;
+    let chips = match tab {
+        LibraryTab::Saved => kind_chips(app, &app.library.saved),
+        LibraryTab::History => kind_chips(app, &app.library.history),
+        _ => None,
+    };
+    let playable = page_playable(app, tab);
+    if chips.is_none() && playable.is_empty() {
+        return None;
+    }
     let mut r = row()
         .key("lib-actions")
         .w_full()
+        .h(40.0)
         .px(sz::PAGE_PAD)
-        .pb(12.0)
+        .mb(12.0)
         .gap(10.0)
-        .center_y();
-    let mut any = false;
-    let playable = page_playable(app, tab);
+        .center_y()
+        .child(chips.unwrap_or_else(el))
+        .child(el().grow(1.0));
     if !playable.is_empty() {
-        any = true;
         let label = if app.library.kind == KindFilter::Songs && tab == LibraryTab::Saved {
             "Play all"
         } else {
@@ -1403,30 +1567,18 @@ fn action_row(app: &App, tab: LibraryTab) -> Option<El> {
         };
         r = r
             .child(
+                button(t, "Shuffle", Some(&ic::SHUFFLE), Kind::Secondary)
+                    .key("lib-shuffle")
+                    .on_press(move |s: &mut App| play_page(s, tab, true)),
+            )
+            .child(
                 crate::ui::browse::play_button(app)
                     .key("lib-play")
                     .label(label)
                     .on_press(move |s: &mut App| play_page(s, tab, false)),
-            )
-            .child(
-                button(t, "Shuffle", Some(&ic::SHUFFLE), Kind::Secondary)
-                    .key("lib-shuffle")
-                    .on_press(move |s: &mut App| play_page(s, tab, true)),
             );
     }
-    let chips = match tab {
-        LibraryTab::Saved => kind_chips(app, &app.library.saved),
-        LibraryTab::History => kind_chips(app, &app.library.history),
-        _ => None,
-    };
-    if let Some(c) = chips {
-        if any {
-            r = r.child(el().w(1.0).h(24.0).fill(t.hairline));
-        }
-        any = true;
-        r = r.child(c);
-    }
-    any.then_some(r)
+    Some(r)
 }
 
 /// The header's sort control, on pages with an order to choose and more than one item.
@@ -1525,36 +1677,52 @@ fn scroll_page(app: &App) -> El {
         .on_scroll_offset(crate::ui::topbar::track(app))
 }
 
-fn toolbar(app: &App, tab: LibraryTab) -> El {
-    let t = &app.theme;
-    let mut bar = row().gap(10.0).center_y();
+/// The page's own actions, in its "…" overflow. The queue's Clear sits on "Next in queue", the
+/// section it empties, not here.
+fn page_actions(app: &App, tab: LibraryTab) -> Vec<MoreItem> {
     match tab {
-        LibraryTab::History => {
-            if app.library.confirm_clear {
-                bar = bar
-                    .child(
-                        text("Clear everything you played?")
-                            .font(ty::BODY_STRONG)
-                            .color(t.text),
-                    )
-                    .child(
-                        button(t, "Clear", Some(&ic::TRASH), Kind::Danger).on_press(clear_history),
-                    )
-                    .child(
-                        button(t, "Cancel", None, Kind::Ghost)
-                            .on_press(|s: &mut App| s.library.confirm_clear = false),
-                    );
-            } else if !app.library.history.is_empty() {
-                bar = bar.child(
-                    button(t, "Clear", Some(&ic::TRASH), Kind::Secondary)
-                        .on_press(|s: &mut App| s.library.confirm_clear = true),
-                );
-            }
-        }
-        // The queue's Clear sits on "Next in queue", the section it empties.
-        LibraryTab::Queue | LibraryTab::Saved | LibraryTab::Playlists | LibraryTab::Following => {}
+        LibraryTab::History if !app.library.history.is_empty() => vec![MoreItem {
+            key: "clear-history",
+            glyph: &ic::TRASH,
+            label: "Clear history…".into(),
+            danger: true,
+            run: Rc::new(|s: &mut App, _| s.library.confirm_clear = true),
+        }],
+        _ => Vec::new(),
     }
-    bar
+}
+
+/// A destructive overflow action's confirmation, as a strip under the header row.
+fn confirm_row(app: &App, tab: LibraryTab) -> Option<El> {
+    let t = &app.theme;
+    (tab == LibraryTab::History && app.library.confirm_clear).then(|| {
+        row()
+            .key("lib-confirm")
+            .w_full()
+            .mt(12.0)
+            .px(16.0)
+            .py(10.0)
+            .gap(12.0)
+            .center_y()
+            .radius(sz::R_MD)
+            .fill(t.raised)
+            .child(icon(&ic::TRASH, 16.0).color(t.error))
+            .child(
+                text("Clear everything you played? This can't be undone.")
+                    .font(ty::BODY_STRONG)
+                    .color(t.text)
+                    .grow(1.0),
+            )
+            .child(
+                button(t, "Cancel", None, Kind::Ghost)
+                    .on_press(|s: &mut App| s.library.confirm_clear = false),
+            )
+            .child(
+                button(t, "Clear history", Some(&ic::TRASH), Kind::Danger)
+                    .key("lib-confirm-clear")
+                    .on_press(clear_history),
+            )
+    })
 }
 
 fn clear_history(app: &mut App) {
@@ -1618,8 +1786,11 @@ fn tile_width(shape: Shape, inner: f32) -> f32 {
     grid_fit(inner.max(1.0), min).1
 }
 
-/// One kind's heading on the All view: its name, the count, and Show all (picks its chip).
-fn shelf_heading(t: &crate::theme::Theme, k: KindFilter, n: usize, more: bool) -> El {
+/// One kind's heading on the All view: its name, the count, Play (a shelf of tracks plays
+/// itself, in the order it shows) and Show all (picks its chip).
+fn shelf_heading(app: &App, k: KindFilter, group: &[Media], more: bool) -> El {
+    let t = &app.theme;
+    let n = group.len();
     let mut r = row()
         .w_full()
         .px(sz::PAGE_PAD)
@@ -1628,6 +1799,25 @@ fn shelf_heading(t: &crate::theme::Theme, k: KindFilter, n: usize, more: bool) -
         .child(text(k.label()).font(ty::H2).color(t.text))
         .child(text(n.to_string()).font(ty::SMALL).color(t.muted))
         .child(el().grow(1.0));
+    let tracks: Vec<Media> = group.iter().filter(|m| !m.collection()).cloned().collect();
+    if !tracks.is_empty() {
+        r = r.child(
+            button(t, "Play", Some(&ic::PLAY), Kind::Secondary)
+                .key(format!("saved-play-{}", k.label().to_lowercase()))
+                .label(format!("Play {}", k.label().to_lowercase()))
+                .on_press(move |s: &mut App| {
+                    crate::player::actions::play_all(
+                        s,
+                        Tab::Home,
+                        vidcue_core::BrowseRequest::SavedMedia {
+                            query: String::new(),
+                        },
+                        &tracks,
+                        false,
+                    )
+                }),
+        );
+    }
     if more {
         r = r.child(
             button(t, "Show all", None, Kind::Ghost)
@@ -1641,7 +1831,6 @@ fn shelf_heading(t: &crate::theme::Theme, k: KindFilter, n: usize, more: bool) -
 /// Saved, All: one shelf per kind (songs as a short list), each with its count and Show all,
 /// so every kind is in reach without scrolling past the others.
 fn saved_shelves(app: &App, items: &[Media], inner: f32) -> El {
-    let t = &app.theme;
     let list = Rc::new(items.to_vec());
     let mut page = col().w_full().pt(4.0).gap(30.0);
     for k in kinds_in(items) {
@@ -1654,7 +1843,7 @@ fn saved_shelves(app: &App, items: &[Media], inner: f32) -> El {
         let mut shelf = col().w_full().gap(12.0);
         if k == KindFilter::Songs {
             shelf = shelf
-                .child(shelf_heading(t, k, n, n > SHELF_SONGS))
+                .child(shelf_heading(app, k, &group, n > SHELF_SONGS))
                 .child(list_rows(
                     app,
                     &group[..n.min(SHELF_SONGS)],
@@ -1684,7 +1873,7 @@ fn saved_shelves(app: &App, items: &[Media], inner: f32) -> El {
             };
             strip = strip.child(tile);
         }
-        shelf = shelf.child(shelf_heading(t, k, n, n > fits)).child(
+        shelf = shelf.child(shelf_heading(app, k, &group, n > fits)).child(
             el().key(format!("saved-shelf-{}", k.label().to_lowercase()))
                 .w_full()
                 .scroll_x()
@@ -2084,25 +2273,26 @@ mod tests {
 
     #[test]
     fn list_columns_drop_album_then_artist_as_the_list_narrows() {
-        let wide = list_cols(1100.0, false, Layout::Table, true);
+        // A list at its widest (LIST_MAX) carries all three columns.
+        let wide = list_cols(LIST_MAX, false, Layout::Table, true);
         assert!(wide.artist.is_some() && wide.third.is_some());
-        let mid = list_cols(800.0, true, Layout::Table, true);
+        let mid = list_cols(760.0, true, Layout::Table, true);
         assert!(mid.artist.is_some() && mid.third.is_none());
-        let narrow = list_cols(600.0, false, Layout::Table, true);
+        let narrow = list_cols(560.0, false, Layout::Table, true);
         assert!(narrow.artist.is_none() && narrow.third.is_none());
         assert!(
             wide.title > wide.artist.unwrap() && wide.artist > wide.third,
             "Title, then Artist, then plays: 45 / 25 / 20"
         );
         // A mixed list has the title column only: kind and creator sit under the title.
-        let mixed = list_cols(1100.0, false, Layout::Mixed, true);
+        let mixed = list_cols(LIST_MAX, false, Layout::Mixed, true);
         assert!(mixed.artist.is_none() && mixed.third.is_none());
         // Rows stop at LIST_MAX, so a wide window can't drift the columns apart.
         assert_eq!(list_width(1800.0), LIST_MAX);
         // No counts anywhere: no third column, the title and artist take its room.
-        let bare = list_cols(1100.0, false, Layout::Table, false);
+        let bare = list_cols(LIST_MAX, false, Layout::Table, false);
         assert!(bare.third.is_none() && bare.title > wide.title);
-        assert_eq!(list_width(900.0), 900.0);
+        assert_eq!(list_width(700.0), 700.0);
     }
 
     #[test]

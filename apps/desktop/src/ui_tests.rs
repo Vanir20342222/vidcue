@@ -510,42 +510,132 @@ fn now_playing_panel_collapses_and_the_chevron_closes_the_player() {
 #[test]
 fn video_up_next_column_collapses_to_give_the_video_the_width() {
     let mut rt = runtime(Some("watch"));
-    let hide = rt.find("np-hide").expect("the column's hide button");
+    let narrow_stage = rect_of(&rt, "stage");
+    let control = rect_of(&rt, "watch-up-next");
     click(&mut rt, "np-hide");
     assert!(rt.state.player.side_hidden);
     assert!(rt.find("np-panel").is_none());
-    assert_eq!(
-        rt.find("watch-show-side"),
-        Some(hide),
-        "the button that brings the column back sits where its hide button was"
+    // No lone icon left in an empty column: the video recentres across the whole width and
+    // the labelled "Up next" control stays in the actions row.
+    assert!(rt.find("watch-side").is_none());
+    let wide_stage = rect_of(&rt, "stage");
+    assert!(
+        wide_stage[2] > narrow_stage[2],
+        "the video takes the freed width"
     );
-    click(&mut rt, "watch-show-side");
-    assert!(!rt.state.player.side_hidden);
+    let page = rect_of(&rt, "watch-page");
+    let mid = wide_stage[0] + wide_stage[2] / 2.0;
+    assert!(
+        (mid - (page[0] + page[2] / 2.0)).abs() < 2.0,
+        "the video recentres across the page"
+    );
+    assert_eq!(rect_of(&rt, "watch-up-next")[3], control[3]);
+    click(&mut rt, "watch-up-next");
+    assert!(
+        !rt.state.player.side_hidden,
+        "the same control brings it back"
+    );
+    assert!(rt.find("np-panel").is_some());
 }
 
 #[test]
 fn theatre_mode_keeps_the_title_in_view_and_opens_up_next_as_a_sheet() {
     let mut rt = runtime(Some("watch"));
-    let column_toggle = rect_of(&rt, "np-hide");
     rt.update(|s, _| s.player.theater = true);
     settle(&mut rt);
-    // Up next's control stays where the column's own toggle was.
-    let rail = rect_of(&rt, "watch-show-side");
-    assert_eq!(
-        [rail[0], rail[1]],
-        [column_toggle[0], column_toggle[1]],
-        "the Up next control keeps its spot in theatre mode"
-    );
-    assert!(rt.find("watch-follow").is_some_and(|_| {
-        let r = rect_of(&rt, "watch-follow");
-        r[1] + r[3] <= SIZE.1
-    }));
-    click(&mut rt, "watch-show-side");
+    // Theatre is its own layout: a black band across the whole page holds the video.
+    let band = rect_of(&rt, "watch-band");
+    let page = rect_of(&rt, "watch-page");
+    assert_eq!(band[2], page[2], "the band spans the content width");
+    for key in ["watch-follow", "watch-up-next"] {
+        let r = rect_of(&rt, key);
+        assert!(r[1] + r[3] <= SIZE.1, "{key} stays in the first view");
+    }
+    click(&mut rt, "watch-up-next");
     assert!(rt.state.player.side_drawer, "it opens the sheet");
     assert!(rt.find("watch-sheet").is_some());
     click(&mut rt, "np-sheet-close");
     assert!(!rt.state.player.side_drawer);
     assert!(rt.find("watch-sheet").is_none());
+}
+
+#[test]
+fn queue_shows_a_deliberate_repeat_of_the_playing_item() {
+    let mut rt = runtime(Some("song-queue"));
+    let now = rt.state.player.now.clone().unwrap();
+    // While the playing item has not committed, its own queue entry stays hidden.
+    rt.update(|s, _| {
+        if let Some(n) = &mut s.player.now {
+            n.committed = false;
+        }
+        s.player.queue.insert(0, now.media.clone());
+    });
+    settle(&mut rt);
+    assert!(
+        !rt.state
+            .player
+            .visible_queue()
+            .iter()
+            .any(|(_, m)| m.url == now.media.url),
+        "the pending entry is the playing item itself"
+    );
+    // Once it plays, adding it again is a deliberate repeat and is listed.
+    rt.update(|s, _| {
+        s.player.queue.remove(0);
+        if let Some(n) = &mut s.player.now {
+            n.committed = true;
+        }
+        s.player.queue.push(now.media.clone());
+    });
+    settle(&mut rt);
+    let shown = rt.state.player.visible_queue();
+    assert_eq!(
+        shown.last().map(|(_, m)| m.url.as_str()),
+        Some(now.media.url.as_str())
+    );
+    let (index, _) = shown.last().copied().unwrap();
+    assert!(rt.find(&format!("q-{index}")).is_some(), "Up next lists it");
+}
+
+#[test]
+fn a_failed_song_offers_try_again_in_the_capsule_and_the_compact_player() {
+    // The offline test engine can't resolve, so a retry fails again with its own message:
+    // that new message is the evidence the retry ran, in place, without leaving the page.
+    let failed = |rt: &Runtime<App>| rt.state.player.now.as_ref().and_then(|n| n.error.clone());
+    let mut rt = runtime(Some("dock-error"));
+    let route = rt.state.route.clone();
+    assert!(
+        rt.find("dock-error").is_some(),
+        "the capsule says it failed"
+    );
+    let before = failed(&rt);
+    click(&mut rt, "dock-retry");
+    assert_ne!(failed(&rt), before, "Try again retried the song");
+    assert_eq!(
+        rt.state.route, route,
+        "and left the page being browsed alone"
+    );
+
+    let mut a = App::offline_for_tests();
+    app::setup(&mut a, std::sync::Arc::new(|| {}));
+    let (_, f) = crate::scenes::SCENES
+        .iter()
+        .find(|(n, _)| *n == "song-sheet-error")
+        .expect("scene exists");
+    f(&mut a);
+    let mut rt = Runtime::new(a, crate::ui::view, (900.0, 700.0), Env::new(true, 1.0));
+    rt.poll = Some(app::poll);
+    rt.frame(0.0);
+    settle(&mut rt);
+    assert!(rt.find("np-sheet").is_some(), "the Up next sheet is open");
+    assert!(
+        rt.find("mini-error").is_some(),
+        "the compact player says it failed"
+    );
+    let before = failed(&rt);
+    click(&mut rt, "mini-retry");
+    assert_ne!(failed(&rt), before, "Try again retried the song");
+    assert!(rt.find("np-sheet").is_some(), "the sheet stays open");
 }
 
 /// The rect of the visible element keyed `key`.
@@ -743,10 +833,83 @@ fn back_and_forward_restore_each_search_query_and_pages_filter_themselves() {
         r => panic!("not a results page: {r:?}"),
     }
     assert_eq!(rt.state.search.text, "modular synth", "still in the field");
+    // Edited words win: the chip reruns what the field shows now, not the first query.
+    rt.update(|s, _| s.search.replace_text("synth pads"));
+    rt.update(|s, tx| {
+        s.run_menu(
+            crate::app::MenuAction::SearchScope(crate::app::SearchScope::Catalog(Tab::Radio)),
+            tx,
+        )
+    });
+    settle(&mut rt);
+    match &rt.state.route {
+        Route::Feed(f) => {
+            assert_eq!(f.tab, Tab::Radio, "the results move to Radio");
+            assert_eq!(
+                crate::ui::search_view::query_of(f).as_deref(),
+                Some("synth pads"),
+                "with the edited words, not the submitted ones"
+            );
+        }
+        r => panic!("not a results page: {r:?}"),
+    }
+    // Back restores the words and the scope chip together.
     click(&mut rt, "nav-back");
+    assert_eq!(rt.state.search.text, "modular synth");
+    assert_eq!(
+        rt.state.search_scope(),
+        crate::app::SearchScope::Catalog(Tab::Music),
+        "the chip comes back with the query"
+    );
+    click(&mut rt, "nav-back");
+    assert_eq!(
+        rt.state.search_scope(),
+        crate::app::SearchScope::Catalog(Tab::Home)
+    );
     click(&mut rt, "nav-back");
     click(&mut rt, "nav-back");
     assert_eq!(rt.state.search.text, "", "Home itself has no query");
+
+    // Movies follows the same model: its results are a page, the field shows their words,
+    // and Back brings both the words and the Movies scope back.
+    let mut rt = runtime(Some("movies"));
+    assert_eq!(rt.state.search_scope(), crate::app::SearchScope::Movies);
+    rt.state.search_submit("night");
+    settle(&mut rt);
+    assert_eq!(rt.state.route, Route::MovieSearch("night".into()));
+    assert_eq!(
+        rt.state.search.text, "night",
+        "the field shows the movie query"
+    );
+    rt.update(|s, _| s.search.replace_text("heat"));
+    rt.update(|s, tx| {
+        s.run_menu(
+            crate::app::MenuAction::SearchScope(crate::app::SearchScope::Catalog(Tab::Home)),
+            tx,
+        )
+    });
+    settle(&mut rt);
+    assert!(
+        matches!(&rt.state.route, Route::Feed(f)
+            if crate::ui::search_view::query_of(f).as_deref() == Some("heat")),
+        "the edited words move to Videos"
+    );
+    click(&mut rt, "nav-back");
+    assert_eq!(rt.state.route, Route::MovieSearch("night".into()));
+    assert_eq!(rt.state.search.text, "night");
+    assert_eq!(rt.state.search_scope(), crate::app::SearchScope::Movies);
+    click(&mut rt, "nav-back");
+    assert_eq!(rt.state.route, Route::Movies);
+    assert_eq!(rt.state.search.text, "", "browsing Movies has no query");
+    assert!(
+        !crate::movies::search_active(&rt.state),
+        "nor stale results"
+    );
+    let rt = runtime(Some("movies-search"));
+    assert_eq!(
+        rt.state.search.text, "night",
+        "the movies-search scene fills the field"
+    );
 
     // Library pages filter with their own field; the top bar stays a catalog search, and a
     // filter stays with its page.

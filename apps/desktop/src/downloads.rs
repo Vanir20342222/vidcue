@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use rune::{Color, Cx, El, ScrollSpec, Transition, Tx, col, el, icon, row, spacer, text};
+use rune::{Color, Cx, El, ScrollSpec, Transition, Tx, col, el, icon, row, text};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -17,7 +17,7 @@ use crate::backend::{Backend, op};
 use crate::icons as ic;
 use crate::images::{Size, thumb_url};
 use crate::theme::{sz, ty};
-use crate::ui::widgets::{self, Kind, button};
+use crate::ui::widgets;
 
 pub struct Downloads {
     pub queue: DownloadQueue,
@@ -391,27 +391,28 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
         c.download.directory.clone()
     };
     let open_dir = dir.clone();
-    let head = row()
-        .w_full()
-        .gap(16.0)
-        .center_y()
-        .child(widgets::page_title(t, "Downloads", None))
-        .child(spacer());
+    // The Library header: title and count; filter and "…" (Open folder) on the right.
     let filterable = !app.downloads.queue.jobs.is_empty() || !app.page_filter.is_empty();
-    let head = if filterable {
-        head.child(crate::ui::library::page_filter_field(
-            app,
-            "Filter downloads",
-        ))
-    } else {
-        head
-    };
-    let head = head.child(
-        button(t, "Open folder", Some(&ic::FOLDER), Kind::Ghost).on_press_tx(
-            move |_: &mut App, tx: &mut Tx| {
-                open_folder(tx, &open_dir);
-            },
-        ),
+    let n = app.downloads.queue.jobs.len();
+    let head = crate::ui::library::page_header(
+        app,
+        "Downloads",
+        (n > 0).then(|| {
+            if n == 1 {
+                "1 item".into()
+            } else {
+                format!("{n} items")
+            }
+        }),
+        None,
+        filterable.then(|| crate::ui::library::page_filter_field(app, "Filter downloads")),
+        vec![crate::ui::library::MoreItem {
+            key: "open-folder",
+            glyph: &ic::FOLDER,
+            label: "Open downloads folder".into(),
+            danger: false,
+            run: std::rc::Rc::new(move |_: &mut App, tx: &mut Tx| open_folder(tx, &open_dir)),
+        }],
     );
     let shown = |j: &&Job| app.page_match([j.media.title.as_str(), j.media.creator.as_str()]);
     let jobs = &app.downloads.queue.jobs;

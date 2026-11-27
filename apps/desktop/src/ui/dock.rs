@@ -102,6 +102,28 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
             t.error,
         ));
     }
+    // A failed item says so under its title with an inline retry (the full player's), so
+    // recovering never leaves the page being browsed.
+    let second = if now.error.is_some() {
+        row()
+            .key("dock-error")
+            .gap(6.0)
+            .center_y()
+            .child(icon(&ic::WARNING, 13.0).color(t.error))
+            .child(text("Couldn't play").font(ty::SMALL).color(t.muted))
+            .child(text("·").font(ty::SMALL).color(t.faint))
+            .child(
+                text("Try again")
+                    .key("dock-retry")
+                    .font(ty::SMALL_STRONG)
+                    .color(t.accent)
+                    .role("button")
+                    .cursor(rune::Cursor::Pointer)
+                    .on_press_tx(crate::ui::music::retry),
+            )
+    } else {
+        row().child(text(sub).font(ty::SMALL).color(t.muted).truncate())
+    };
     let words = col()
         .key("dock-words")
         .gap(2.0)
@@ -112,7 +134,7 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
         .cursor(rune::Cursor::Pointer)
         .on_press(|s: &mut App| s.go(Route::Watch))
         .child(title_row)
-        .child(text(sub).font(ty::SMALL).color(t.muted).truncate());
+        .child(second);
 
     let playing = !p.snap.paused && p.snap.loaded;
     let play = el()

@@ -221,15 +221,18 @@ pub fn shelf_row(app: &App, route: &FeedRoute, shelf: &Shelf, index: usize, widt
         .pb(30.0)
         .gap(14.0)
         .child(heading(app, route, shelf, &scroll_key, step))
+        // One edge rule for every carousel: the strip clips at the content edge (the same
+        // gutter as headings, the hero and the grid). The arrows page it; nothing peeks past.
         .child(
-            el().key(scroll_key)
-                .w_full()
-                .scroll_x()
-                .scroll_edge_fade(sz::PAGE_PAD)
-                .on_scroll_offset(move |at: ScrollPos| {
-                    live.set(at.offset[0]);
-                })
-                .child(strip),
+            el().w_full().px(sz::PAGE_PAD).child(
+                el().key(scroll_key)
+                    .w_full()
+                    .scroll_x()
+                    .on_scroll_offset(move |at: ScrollPos| {
+                        live.set(at.offset[0]);
+                    })
+                    .child(strip),
+            ),
         )
 }
 
@@ -260,7 +263,7 @@ fn carousel(
     inner: f32,
 ) -> (El, f32) {
     let w = card_width(route.tab, &shelf.items, inner);
-    let mut strip = row().px(sz::PAGE_PAD).gap(GAP).items_start();
+    let mut strip = row().gap(GAP).items_start();
     for (i, m) in shelf.items.iter().enumerate() {
         let cx = CardCtx {
             key: format!("shelf-{index}-card-{i}"),
@@ -288,8 +291,8 @@ fn quick_picks(
     } else {
         1.0
     };
-    let col_w = ((inner - 24.0 * (cols_visible - 1.0)) / (cols_visible + 0.15)).floor();
-    let mut strip = row().px(sz::PAGE_PAD).gap(24.0).items_start();
+    let col_w = ((inner - 24.0 * (cols_visible - 1.0)) / cols_visible).floor();
+    let mut strip = row().gap(24.0).items_start();
     for (c, chunk) in shelf.items.chunks(PICK_ROWS).enumerate() {
         let mut column = col().w(col_w).gap(2.0);
         for (r, m) in chunk.iter().enumerate() {
@@ -341,9 +344,9 @@ pub fn skeleton_shelf(app: &App, index: usize, width: f32, songs: bool) -> El {
         } else {
             1.0
         };
-        let col_w = ((inner - 24.0 * (cols - 1.0)) / (cols + 0.15)).floor();
-        let mut r = row().px(sz::PAGE_PAD).gap(24.0).items_start();
-        for c in 0..(cols as usize + 1) {
+        let col_w = ((inner - 24.0 * (cols - 1.0)) / cols).floor();
+        let mut r = row().gap(24.0).items_start();
+        for c in 0..cols as usize {
             let mut column = col().w(col_w).gap(2.0);
             for k in 0..PICK_ROWS {
                 let w1 = 120.0 + ((c * 7 + k * 3) % 5) as f32 * 22.0;
@@ -370,19 +373,21 @@ pub fn skeleton_shelf(app: &App, index: usize, width: f32, songs: bool) -> El {
         r
     } else {
         let w = card_width(Tab::Music, &[], inner);
-        let n = ((inner + GAP) / (w + GAP)).ceil() as usize + 1;
+        let n = ((inner + GAP) / (w + GAP)).floor().max(1.0) as usize;
         row()
-            .px(sz::PAGE_PAD)
             .gap(GAP)
             .items_start()
             .children((0..n).map(|i| widgets::skeleton_card(t, w, index * 8 + i, true)))
     };
-    col().w_full().pb(30.0).gap(14.0).child(head).child(
-        el().w_full()
-            .scroll_x()
-            .scroll_edge_fade(sz::PAGE_PAD)
-            .child(strip),
-    )
+    col()
+        .w_full()
+        .pb(30.0)
+        .gap(14.0)
+        .child(head)
+        .child(widgets::edge_strip(
+            format!("shelf-skeleton-{index}"),
+            strip,
+        ))
 }
 
 /// The opened shelf's heading, with a way back to all shelves.

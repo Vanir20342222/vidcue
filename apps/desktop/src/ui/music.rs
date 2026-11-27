@@ -59,7 +59,7 @@ pub fn stage(app: &App, cx: &mut Cx<App>, w: f32, h: f32) -> El {
         Style::Orbit => visuals::orbit(app, now, s, playing),
     };
     let visual = el().key("music-visual").child(visual);
-    let info = info_block(app, now, info_w, full, None, lyrics_toggle(app));
+    let info = info_block(app, now, info_w, full, None, lyrics_toggle(app), false);
     let content = if side_by_side {
         row().center_y().gap(pad * 1.6).child(visual).child(info)
     } else {
@@ -142,13 +142,27 @@ pub(crate) fn backdrop(app: &App, now: &Now, w: f32, h: f32) -> El {
 }
 
 /// Title, status, seek bar, transport and volume.
-fn info_block(app: &App, now: &Now, w: f32, full: bool, actions: Option<El>, tail: El) -> El {
+/// `split` says whether Now Playing's panel is a column (wide) or a sheet (narrow), for its
+/// Up next control.
+fn info_block(
+    app: &App,
+    now: &Now,
+    w: f32,
+    full: bool,
+    actions: Option<El>,
+    tail: El,
+    split: bool,
+) -> El {
     let t = &app.theme;
     let p = &app.player;
     let radio = matches!(now.source, Source::Radio);
     let live = radio || now.live;
     let white = Color::WHITE;
-    let title_font = if full { ty::DISPLAY } else { ty::H1 };
+    // Now Playing's hero (it passes `actions`) is a fixed-height block: a one-line display
+    // title, status folded into the seek bar's time row, and volume and Up next sharing the
+    // transport row, so the cover can take the height.
+    let np = actions.is_some();
+    let title_font = if full || np { ty::DISPLAY } else { ty::H1 };
     let subtitle = if radio {
         p.snap
             .title
@@ -163,7 +177,7 @@ fn info_block(app: &App, now: &Now, w: f32, full: bool, actions: Option<El>, tai
         text(&now.media.title)
             .font(title_font)
             .color(white)
-            .max_lines(2)
+            .max_lines(if np { 1 } else { 2 })
             .selectable(true),
     );
     if !subtitle.is_empty() {
@@ -223,22 +237,47 @@ fn info_block(app: &App, now: &Now, w: f32, full: bool, actions: Option<El>, tai
                         .font(ty::SMALL)
                         .color(white.alpha(0.75))
                         .wrap()
-                        .max_lines(4),
+                        .max_lines(if np { 2 } else { 4 }),
                 )
                 .child(
-                    widgets::button(t, "Try again", Some(&ic::REFRESH), Kind::Glass).on_press_tx(
-                        |s: &mut App, tx: &mut Tx| {
-                            if let Some(n) = &mut s.player.now {
-                                n.error = None;
-                                n.renewed = false;
-                            }
-                            session::retry(s, tx)
-                        },
-                    ),
+                    widgets::button(t, "Try again", Some(&ic::REFRESH), Kind::Glass)
+                        .key("music-retry")
+                        .on_press_tx(retry),
                 ),
         );
     }
     let busy = now.resolving || (!p.snap.loaded && p.unavailable.is_none()) || p.snap.buffering;
+    if np {
+        let status: Option<El> = if busy {
+            let mut r = row()
+                .gap(8.0)
+                .center_y()
+                .child(super::watch_controls::spinner(t.accent).size(14.0, 14.0));
+            if !now.resolving {
+                r = r.child(
+                    text("Buffering…")
+                        .font(ty::SMALL_STRONG)
+                        .color(white.alpha(0.85)),
+                );
+            }
+            Some(r)
+        } else {
+            p.unavailable.as_ref().filter(|_| !app.offline()).map(|u| {
+                text(u)
+                    .font(ty::SMALL)
+                    .color(white.alpha(0.75))
+                    .max_lines(1)
+            })
+        };
+        if live {
+            if let Some(st) = status {
+                c = c.child(st);
+            }
+        } else {
+            c = c.child(seek_bar_with(app, w, status));
+        }
+        return c.child(np_transport(app, w, live, split));
+    }
     if busy {
         let mut status = row()
             .gap(12.0)
@@ -363,6 +402,132 @@ fn info_block(app: &App, now: &Now, w: f32, full: bool, actions: Option<El>, tai
     )
 }
 
+/// Retries the failed item at the same place: the full player's, the compact player's and the
+/// capsule's "Try again".
+pub fn retry(s: &mut App, tx: &mut Tx) {
+    if let Some(n) = &mut s.player.now {
+        n.error = None;
+        n.renewed = false;
+    }
+    session::retry(s, tx)
+}
+
+/// Width of the transport's middle: shuffle, previous, play, next, repeat.
+const NP_CENTER_W: f32 = 40.0 + 46.0 + 68.0 + 46.0 + 40.0 + 4.0 * 12.0;
+
+/// Now Playing's transport row: volume on the left, shuffle · previous · play · next · repeat
+/// centred on the block, the labelled Up next control on the right.
+fn np_transport(app: &App, w: f32, live: bool, split: bool) -> El {
+    let t = &app.theme;
+    let p = &app.player;
+    let white = Color::WHITE;
+    let zone = ((w - NP_CENTER_W) / 2.0).max(0.0).floor();
+    let flag = |glyph: &'static rune::Icon, label: &str, on: bool| {
+        widgets::overlay_button(glyph, label, 40.0)
+            .role("switch")
+            .checked(on)
+            .opacity(if on { 1.0 } else { 0.55 })
+            .fill(if on {
+                white.alpha(0.16)
+            } else {
+                Color::TRANSPARENT
+            })
+    };
+    let (rglyph, rlabel) = match p.repeat {
+        Repeat::One => (&ic::REPEAT_ONE, "Repeat one"),
+        Repeat::All => (&ic::REPEAT, "Repeat all"),
+        Repeat::Off => (&ic::REPEAT, "Repeat off"),
+    };
+    let play = el()
+        .key("music-play")
+        .size(68.0, 68.0)
+        .radius(34.0)
+        .center()
+        .fill(white)
+        .press_scale(0.92)
+        .hover(Color::WHITE.mix(t.accent, 0.12))
+        .cursor(rune::Cursor::Pointer)
+        .role("button")
+        .label(if p.snap.paused {
+            "Play (k)"
+        } else {
+            "Pause (k)"
+        })
+        .shadow(6.0, 18.0, rune::Color::BLACK.alpha(0.35))
+        .child(
+            icon(
+                if p.snap.paused || p.snap.eof {
+                    &ic::PLAY
+                } else {
+                    &ic::PAUSE
+                },
+                30.0,
+            )
+            .color(Color::BLACK),
+        )
+        .on_press(|s: &mut App| s.player.toggle_pause());
+    let slot = |e: El| el().w(40.0).h(40.0).center().child(e);
+    let center = row()
+        .w(NP_CENTER_W)
+        .gap(12.0)
+        .center_y()
+        .child(slot(if live {
+            el()
+        } else {
+            flag(&ic::SHUFFLE, "Shuffle", p.shuffle)
+                .on_press(|s: &mut App| s.player.shuffle = !s.player.shuffle)
+        }))
+        .child(
+            widgets::overlay_button(&ic::PREV, "Previous (p)", 46.0)
+                .on_press(|s: &mut App| session::previous(s)),
+        )
+        .child(play)
+        .child(
+            widgets::overlay_button(&ic::NEXT, "Next (n)", 46.0)
+                .on_press(|s: &mut App| session::next(s, false)),
+        )
+        .child(slot(if live {
+            el()
+        } else {
+            flag(rglyph, rlabel, p.repeat != Repeat::Off).on_press(|s: &mut App| {
+                s.player.repeat = match s.player.repeat {
+                    Repeat::Off => Repeat::All,
+                    Repeat::All => Repeat::One,
+                    Repeat::One => Repeat::Off,
+                }
+            })
+        }));
+    let vol_glyph = if p.snap.muted || p.volume == 0.0 {
+        &ic::MUTE
+    } else if p.volume < 50.0 {
+        &ic::VOLUME_LOW
+    } else {
+        &ic::VOLUME
+    };
+    // Room for the mute button, then a clear gap before shuffle.
+    let slider_w = (zone - 64.0).clamp(0.0, 140.0);
+    let mut volume = row().w(zone).gap(4.0).center_y().child(
+        widgets::overlay_button(vol_glyph, "Mute (m)", 36.0)
+            .on_press(|s: &mut App| s.player.toggle_mute()),
+    );
+    if slider_w >= 48.0 {
+        volume = volume.child(el().w(slider_w).child(super::watch_controls::volume_slider(
+            app,
+            "vol-music",
+            slider_w,
+        )));
+    }
+    // Below about 128 pt the zone holds the control as an icon with its count.
+    let up_next = super::watch::up_next_button(app, split, true, zone < 128.0);
+    row()
+        .key(TRANSPORT_KEY)
+        .w(w)
+        .center_y()
+        .child(volume)
+        .child(center)
+        .child(row().w(zone).justify_end().center_y().child(up_next))
+}
+
 /// The lyrics toggle under the full-screen stage.
 fn lyrics_toggle(app: &App) -> El {
     let lyrics_on = app.prefs.show_lyrics;
@@ -385,8 +550,11 @@ pub const TRANSPORT_KEY: &str = "np-transport";
 /// Height reserved under the visual in [`immersive`] for the title and actions, seek bar,
 /// transport and volume. The info block is top-aligned in it, so nothing below the visual
 /// moves when the style changes.
-pub const INFO_H: f32 = 292.0;
+pub const INFO_H: f32 = 220.0;
 const BLOCK_GAP: f32 = 28.0;
+/// The info area is at least this wide (it is the cover's width when the cover is wider), so
+/// volume, transport and Up next share one row.
+const INFO_MIN_W: f32 = 540.0;
 /// Room kept beside the title for the icon actions (up to five 40 pt buttons).
 const ACTIONS_W: f32 = 236.0;
 /// The slot is the cover's square frame: every style (VU and vinyl's arm included) is drawn
@@ -397,7 +565,7 @@ const SLOT_RATIO: f32 = 1.0;
 /// `actions`, seek bar and transport under it in a fixed-height area. `size_w` × `h` sizes the
 /// slot; pass the same values whatever the style, panel or lyrics state to keep every control
 /// at the same coordinates.
-pub fn immersive(app: &App, size_w: f32, h: f32, actions: El) -> El {
+pub fn immersive(app: &App, size_w: f32, h: f32, actions: El, split: bool) -> El {
     let p = &app.player;
     let Some(now) = &p.now else { return el() };
     let (style, _) = parse_style(&app.config.music_player_style);
@@ -412,7 +580,7 @@ pub fn immersive(app: &App, size_w: f32, h: f32, actions: El) -> El {
         Style::Vu => visuals::vu(app, now, vs, app.theme.dot_matrix),
         Style::Orbit => visuals::orbit(app, now, vs, playing),
     };
-    let info_w = s.max(480.0).min(size_w);
+    let info_w = s.max(INFO_MIN_W).min(size_w);
     col()
         .key("np-block")
         .items_center()
@@ -428,7 +596,15 @@ pub fn immersive(app: &App, size_w: f32, h: f32, actions: El) -> El {
             el().key("music-info-slot")
                 .w(info_w)
                 .h(INFO_H)
-                .child(info_block(app, now, info_w, false, Some(actions), el())),
+                .child(info_block(
+                    app,
+                    now,
+                    info_w,
+                    false,
+                    Some(actions),
+                    el(),
+                    split,
+                )),
         )
 }
 
@@ -436,7 +612,9 @@ pub fn immersive(app: &App, size_w: f32, h: f32, actions: El) -> El {
 /// the visual slot and the info area. Callers use it to see how much room the panel may take.
 pub fn block_width(size_w: f32, h: f32) -> f32 {
     let s = slot_side(size_w, h);
-    (s * SLOT_RATIO).min(size_w).max(s.max(480.0).min(size_w))
+    (s * SLOT_RATIO)
+        .min(size_w)
+        .max(s.max(INFO_MIN_W).min(size_w))
 }
 
 /// The slot's height for a `w` × `h` room: as tall as the room allows above the info area,
@@ -459,6 +637,12 @@ pub fn styles(app: &App) -> Vec<(&'static str, String, bool)> {
 
 /// The seek bar: the played part follows playback live; drag to seek.
 fn seek_bar(app: &App, w: f32) -> El {
+    seek_bar_with(app, w, None)
+}
+
+/// [`seek_bar`] with `status` (buffering, unavailable) centred between the two times, so a
+/// passing status never changes the block's height.
+fn seek_bar_with(app: &App, w: f32, status: Option<El>) -> El {
     let t = &app.theme;
     let p = &app.player;
     let dur = p.snap.duration.unwrap_or(0.0);
@@ -547,6 +731,8 @@ fn seek_bar(app: &App, w: f32) -> El {
                     .font(ty::NUM)
                     .color(Color::WHITE.alpha(0.7)),
             )
+            .child(spacer())
+            .child(status.unwrap_or_else(el))
             .child(spacer())
             .child(
                 text(total)
@@ -656,7 +842,33 @@ pub fn mini_player(app: &App, w: f32) -> El {
         .backdrop_blur(30.0)
         .border(1.0, white.alpha(0.10))
         .child(top);
-    if !live {
+    if now.error.is_some() {
+        // A failed item says so where the seek bar was, with the full player's retry, so the
+        // open sheet survives the recovery.
+        let t = &app.theme;
+        c = c.child(
+            row()
+                .key("mini-error")
+                .w_full()
+                .h(30.0)
+                .gap(8.0)
+                .center_y()
+                .child(icon(&ic::WARNING, 16.0).color(t.error))
+                .child(
+                    text("Couldn't play this")
+                        .font(ty::SMALL_STRONG)
+                        .color(white)
+                        .max_lines(1)
+                        .shrink(),
+                )
+                .child(spacer())
+                .child(
+                    widgets::button(t, "Try again", Some(&ic::REFRESH), Kind::Glass)
+                        .key("mini-retry")
+                        .on_press_tx(retry),
+                ),
+        );
+    } else if !live {
         c = c.child(seek_bar(app, w - 36.0));
     }
     c

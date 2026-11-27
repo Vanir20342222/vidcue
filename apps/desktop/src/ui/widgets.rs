@@ -657,6 +657,17 @@ pub struct CardCtx {
 
 /// An artwork-led media card: thumbnail with duration, title, creator and meta. It lifts on
 /// hover, shows its ⋮ button, and (for videos, when enabled) plays a muted preview in place.
+/// Whether `m` sits on its own creator's channel or artist page, where naming the creator on
+/// every card only repeats the page header. Items whose channel is unknown count as the
+/// page's own (a channel page lists its uploads).
+pub fn on_own_page(app: &App, m: &Media) -> bool {
+    let crate::app::Route::Feed(r) = &app.route else {
+        return false;
+    };
+    crate::ui::profile::channel_of(r)
+        .is_some_and(|id| m.channel_id.is_empty() || m.channel_id == id)
+}
+
 pub fn media_card(app: &App, m: &Media, cx: &CardCtx) -> El {
     let t = &app.theme;
     let square = matches!(
@@ -743,10 +754,12 @@ pub fn media_card(app: &App, m: &Media, cx: &CardCtx) -> El {
 
     let title = text(&m.title).font(ty::TITLE).color(t.text).max_lines(2);
     let mut words = col().gap(3.0).w_full().shrink().child(title);
+    // On a creator's own page every card is theirs: no avatar or name repeated on each one.
+    let own_page = on_own_page(app, m);
     if m.kind == MediaKind::Video && !m.collection() {
         // YouTube's two muted lines: the channel, then "978K views · 3 days ago".
         let info = &app.config.card_info;
-        if info.channel && !m.creator.is_empty() {
+        if info.channel && !own_page && !m.creator.is_empty() {
             words = words.child(text(&m.creator).font(ty::SMALL).color(t.muted).max_lines(1));
         }
         let mut stats: Vec<String> = Vec::new();
@@ -793,7 +806,7 @@ pub fn media_card(app: &App, m: &Media, cx: &CardCtx) -> El {
         );
     }
     let mut info = row().w(cx.width).gap(10.0).pt(10.0);
-    if m.kind == MediaKind::Video && !m.collection() {
+    if m.kind == MediaKind::Video && !m.collection() && !own_page {
         if let Some(avatar) = Some(m.channel_thumbnail.as_str())
             .filter(|u| !u.is_empty())
             .and_then(|u| app.images.get(u, Size::AVATAR))
@@ -1383,8 +1396,11 @@ pub struct TrackCols {
     pub plays: Option<f32>,
 }
 
-/// The widest a track table grows; wider windows leave the space to the right of it.
-pub const TRACK_MAX: f32 = 1100.0;
+/// The widest a track table grows; wider windows leave the space to the right of it. A
+/// table without a Plays column stops sooner ([`TRACK_MAX_TIGHT`]), so Title, Artist and the
+/// time stay close enough to read across as one row.
+pub const TRACK_MAX: f32 = 1000.0;
+pub const TRACK_MAX_TIGHT: f32 = 880.0;
 const TRACK_GAP: f32 = 14.0;
 const TRACK_NUM: f32 = 28.0;
 const TRACK_ART: f32 = 44.0;
@@ -1397,7 +1413,7 @@ pub fn track_cols(width: f32) -> TrackCols {
 
 /// Column geometry for a list `width` wide; `plays` says whether any row has a play count.
 pub fn track_cols_for(width: f32, plays: bool) -> TrackCols {
-    let width = width.min(TRACK_MAX);
+    let width = width.min(if plays { TRACK_MAX } else { TRACK_MAX_TIGHT });
     // Padding, number, art, save, duration, ⋮ and the gaps between those six.
     let fixed =
         20.0 + TRACK_NUM + TRACK_ART + TRACK_BTN + DURATION_COL + TRACK_BTN + TRACK_GAP * 5.0;
@@ -1574,6 +1590,15 @@ pub fn track_row_in(app: &App, m: &Media, index: usize, key: &str, cols: TrackCo
         } else {
             Color::TRANSPARENT
         })
+        // A hairline under each row, as album tables draw, so the eye can follow a title
+        // across to its artist and time; hidden under the hover tint.
+        .child(
+            el().pin(Some(10.0), None, Some(10.0), Some(0.0))
+                .h(1.0)
+                .fill(t.hairline)
+                .group_opacity(1.0, 0.0)
+                .inert(),
+        )
         .child(number)
         .child(art)
         .child(title);
@@ -1679,8 +1704,12 @@ pub fn menu_layer(app: &App) -> Option<El> {
         list = list
             .child(r.on_press_tx(move |s: &mut App, tx: &mut Tx| s.run_menu(action.clone(), tx)));
     }
+    // Opens from the trigger's bottom-left corner, as menus do everywhere else on the desktop;
+    // rune flips the side and the alignment only when the window has no room that way, and
+    // `anchored_fit` keeps a long menu inside the window.
     Some(
-        list.anchored(m.anchor.clone(), Side::Bottom, Align::End, 6.0)
+        list.anchored_fit(m.anchor.clone(), Side::Bottom, Align::Start, 6.0)
+            .anchored_round()
             .transition(Transition::scale(0.94).combined(Transition::opacity()))
             .modal(true, |s: &mut App| s.menu = None),
     )
@@ -1739,6 +1768,15 @@ pub fn grid_fit(w: f32, min: f32) -> (usize, f32) {
 
 /// Height of the fade above the solid strip behind the capsule.
 pub const SCRIM_FADE: f32 = 24.0;
+
+/// A sideways strip that clips at the content edge: the page gutter stays clear on both sides,
+/// as it does for headings, heroes and grids. Every carousel, rail and chip strip uses it, so
+/// no row peeks past the gutter while another stops at it. `strip` carries no side padding.
+pub fn edge_strip(key: impl Into<String>, strip: El) -> El {
+    el().w_full()
+        .px(sz::PAGE_PAD)
+        .child(el().key(key.into()).w_full().scroll_x().child(strip))
+}
 
 /// A fade at the foot of a scrolling page while the capsule player floats over it: content
 /// dissolves into the page colour before it reaches the capsule, instead of peeking around it.

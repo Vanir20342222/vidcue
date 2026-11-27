@@ -405,6 +405,14 @@ pub fn search(app: &mut App) {
         app.movies.search_error = None;
         return;
     }
+    // Offline (headless renders and tests) nothing leaves the machine, as with the engine's
+    // own network ops: the page says so instead of searching.
+    if app.offline() {
+        app.movies.searching = false;
+        app.movies.searched = None;
+        app.movies.search_error = Some("Movie search is unavailable offline".into());
+        return;
+    }
     app.movies.searching = true;
     app.movies.search_error = None;
     let asked = q.clone();

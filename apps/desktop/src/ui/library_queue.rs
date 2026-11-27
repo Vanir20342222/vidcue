@@ -70,13 +70,16 @@ pub(super) fn now_row(app: &App, inner: f32) -> Option<El> {
         col()
             .key("q-now-pinned")
             .w_full()
-            .child(section_title(t, "Now playing", None))
+            .child(
+                section_title(t, "Now playing", None)
+                    .w(super::list_width(inner) + sz::PAGE_PAD * 2.0),
+            )
             .child(media_row(app, &now.media, Kind::Now, "q-now", inner))
             .child(
                 el().w_full()
                     .px(sz::PAGE_PAD)
                     .pt(14.0)
-                    .child(el().w_full().h(1.0).fill(t.hairline)),
+                    .child(el().w(super::list_width(inner)).h(1.0).fill(t.hairline)),
             ),
     )
 }
@@ -103,10 +106,13 @@ pub(super) fn body(app: &App, inner: f32) -> El {
     }
     let filtering = !app.page_filter.is_empty();
     let shown = |m: &Media| app.page_match([m.title.as_str(), m.creator.as_str()]);
-    let queued: Vec<(usize, &Media)> = queue
-        .iter()
-        .enumerate()
-        .filter(|(_, m)| Some(m.url.as_str()) != now_url && shown(m))
+    // Same rule as the player's Up next: only the playing item's own pending entry is hidden,
+    // so a deliberate repeat stays listed.
+    let queued: Vec<(usize, &Media)> = app
+        .player
+        .visible_queue()
+        .into_iter()
+        .filter(|(_, m)| shown(m))
         .collect();
     let context: Vec<&Media> = context.iter().filter(|m| shown(m)).collect();
     if filtering && queued.is_empty() && context.is_empty() {
@@ -118,7 +124,7 @@ pub(super) fn body(app: &App, inner: f32) -> El {
         ));
     }
     if !filtering || !queued.is_empty() {
-        page = page.child(next_heading(app, queued.len()));
+        page = page.child(next_heading(app, queued.len(), inner));
         if !queued.is_empty() {
             page = page.child(list_header(app, inner, true, queue_third(app)));
         }
@@ -164,13 +170,16 @@ pub(super) fn body(app: &App, inner: f32) -> El {
                 el().w_full()
                     .px(sz::PAGE_PAD)
                     .pt(22.0)
-                    .child(el().w_full().h(1.0).fill(t.hairline)),
+                    .child(el().w(super::list_width(inner)).h(1.0).fill(t.hairline)),
             )
-            .child(section_title(
-                t,
-                &context_heading(app),
-                Some(plural(context.len(), "item")),
-            ));
+            .child(
+                section_title(
+                    t,
+                    &context_heading(app),
+                    Some(plural(context.len(), "item")),
+                )
+                .w(super::list_width(inner) + sz::PAGE_PAD * 2.0),
+            );
         for (i, m) in context.into_iter().enumerate() {
             let key = format!("ctx-{i}-{}", short_hash(&m.url));
             page = page.child(presence(media_row(app, m, Kind::Autoplay, &key, inner)));
@@ -338,14 +347,16 @@ fn queue_third(app: &App) -> Option<&'static str> {
 
 /// "Next in queue" with its count, and Clear on the section it empties. Clear takes the whole
 /// manual queue, also what a filter hides, so with a filter on it says "Clear all".
-fn next_heading(app: &App, shown: usize) -> El {
+fn next_heading(app: &App, shown: usize, inner: f32) -> El {
     let t = &app.theme;
     let total = app.player.queue.len();
+    // The heading spans the table, so Clear sits over the rows it empties.
     let mut heading = section_title(
         t,
         "Next in queue",
         (shown > 0).then(|| plural(shown, "item")),
-    );
+    )
+    .w(super::list_width(inner) + sz::PAGE_PAD * 2.0);
     if total > 0 {
         let label = if app.page_filter.is_empty() {
             format!("Clear {total}")

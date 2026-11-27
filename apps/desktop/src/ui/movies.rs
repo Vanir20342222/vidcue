@@ -303,21 +303,15 @@ fn poster_row(app: &App, id: &str, title: &str, subtitle: Option<&str>, items: &
             el().px(sz::PAGE_PAD)
                 .child(widgets::section_header(t, title, subtitle)),
         )
-        .child(
-            el().key(format!("mv-row-{id}")).w_full().scroll_x().child(
-                row()
-                    .gap(16.0)
-                    .px(sz::PAGE_PAD)
-                    .pb(10.0)
-                    .items_start()
-                    .children(cards),
-            ),
-        )
+        .child(widgets::edge_strip(
+            format!("mv-row-{id}"),
+            row().gap(16.0).pb(10.0).items_start().children(cards),
+        ))
 }
 
 fn skeleton_row(app: &App) -> El {
     let t = &app.theme;
-    row().gap(16.0).px(sz::PAGE_PAD).children((0..8).map(|i| {
+    let strip = row().gap(16.0).children((0..8).map(|i| {
         el().key(format!("mv-sk-{i}"))
             .w(CARD_W)
             .h(CARD_H)
@@ -327,7 +321,8 @@ fn skeleton_row(app: &App) -> El {
                 phase: i as f32 * 0.08,
                 ..widgets::PULSE
             })
-    }))
+    }));
+    widgets::edge_strip("mv-sk", strip)
 }
 
 fn trending_row(app: &App) -> El {
@@ -396,7 +391,15 @@ fn search_results(app: &App, width: f32) -> El {
             button(t, "Back to browsing", Some(&ic::CLOSE), Kind::Secondary)
                 .key("mv-search-clear")
                 .label("Clear search and go back to browsing")
-                .on_press(|s: &mut App| movies::clear_search(s)),
+                .on_press(|s: &mut App| {
+                    // Results are a page of their own: step back to browsing when that is
+                    // where the search came from, else open it.
+                    if s.back.last() == Some(&crate::app::Route::Movies) {
+                        s.go_back();
+                    } else {
+                        s.go(crate::app::Route::Movies);
+                    }
+                }),
         );
     let c = col().key("mv-search").w_full().gap(20.0).child(head);
     if m.searching {

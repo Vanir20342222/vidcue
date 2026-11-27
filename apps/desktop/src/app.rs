@@ -130,6 +130,9 @@ pub enum Route {
     /// A playlist from the engine's own (synced) library.
     LocalPlaylist(String),
     Movies,
+    /// Movies search results for these words: a page of its own, so Back and Forward step
+    /// through movie searches like every other catalog's.
+    MovieSearch(String),
     Settings(SettingsSection),
     Account,
 }
@@ -146,7 +149,7 @@ impl Route {
             Route::Watch => "watch",
             Route::Downloads => "downloads",
             Route::Library(_) | Route::OfflinePlaylist(_) | Route::LocalPlaylist(_) => "library",
-            Route::Movies => "movies",
+            Route::Movies | Route::MovieSearch(_) => "movies",
             Route::Settings(_) => "settings",
             Route::Account => "account",
         }
@@ -485,7 +488,10 @@ impl App {
         self.topbar_k.set(0.0);
         // The sidebar opened over a narrow window closes once a page is picked.
         self.sidebar_open = false;
-        if matches!(self.route, Route::Feed(_) | Route::Movies) {
+        if matches!(
+            self.route,
+            Route::Feed(_) | Route::Movies | Route::MovieSearch(_)
+        ) {
             self.search_pick = None;
         }
         // A page filter belongs to the page it was typed on (Settings' sections are one page).
@@ -498,12 +504,18 @@ impl App {
             self.scratch.insert(PAGE_FILTER_ON.into(), page);
         }
         // The field shows the query of the results on screen, so Back and Forward through
-        // searches bring each one's words back; browsing elsewhere empties it.
+        // searches bring each one's words back (and the scope follows the page, so the chip
+        // comes back with them); browsing elsewhere empties it.
         match &self.route {
             Route::Feed(f) => {
                 let q = search_query(&f.request).unwrap_or_default();
                 if self.search.text != q {
                     self.search.replace_text(q);
+                }
+            }
+            Route::MovieSearch(q) => {
+                if self.search.text != *q {
+                    self.search.replace_text(q.as_str());
                 }
             }
             Route::Watch => {}
@@ -527,7 +539,21 @@ impl App {
             Route::OfflinePlaylist(_) => crate::ui::library::enter(self, LibraryTab::Playlists),
             Route::LocalPlaylist(id) => crate::ui::library_local::enter_playlist(self, &id),
             Route::Downloads => crate::downloads::enter(self),
-            Route::Movies => crate::movies::enter(self),
+            Route::Movies => {
+                // Back from a movie search lands on browsing, not on stale results.
+                crate::movies::clear_search(self);
+                crate::movies::enter(self)
+            }
+            Route::MovieSearch(q) => {
+                crate::movies::enter(self);
+                let m = &self.movies;
+                let current = m.searched.as_deref() == Some(q.as_str())
+                    || (m.searching && m.search.text.trim() == q);
+                if !current {
+                    self.movies.search.replace_text(q.as_str());
+                    crate::movies::search(self);
+                }
+            }
             Route::Account => crate::ui::account::enter(self),
             Route::Settings(_) => crate::ui::settings::enter(self),
             Route::Watch => {}
@@ -569,8 +595,7 @@ impl App {
         }
         let scope = self.search_scope();
         if scope == SearchScope::Movies {
-            self.movies.search.replace_text(&q);
-            crate::movies::search(self);
+            self.go(Route::MovieSearch(q));
             self.search_open = false;
             return;
         }
@@ -612,7 +637,7 @@ impl App {
         }
         let from_route = |r: &Route| match r {
             Route::Feed(f) => Some(SearchScope::Catalog(f.tab)),
-            Route::Movies => Some(SearchScope::Movies),
+            Route::Movies | Route::MovieSearch(_) => Some(SearchScope::Movies),
             Route::Watch => self.player.now.as_ref().map(|n| match n.media.kind {
                 vidcue_core::MediaKind::Song
                 | vidcue_core::MediaKind::Album
@@ -635,9 +660,7 @@ impl App {
     pub fn results_query(&self) -> Option<String> {
         match &self.route {
             Route::Feed(f) => crate::ui::search_view::query_of(f),
-            Route::Movies if crate::movies::search_active(self) => {
-                Some(self.movies.search.text.trim().to_owned()).filter(|q| !q.is_empty())
-            }
+            Route::MovieSearch(q) => Some(q.clone()),
             _ => None,
         }
     }
@@ -901,13 +924,15 @@ impl App {
                 }
             }
             MenuAction::SearchScope(scope) => {
-                // On a results page the chip reruns the same words in the picked catalog;
-                // elsewhere it sets what the next search looks in.
-                if let Some(q) = self.results_query() {
+                // On a results page the chip reruns the words in the field (as edited, not
+                // the ones first submitted) in the picked catalog; with an empty field, or
+                // elsewhere, it only sets what the next search looks in.
+                let typed = self.search.text.trim().to_owned();
+                if self.results_query().is_some() && !typed.is_empty() {
                     crate::ui::search_view::search_in(
                         self,
                         crate::ui::search_view::Catalog::of_scope(scope),
-                        &q,
+                        &typed,
                     );
                 } else {
                     self.search_pick = Some(scope);

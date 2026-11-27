@@ -224,7 +224,7 @@ fn artist_hero(app: &App, route: &FeedRoute, state: &FeedState, width: f32) -> E
     let first = state.items.first();
     let wide = width >= 1100.0;
     // Short enough that Top songs and the start of Albums share the first screen.
-    let hero_h = if wide { 300.0 } else { 256.0 };
+    let hero_h = if wide { 284.0 } else { 240.0 };
     let portrait = if wide { 200.0 } else { 168.0 };
     let reach = sz::TOPBAR + 20.0;
     // The artist's picture when the page carries one, else the lead song's artwork.
@@ -294,7 +294,7 @@ fn artist_hero(app: &App, route: &FeedRoute, state: &FeedState, width: f32) -> E
     if let Some(n) = first.and_then(|m| m.channel_follower_count) {
         meta.push(format!("{} subscribers", count(n)));
     }
-    let mut actions = row()
+    let actions = row()
         .key("artist-actions")
         .gap(10.0)
         .pt(8.0)
@@ -315,13 +315,28 @@ fn artist_hero(app: &App, route: &FeedRoute, state: &FeedState, width: f32) -> E
                 }),
         )
         .child(follow_button(app, route, &title, first));
+    // The section shortcuts get their own row under the hero, apart from the playback and
+    // follow actions, so the two kinds of control never read as one group.
     let jumps = jump_targets(route, state);
-    if !jumps.is_empty() {
-        actions = actions.child(el().w(1.0).h(24.0).mx(6.0).fill(t.border));
+    let jump_row = (!jumps.is_empty()).then(|| {
+        let mut r = row()
+            .key("artist-jumps")
+            .w_full()
+            .px(sz::PAGE_PAD)
+            .pb(18.0)
+            .gap(8.0)
+            .center_y()
+            .child(
+                text("Jump to")
+                    .font(ty::SMALL_STRONG)
+                    .color(t.muted)
+                    .mr(4.0),
+            );
         for (label, row_index) in jumps {
-            actions = actions.child(jump_chip(app, label, row_index));
+            r = r.child(jump_chip(app, label, row_index));
         }
-    }
+        r
+    });
     let mut words = col()
         .grow(1.0)
         .shrink()
@@ -338,7 +353,7 @@ fn artist_hero(app: &App, route: &FeedRoute, state: &FeedState, width: f32) -> E
         words = words.child(text(meta.join("  ·  ")).font(ty::BODY).color(t.muted));
     }
     words = words.child(actions);
-    el().w_full().child(bg).child(
+    let mut head = col().w_full().child(
         row()
             .key("artist-hero")
             .w_full()
@@ -349,7 +364,11 @@ fn artist_hero(app: &App, route: &FeedRoute, state: &FeedState, width: f32) -> E
             .items_end()
             .child(face)
             .child(words),
-    )
+    );
+    if let Some(r) = jump_row {
+        head = head.child(r);
+    }
+    el().w_full().child(bg).child(head)
 }
 
 /// The artist page's section shortcuts: a label and the feed row its shelf sits on (row 0

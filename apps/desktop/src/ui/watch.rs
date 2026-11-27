@@ -119,65 +119,88 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
     // mode keep only the column's slim rail: its "Up next" control opens the panel as a sheet
     // over the page, and the list also follows the description. Either way the control that
     // opens Up next sits at the same spot, the page's top-right corner.
-    let split = win_w >= COMPACT_W && !p.theater;
+    let theater = p.theater;
+    let split = win_w >= COMPACT_W && !theater;
     let show_side = split && !p.side_hidden;
     let sheet = !split && p.side_drawer;
     let inset = sz::PANEL_INSET;
-    // Collapsed, the column leaves a slim rail whose toggle sits exactly where the column's
-    // hide button was.
-    let side_w = if show_side { VIDEO_SIDE_W } else { RAIL_W };
-    let left_w = win_w - side_w - inset - sz::PAGE_PAD - 24.0;
     let room_h = win_h - sz::TOPBAR - inset;
-
-    // The video is capped so what sits under it stays in the first view: the title, creator
-    // and actions row and the collapsed description normally; theatre mode gives the stage
-    // the height but still keeps the title and the actions row on screen.
-    let max_stage_h = if p.theater {
-        (win_h - sz::TOPBAR - 4.0 - 18.0 - THEATER_ROOM).max(240.0)
-    } else {
-        (win_h - sz::TOPBAR - 4.0 - 18.0 - DETAILS_ROOM).max(240.0)
-    };
-    let (sw, sh) = fit_16_9(left_w, max_stage_h);
-    // Details take the video's width, as on YouTube, and the pair centres in the room left
-    // when the video is height-capped (column hidden, or a narrow window).
-    let col_w = sw.max(left_w.min(640.0));
-    let left = col()
-        .w(col_w)
-        .gap(18.0)
-        .child(
-            el().w_full()
-                .items_center()
-                .child(watch_controls::stage(app, cx, sw, sh)),
-        )
-        .child(details(app, now));
-
     let which = panel(app, now);
-    let side = if show_side {
-        side_panel(
-            app,
-            cx,
-            now,
-            which,
-            side_w,
-            room_h - inset,
-            Mount::VideoColumn,
-        )
+
+    let page = if theater {
+        // Theatre: a black band across the whole content width with the video centred in it,
+        // as tall as leaves the title and the actions row on screen. The details and Up next
+        // sit side by side under it on wide windows, stacked on narrow ones.
+        let band_h = (win_h - sz::TOPBAR - 4.0 - 18.0 - THEATER_ROOM).max(240.0);
+        let (sw, sh) = fit_16_9(win_w, band_h);
+        let band = el()
+            .key("watch-band")
+            .w(win_w)
+            .h(sh)
+            .fill(Color::BLACK)
+            .center()
+            .child(watch_controls::stage(app, cx, sw, sh));
+        let inner = win_w - sz::PAGE_PAD * 2.0;
+        let below = if inner >= 1000.0 {
+            let side_w = VIDEO_SIDE_W;
+            row()
+                .w(inner)
+                .gap(28.0)
+                .items_start()
+                .child(col().grow(1.0).min_w(0.0).child(details(app, now, split)))
+                .child(side_panel(app, cx, now, which, side_w, 640.0, Mount::Plain))
+        } else {
+            col()
+                .w(inner)
+                .gap(28.0)
+                .child(details(app, now, split))
+                .child(side_panel(app, cx, now, which, inner, 640.0, Mount::Plain))
+        };
+        col()
+            .w_full()
+            .pt(sz::TOPBAR + 4.0)
+            .pb(80.0)
+            .gap(18.0)
+            .items_center()
+            .child(band)
+            .child(below)
     } else {
-        side_rail(app, side_w, split)
+        // The video is capped so the title, creator and actions row and the collapsed
+        // description stay in the first view. With the column showing, the video and details
+        // fill the room beside it; without it they recentre across the whole width.
+        let left_w = if show_side {
+            win_w - VIDEO_SIDE_W - inset - sz::PAGE_PAD - 24.0
+        } else {
+            win_w - sz::PAGE_PAD * 2.0
+        };
+        let max_stage_h = (win_h - sz::TOPBAR - 4.0 - 18.0 - DETAILS_ROOM).max(240.0);
+        let (sw, sh) = fit_16_9(left_w, max_stage_h);
+        // Details take the video's width, as on YouTube.
+        let col_w = sw.max(left_w.min(640.0));
+        let left = col()
+            .w(col_w)
+            .gap(18.0)
+            .child(
+                el().w_full()
+                    .items_center()
+                    .child(watch_controls::stage(app, cx, sw, sh)),
+            )
+            .child(details(app, now, split));
+        let mut page = col()
+            .w_full()
+            .px(if show_side { 0.0 } else { sz::PAGE_PAD })
+            .pl(sz::PAGE_PAD)
+            .pt(sz::TOPBAR + 4.0)
+            .pb(80.0)
+            .gap(28.0)
+            .items_center()
+            .child(left);
+        if !split {
+            // Compact windows also list Up next after the description.
+            page = page.child(side_panel(app, cx, now, which, col_w, 640.0, Mount::Plain));
+        }
+        page
     };
-    let mut page = col()
-        .w_full()
-        .pl(sz::PAGE_PAD)
-        .pt(sz::TOPBAR + 4.0)
-        .pb(80.0)
-        .gap(28.0)
-        .items_center()
-        .child(left);
-    if !split {
-        // Compact and theatre layouts also list Up next after the description, as YouTube
-        // does below a theatre-mode video.
-        page = page.child(side_panel(app, cx, now, which, col_w, 640.0, Mount::Plain));
-    }
     let left_scroll = col()
         .key("watch-left")
         .grow(1.0)
@@ -188,15 +211,25 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
         })
         .on_scroll_offset(crate::ui::topbar::track(app))
         .child(page);
-    let mut root = el().key("watch-page").w_full().h_full().child(
-        row().w_full().h_full().gap(24.0).child(left_scroll).child(
+    let mut body = row().w_full().h_full().gap(24.0).child(left_scroll);
+    if show_side {
+        body = body.child(
             el().key("watch-side")
                 .pt(sz::TOPBAR)
                 .pr(inset)
                 .pb(inset)
-                .child(side),
-        ),
-    );
+                .child(side_panel(
+                    app,
+                    cx,
+                    now,
+                    which,
+                    VIDEO_SIDE_W,
+                    room_h - inset,
+                    Mount::VideoColumn,
+                )),
+        );
+    }
+    let mut root = el().key("watch-page").w_full().h_full().child(body);
     if sheet {
         let sheet_w = (win_w - 24.0).min(VIDEO_SHEET_W);
         let close = |s: &mut App| s.player.side_drawer = false;
@@ -246,42 +279,6 @@ const DETAILS_ROOM: f32 = 262.0;
 /// Height kept under the video in theatre mode: a two-line title and the actions row.
 const THEATER_ROOM: f32 = 156.0;
 
-/// Width of the collapsed video column: the toggle (34 pt) at the column's tabs padding.
-const RAIL_W: f32 = 20.0 + 34.0 + 20.0;
-
-/// The collapsed video column: the Up next toggle where the column's hide button sits, with
-/// its name under it. With room for the column (`split`) it brings the column back; on
-/// compact windows and in theatre mode it opens the panel as a sheet over the page.
-fn side_rail(app: &App, w: f32, split: bool) -> El {
-    let t = &app.theme;
-    let open = !split && app.player.side_drawer;
-    col()
-        .key("watch-side-rail")
-        .w(w)
-        .pt(11.0)
-        .gap(4.0)
-        .items_center()
-        .child(
-            widgets::icon_button(t, &PANEL_RIGHT, "Show Up next", 34.0)
-                .key("watch-show-side")
-                .role("switch")
-                .checked(open)
-                .fill(if open {
-                    t.accent_soft
-                } else {
-                    Color::TRANSPARENT
-                })
-                .on_press(move |s: &mut App| {
-                    if split {
-                        s.player.side_hidden = false;
-                    } else {
-                        s.player.side_drawer = !s.player.side_drawer;
-                    }
-                }),
-        )
-        .child(text("Up next").font(ty::BADGE).color(t.muted))
-}
-
 /// Below this window width music Now Playing stacks its cover over the controls and opens Up
 /// next and Lyrics as a sheet; from it, they sit in a column beside the block.
 pub const NARROW_W: f32 = 1000.0;
@@ -303,7 +300,8 @@ fn toggle_side(s: &mut App, narrow: bool) {
 fn immersive(app: &App, cx: &mut Cx<App>, now: &session::Now, w: f32, h: f32) -> El {
     let p = &app.player;
     let (pad, top) = (32.0, 68.0);
-    let side_w = (w * 0.3).clamp(360.0, 440.0);
+    // The panel is a full-height column flush with the window's right edge, below the top bar.
+    let side_w = (w * 0.3).clamp(360.0, 420.0);
     // A column from 1000 pt; below that Up next and Lyrics open as a sheet over the cover.
     let narrow = w < NARROW_W;
     let show_side = !narrow && !p.side_hidden;
@@ -314,7 +312,7 @@ fn immersive(app: &App, cx: &mut Cx<App>, now: &session::Now, w: f32, h: f32) ->
     let size_w = if narrow {
         w - pad * 2.0
     } else {
-        w - side_w - pad * 3.0
+        w - side_w - pad * 2.0
     };
     let room_h = h - top - pad;
     let which = panel(app, now);
@@ -322,19 +320,14 @@ fn immersive(app: &App, cx: &mut Cx<App>, now: &session::Now, w: f32, h: f32) ->
     // room the block leaves free, so the block keeps its size and just moves aside.
     let panel_w = if which == Panel::Lyrics && !narrow {
         let block_w = crate::ui::music::block_width(size_w, room_h);
-        (w * 0.45).min(w - pad * 3.0 - block_w).max(side_w)
+        (w * 0.45).min(w - pad * 2.0 - block_w).max(side_w)
     } else {
         side_w
-    };
-    let left_w = if show_side {
-        w - panel_w - pad * 3.0
-    } else {
-        w - pad * 2.0
     };
     let panel_open = show_side || sheet;
     let fill_all = |e: El| e.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
 
-    let block = crate::ui::music::immersive(app, size_w, room_h, music_actions(app, now));
+    let block = crate::ui::music::immersive(app, size_w, room_h, music_actions(app, now), !narrow);
 
     // One control shows and hides the panel, always at the top right.
     let panel_toggle = widgets::overlay_button(
@@ -391,26 +384,41 @@ fn immersive(app: &App, cx: &mut Cx<App>, now: &session::Now, w: f32, h: f32) ->
         .child(el().w(1.0).h(22.0).mx(6.0).fill(Color::WHITE.alpha(0.18)))
         .child(panel_toggle);
 
-    let mut body = row()
+    // The hero (visual, title, actions, seek bar, transport) centres in the room left of the
+    // panel; the panel runs from the top bar to the window's bottom-right corner.
+    let mut body = el()
         .key("np-body")
-        .pin(Some(pad), Some(top), Some(pad), Some(pad))
-        .gap(pad)
-        .justify_start();
+        .pin(Some(0.0), Some(top), Some(0.0), Some(0.0));
     // With the narrow sheet open the big block steps aside for a compact player under the
     // sheet: the cover, title, seek bar and transport stay on screen, the volume slider waits.
     if !sheet {
-        body = body.child(el().w(left_w).h_full().center().child(block));
+        body = body.child(
+            el().key("np-hero")
+                .pin(
+                    Some(0.0),
+                    Some(0.0),
+                    Some(if show_side { panel_w } else { 0.0 }),
+                    Some(0.0),
+                )
+                .pb(pad * 0.5)
+                .center()
+                .child(block),
+        );
     }
     if show_side {
-        body = body.child(side_panel(
-            app,
-            cx,
-            now,
-            which,
-            panel_w,
-            room_h,
-            Mount::Plain,
-        ));
+        body = body.child(
+            el().pin(None, Some(0.0), Some(0.0), Some(0.0))
+                .w(panel_w)
+                .child(side_panel(
+                    app,
+                    cx,
+                    now,
+                    which,
+                    panel_w,
+                    h - top,
+                    Mount::Flush,
+                )),
+        );
     }
 
     let mut root = el()
@@ -604,17 +612,24 @@ fn side_panel(
     } else {
         (t.panel, t.hairline)
     };
-    let c = col()
+    let mut c = col()
         .key("np-panel")
         .w(w)
         .h(h)
-        .radius(sz::R_SIDEBAR)
-        .clip_rounded(sz::R_SIDEBAR)
         .fill(fill)
-        .backdrop_blur(if music { 40.0 } else { 0.0 })
-        .border(1.0, line)
-        .child(tabs)
-        .child(el().h(1.0).w_full().fill(line));
+        .backdrop_blur(if music { 40.0 } else { 0.0 });
+    c = if mount == Mount::Flush {
+        // Flush with the window's right and bottom edges: only the inner corner is rounded.
+        let r = sz::R_SIDEBAR;
+        c.corners([r, 0.0, 0.0, 0.0])
+            .clip_corners([r, 0.0, 0.0, 0.0])
+            .border_sides([1.0, 0.0, 0.0, 1.0], line)
+    } else {
+        c.radius(sz::R_SIDEBAR)
+            .clip_rounded(sz::R_SIDEBAR)
+            .border(1.0, line)
+    };
+    let c = c.child(tabs).child(el().h(1.0).w_full().fill(line));
     // No "Now playing" row here: wherever this panel shows, the playing item is already on
     // screen (the music hero, the video, or the narrow sheet's compact player). The capsule's
     // quick Up next, where nothing else shows it, pins one.
@@ -700,6 +715,8 @@ fn queue_footer(app: &App, key: &str, line: Color, link: El) -> El {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mount {
     Plain,
+    /// Music Now Playing's column, flush with the window's right edge.
+    Flush,
     VideoColumn,
     VideoSheet,
     Sheet,
@@ -882,7 +899,90 @@ fn fit_16_9(w: f32, h: f32) -> (f32, f32) {
     (sw.floor(), sh.floor())
 }
 
-fn details(app: &App, now: &session::Now) -> El {
+/// The labelled "Up next · N" control (N: what is queued). On the video page it shows or hides
+/// the column (`split`) or opens the sheet; in music Now Playing (`on_glass`) it shows or
+/// hides the panel, or the sheet on narrow windows (`split` false).
+pub fn up_next_button(app: &App, split: bool, on_glass: bool, icon_only: bool) -> El {
+    let t = &app.theme;
+    let p = &app.player;
+    let open = if split { !p.side_hidden } else { p.side_drawer };
+    let n = p.visible_queue().len();
+    let label = if n > 0 {
+        format!("Up next · {}", n.min(99))
+    } else {
+        "Up next".to_owned()
+    };
+    let toggle = move |s: &mut App| {
+        if split {
+            s.player.side_hidden = !s.player.side_hidden;
+        } else {
+            s.player.side_drawer = !s.player.side_drawer;
+        }
+    };
+    if on_glass && icon_only {
+        let mut b = widgets::overlay_button(&ic::QUEUE, &label, 40.0)
+            .key("np-up-next")
+            .role("switch")
+            .checked(open)
+            .fill(if open {
+                Color::WHITE.alpha(0.18)
+            } else {
+                Color::TRANSPARENT
+            })
+            .on_press(toggle);
+        if n > 0 {
+            b = b.child(
+                el().pin(None, Some(2.0), Some(0.0), None)
+                    .min_w(16.0)
+                    .h(16.0)
+                    .px(3.0)
+                    .radius(8.0)
+                    .center()
+                    .fill(t.accent)
+                    .child(
+                        text(n.min(99).to_string())
+                            .font(ty::BADGE)
+                            .color(t.on_accent),
+                    ),
+            );
+        }
+        return b;
+    }
+    if on_glass {
+        let fg = Color::WHITE;
+        return row()
+            .key("np-up-next")
+            .h(36.0)
+            .px(12.0)
+            .gap(7.0)
+            .center_y()
+            .radius(sz::R_PILL)
+            .fill(if open { fg.alpha(0.18) } else { fg.alpha(0.08) })
+            .hover(fg.alpha(0.22))
+            .press_scale(0.95)
+            .role("switch")
+            .checked(open)
+            .label(label.clone())
+            .help(if open { "Hide Up next" } else { "Show Up next" })
+            .cursor(rune::Cursor::Pointer)
+            .on_press(toggle)
+            .child(icon(&ic::QUEUE, 16.0).color(fg))
+            .child(text(label).font(ty::BUTTON).color(fg).max_lines(1));
+    }
+    button(
+        t,
+        &label,
+        Some(&ic::QUEUE),
+        if open { Kind::Secondary } else { Kind::Ghost },
+    )
+    .key("watch-up-next")
+    .role("switch")
+    .checked(open)
+    .help(if open { "Hide Up next" } else { "Show Up next" })
+    .on_press(toggle)
+}
+
+fn details(app: &App, now: &session::Now, split: bool) -> El {
     let t = &app.theme;
     let m = &now.media;
     let mut c = col().gap(14.0).w_full();
@@ -1019,9 +1119,13 @@ fn details(app: &App, now: &session::Now) -> El {
         );
     }
     actions = actions.child(
-        button(t, "Queue", Some(&ic::QUEUE), Kind::Ghost)
+        button(t, "Add to queue", Some(&QUEUE_ADD), Kind::Ghost)
+            .key("watch-enqueue")
             .on_press(move |s: &mut App| s.enqueue(&q_m)),
     );
+    // Up next: the column on wide windows, a sheet on compact ones and in theatre mode. One
+    // labelled control in the actions row in every layout, never a lone icon.
+    actions = actions.child(up_next_button(app, split, false, false));
     if now.is_music() {
         actions = actions.child(
             button(
@@ -1196,16 +1300,12 @@ fn up_next(app: &App, w: f32) -> El {
             .px(8.0)
     };
     // The same sections as the Queue page: Now playing (pinned above this list), Next in
-    // queue, Next from the list being played, then Autoplay. Nothing shows in two of them.
+    // queue, Next from the list being played, then Suggested. The list and suggestions never
+    // repeat the playing item or a queued one.
     let now_url = p.now.as_ref().map(|n| n.media.url.as_str()).unwrap_or("");
     let len = p.queue.len();
-    let queued: Vec<(usize, &Media)> = p
-        .queue
-        .iter()
-        .enumerate()
-        .filter(|(_, m)| m.url != now_url)
-        .take(30)
-        .collect();
+    // Deliberate repeats of the playing item stay listed; only its own pending entry hides.
+    let queued: Vec<(usize, &Media)> = p.visible_queue().into_iter().take(30).collect();
     if !queued.is_empty() {
         c = c.child(section(format!("Next in queue · {}", queued.len())));
         for (i, m) in queued {

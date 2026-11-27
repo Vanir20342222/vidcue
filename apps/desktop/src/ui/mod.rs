@@ -54,7 +54,7 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
         Route::Library(tab) => library::view(app, cx, *tab),
         Route::OfflinePlaylist(id) => library::playlist_view(app, cx, id),
         Route::LocalPlaylist(id) => library_local::playlist_view(app, cx, id),
-        Route::Movies => movies::view(app, cx),
+        Route::Movies | Route::MovieSearch(_) => movies::view(app, cx),
         Route::Settings(section) => settings::view(app, cx, *section),
         Route::Account => account::view(app, cx),
     };
@@ -135,6 +135,7 @@ pub fn route_key(r: &Route) -> String {
         Route::OfflinePlaylist(id) => format!("offline-{id}"),
         Route::LocalPlaylist(id) => format!("playlist-{id}"),
         Route::Movies => "movies".into(),
+        Route::MovieSearch(q) => format!("movies-search-{}", hash(q)),
         Route::Settings(_) => "settings".into(),
         Route::Account => "account".into(),
     }

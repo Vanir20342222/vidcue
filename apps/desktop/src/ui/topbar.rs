@@ -31,7 +31,10 @@ pub fn view(app: &App, _cx: &mut Cx<App>) -> El {
     let scope = app.search_scope();
     // The hint names the catalog only on that catalog's own pages; elsewhere (Library, Watch)
     // the chip says where the search goes and the hint stays neutral.
-    let on_catalog = matches!(app.route, Route::Feed(_) | Route::Movies);
+    let on_catalog = matches!(
+        app.route,
+        Route::Feed(_) | Route::Movies | Route::MovieSearch(_)
+    );
     let placeholder = match scope {
         _ if !on_catalog => "Search",
         SearchScope::Catalog(Tab::Radio) => "Search radio stations",

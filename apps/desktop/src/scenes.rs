@@ -99,6 +99,15 @@ pub const SCENES: &[Scene] = &[
         a.prefs.show_lyrics = true;
         a.player.side_drawer = true;
     }),
+    // Narrow-only: the song failed while the Up next sheet is open; the mini player says so
+    // and retries in place. Render it below 1000 pt wide (e.g. 900x700).
+    ("song-sheet-error", |a| {
+        song(a, "classic");
+        a.player.side_drawer = true;
+        if let Some(n) = &mut a.player.now {
+            n.error = Some("The stream stopped answering.".into());
+        }
+    }),
     ("song-queue", song_queue),
     ("song-queue-menu", |a| {
         song_queue(a);
@@ -122,6 +131,16 @@ pub const SCENES: &[Scene] = &[
         a.config.music_player_style = "vinyl".into();
         a.route = Route::Feed(FeedRoute::root(Tab::Home));
         home_items(a);
+    }),
+    // The playing song failed: the capsule says so and offers Try again in place.
+    ("dock-error", |a| {
+        song_queue(a);
+        a.route = Route::Feed(FeedRoute::root(Tab::Home));
+        home_items(a);
+        if let Some(n) = &mut a.player.now {
+            n.error = Some("The stream stopped answering.".into());
+        }
+        a.player.snap.paused = true;
     }),
     ("dock-queue", |a| {
         song_queue(a);
@@ -174,6 +193,12 @@ pub const SCENES: &[Scene] = &[
         a.library.kind = crate::ui::library::KindFilter::Artists;
         a.route = Route::Library(LibraryTab::Saved);
     }),
+    ("library-saved-videos", |a| {
+        a.library.saved = mixed_library(a);
+        a.saved_urls = a.library.saved.iter().map(|m| m.url.clone()).collect();
+        a.library.kind = crate::ui::library::KindFilter::Videos;
+        a.route = Route::Library(LibraryTab::Saved);
+    }),
     ("library-saved-albums", |a| {
         a.library.saved = mixed_library(a);
         a.saved_urls = a.library.saved.iter().map(|m| m.url.clone()).collect();
@@ -206,6 +231,7 @@ pub const SCENES: &[Scene] = &[
     }),
     ("search-scope-menu", |a| {
         a.library.saved = videos(8, 40);
+        register(a, &a.library.saved.clone(), false);
         a.saved_urls = a.library.saved.iter().map(|m| m.url.clone()).collect();
         a.route = Route::Library(LibraryTab::Saved);
         a.menu = Some(crate::app::MenuState {
@@ -344,6 +370,9 @@ pub const SCENES: &[Scene] = &[
         a.movies.results = results;
         a.movies.searched = Some("night".into());
         a.movies.search.replace_text("night".to_owned());
+        // Movie results are their own page, and the top bar's field shows their words.
+        a.route = Route::MovieSearch("night".into());
+        a.search.replace_text("night");
     }),
     ("account-signed-in", |a| {
         a.account.connected = true;
@@ -891,7 +920,7 @@ fn song_queue(a: &mut App) {
 }
 
 fn song(a: &mut App, style: &str) {
-    let items = songs(8, 200, MediaKind::Song);
+    let items = songs(10, 200, MediaKind::Song);
     register(a, &items, true);
     a.config.music_player_style = style.into();
     now(a, items[0].clone(), true, Source::Stream);
@@ -1078,6 +1107,7 @@ fn channel(a: &mut App) {
     let mut items = videos(12, 60);
     for m in &mut items {
         m.creator = "Aurora Lab".into();
+        m.channel_id = channel_id(1);
         m.channel_follower_count = Some(1_240_000);
         m.live = false;
     }

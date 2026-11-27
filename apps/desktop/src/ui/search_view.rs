@@ -4,7 +4,7 @@
 
 use std::rc::Rc;
 
-use rune::{Color, El, SurfaceFit, col, el, row, text};
+use rune::{Color, El, SurfaceFit, col, el, row, spacer, text};
 use vidcue_core::{Media, MediaKind};
 
 use crate::app::{App, FeedRoute, Tab};
@@ -18,8 +18,21 @@ use crate::ui::widgets::{self, Kind, button};
 const TOP_SONGS: usize = 4;
 /// Height of one track row (`widgets::track_row`).
 const SONG_ROW: f32 = 60.0;
-/// Content width from which the songs sit beside the Top result rather than under it.
-const SIDE_BY_SIDE: f32 = 860.0;
+/// The Top result card's width beside the songs: compact, so the songs keep the room.
+const CARD_MIN: f32 = 360.0;
+const CARD_MAX: f32 = 420.0;
+/// The narrowest the song list beside the card may get (art, a title of about 280 pt, the
+/// duration and ⋮) before the two stack instead.
+const LIST_MIN: f32 = 440.0;
+/// Gap between the card and the song list.
+const PAIR_GAP: f32 = 28.0;
+
+/// The Top result's width and whether the songs sit beside it, for a content width `inner`.
+fn pair_layout(inner: f32, has_songs: bool) -> (f32, bool) {
+    let card = (inner * 0.36).clamp(CARD_MIN, CARD_MAX);
+    let beside = has_songs && inner - card - PAIR_GAP >= LIST_MIN;
+    (if beside { card } else { inner.min(520.0) }, beside)
+}
 
 /// True on a video search (any filter), which lists results instead of a card grid.
 pub fn is_video_search(route: &FeedRoute) -> bool {
@@ -342,16 +355,11 @@ fn top_result(
         return el();
     };
     let inner = (width - sz::PAGE_PAD * 2.0).max(320.0);
-    let side_by_side = inner >= SIDE_BY_SIDE && songs.is_some();
-    // Beside the songs the card takes a share of the row; under them it hugs its content
-    // instead of stretching an empty band across the page.
-    let card_w = if side_by_side {
-        (inner * 0.42).clamp(380.0, 520.0)
-    } else {
-        inner.min(520.0)
-    };
+    // Beside the songs whenever both fit, with a compact card so the first screen also
+    // reaches Artists and Albums; stacked only when the song titles would be squeezed.
+    let (card_w, side_by_side) = pair_layout(inner, songs.is_some());
     let round = matches!(m.kind, MediaKind::Artist | MediaKind::Channel);
-    let d = if side_by_side { 132.0 } else { 112.0 };
+    let d = if side_by_side { 112.0 } else { 96.0 };
     let r_art = if round { d / 2.0 } else { sz::R_CARD };
     let mut art = el()
         .size(d, d)
@@ -394,8 +402,8 @@ fn top_result(
     let mut card = row()
         .key("top-result")
         .w(card_w)
-        .padding(20.0)
-        .gap(22.0)
+        .padding(18.0)
+        .gap(18.0)
         .center_y()
         .radius(sz::R_PANEL)
         .clip_rounded(sz::R_PANEL)
@@ -428,12 +436,7 @@ fn top_result(
             .shrink()
             .min_w(0.0)
             .gap(4.0)
-            .child(
-                text(&m.title)
-                    .font(if side_by_side { ty::H1 } else { ty::H2 })
-                    .color(t.text)
-                    .max_lines(2),
-            )
+            .child(text(&m.title).font(ty::H2).color(t.text).max_lines(2))
             .child(text(sub).font(ty::BODY).color(t.muted).max_lines(1))
             .child(top_actions(app, tab, &media2, &sib2)),
     );
@@ -450,7 +453,7 @@ fn top_result(
             .child(left.w_full());
     };
     let list_w = if side_by_side {
-        inner - card_w - 28.0
+        inner - card_w - PAIR_GAP
     } else {
         inner
     };
@@ -470,10 +473,34 @@ fn top_result(
             .cursor(rune::Cursor::Pointer),
         );
     }
+    // "See all songs" opens the Songs filter with the same words.
+    let query = crate::feed::search_query(&route.request).unwrap_or_default();
+    let (rt, rtitle) = (route.tab, route.title.clone());
+    let see_all = widgets::button(t, "See all songs", None, widgets::Kind::Ghost)
+        .key("top-songs-all")
+        .on_press(move |s: &mut App| {
+            let f = FeedRoute {
+                tab: rt,
+                request: vidcue_core::BrowseRequest::MusicSearch {
+                    query: query.clone(),
+                    category: "songs".into(),
+                },
+                title: rtitle.clone(),
+            };
+            s.route = crate::app::Route::Feed(f.clone());
+            crate::feed::ensure(s, &f, false);
+        });
     let list = col()
         .key("top-songs-list")
         .gap(14.0)
-        .child(heading(app, "Songs"))
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .child(heading(app, "Songs"))
+                .child(spacer())
+                .child(see_all),
+        )
         .child(rows);
     if side_by_side {
         row()
@@ -481,7 +508,7 @@ fn top_result(
             .w_full()
             .px(sz::PAGE_PAD)
             .pb(30.0)
-            .gap(28.0)
+            .gap(PAIR_GAP)
             .items_start()
             .child(left)
             .child(list.grow(1.0).shrink().min_w(0.0))
@@ -642,9 +669,8 @@ pub fn search_in(s: &mut App, target: Catalog, query: &str) {
     s.search_pick = None;
     let (tab, request) = match target {
         Catalog::Movies => {
-            s.movies.search.replace_text(&q);
-            crate::movies::search(s);
-            s.go(crate::app::Route::Movies);
+            // Movie results are a page of their own; entering it runs the search.
+            s.go(crate::app::Route::MovieSearch(q));
             return;
         }
         Catalog::Videos => (Tab::Home, BrowseRequest::Search(q.clone())),

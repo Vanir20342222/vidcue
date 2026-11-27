@@ -759,7 +759,7 @@ fn resume_row(app: &App, items: &[(Media, u64)], width: f32) -> El {
     let (_, w) = widgets::grid_fit(inner, 188.0);
     let h = w * 9.0 / 16.0;
     let siblings: Rc<Vec<Media>> = Rc::new(items.iter().map(|(m, _)| m.clone()).collect());
-    let mut strip = row().px(sz::PAGE_PAD).gap(GAP).items_start();
+    let mut strip = row().gap(GAP).items_start();
     for (i, (m, ms)) in items.iter().enumerate() {
         let total = m.duration.unwrap_or(1).max(1) * 1000;
         let frac = (*ms as f32 / total as f32).clamp(0.02, 1.0);
@@ -853,13 +853,7 @@ fn resume_row(app: &App, items: &[(Media, u64)], width: f32) -> El {
                 .center_y()
                 .child(text("Continue watching").font(ty::SHELF).color(t.text)),
         )
-        .child(
-            el().key("continue-strip")
-                .w_full()
-                .scroll_x()
-                .scroll_edge_fade(sz::PAGE_PAD)
-                .child(strip),
-        )
+        .child(widgets::edge_strip("continue-strip", strip))
 }
 
 /// The tab's front page (Home's "For you", Music's home, Radio's channels).
@@ -987,7 +981,7 @@ fn saved_strip(app: &App, route: &FeedRoute, items: &[Media]) -> El {
     let t = &app.theme;
     let sib = Rc::new(items.to_vec());
     let playing_url = app.player.now.as_ref().map(|n| n.media.url.clone());
-    let mut strip = row().px(sz::PAGE_PAD).gap(10.0).center_y();
+    let mut strip = row().gap(10.0).center_y();
     for (i, m) in items.iter().enumerate() {
         let mut art = el()
             .size(36.0, 36.0)
@@ -1070,13 +1064,7 @@ fn saved_strip(app: &App, route: &FeedRoute, items: &[Media]) -> El {
                 .center_y()
                 .child(text("Your stations").font(ty::H2).color(t.text)),
         )
-        .child(
-            col()
-                .key("saved-strip-scroll")
-                .w_full()
-                .scroll_x()
-                .child(strip),
-        )
+        .child(widgets::edge_strip("saved-strip-scroll", strip))
 }
 
 /// A station's genre, lower-cased: cliamp names it in the creator slot ("cliamp radio" when it
