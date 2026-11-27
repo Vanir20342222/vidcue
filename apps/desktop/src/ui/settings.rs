@@ -169,7 +169,7 @@ fn section_label(sec: SettingsSection) -> &'static str {
 }
 
 /// The widest a settings or account form gets: one template for Settings and Accounts.
-pub const PAGE_MAX: f32 = 880.0;
+pub const PAGE_MAX: f32 = 960.0;
 
 thread_local! {
     /// The top bar's filter while a Settings view is being built (lower case, trimmed).
@@ -282,42 +282,6 @@ fn shell(app: &App, cx: &mut Cx<App>, section: Option<SettingsSection>) -> El {
     }
     FILTER.with(|f| f.borrow_mut().clear());
 
-    // The page's one search: it filters every settings page at once (the top bar only ever
-    // searches the catalog).
-    let mut nav = col()
-        .w(232.0)
-        .gap(2.0)
-        .child(
-            text("Settings")
-                .font(ty::H1)
-                .color(t.text)
-                .px(14.0)
-                .pb(14.0),
-        )
-        .child(
-            el().w_full().pb(12.0).child(
-                crate::ui::library::page_filter_field(app, "Search settings")
-                    .w_full()
-                    .min_w(0.0),
-            ),
-        );
-    let mut tabs = col().w_full().gap(2.0).role("tablist").focus_group();
-    if filter.is_empty() || accounts_hit {
-        tabs = tabs.child(accounts_nav_row(t, on_accounts && filter.is_empty()));
-    }
-    for (sec, label) in PAGES {
-        if !filter.is_empty() && !bodies.iter().any(|(p, _)| *p == sec) {
-            continue;
-        }
-        tabs = tabs.child(nav_row(
-            t,
-            sec,
-            label,
-            !on_accounts && sec == page && filter.is_empty(),
-        ));
-    }
-    nav = nav.child(tabs);
-
     let page_label = |p: SettingsSection| {
         PAGES
             .iter()
@@ -429,9 +393,76 @@ fn shell(app: &App, cx: &mut Cx<App>, section: Option<SettingsSection>) -> El {
         .h_full()
         .pt(sz::TOPBAR + 24.0)
         .px(sz::PAGE_PAD)
-        .gap(36.0)
-        .child(nav)
         .child(scroll)
+}
+
+/// Which pages hold something matching `filter`, and whether Accounts does.
+fn hits(app: &App, filter: &str) -> (bool, Vec<SettingsSection>) {
+    let accounts = filter
+        .split_whitespace()
+        .all(|w| ACCOUNTS_TERMS.contains(w) || ACCOUNTS_LABEL.to_lowercase().contains(w));
+    FILTER.with(|f| *f.borrow_mut() = filter.to_owned());
+    let pages = PAGES
+        .iter()
+        .filter(|(p, label)| {
+            sections_on(*p)
+                .iter()
+                .any(|sec| filtered_body(app, *sec, label).is_some())
+        })
+        .map(|(p, _)| *p)
+        .collect();
+    FILTER.with(|f| f.borrow_mut().clear());
+    (accounts, pages)
+}
+
+/// Settings' own navigation, shown in the sidebar while Settings is open (so the window never
+/// stacks the app's rail and a second list side by side): the title, the one "Search settings"
+/// field, then Accounts and the pages. A search keeps only the pages with a match.
+pub fn sidebar_nav(app: &App) -> El {
+    let t = &app.theme;
+    let filter = app.page_filter.trim().to_lowercase();
+    let on_accounts = app.route == Route::Account;
+    let page = page_of_route(&app.route);
+    let (accounts_hit, pages) = if filter.is_empty() {
+        (true, PAGES.iter().map(|(p, _)| *p).collect())
+    } else {
+        hits(app, &filter)
+    };
+    let mut tabs = col().w_full().gap(2.0).role("tablist").focus_group();
+    if accounts_hit {
+        tabs = tabs.child(accounts_nav_row(t, on_accounts && filter.is_empty()));
+    }
+    for (sec, label) in PAGES {
+        if !pages.contains(&sec) {
+            continue;
+        }
+        tabs = tabs.child(nav_row(
+            t,
+            sec,
+            label,
+            page == Some(sec) && filter.is_empty(),
+        ));
+    }
+    col()
+        .key("st-nav")
+        .w_full()
+        .gap(2.0)
+        .child(
+            text("Settings")
+                .font(ty::H1)
+                .color(t.text)
+                .px(12.0)
+                .pt(4.0)
+                .pb(14.0),
+        )
+        .child(
+            el().w_full().pb(12.0).child(
+                crate::ui::library::page_filter_field(app, "Search settings")
+                    .w_full()
+                    .min_w(0.0),
+            ),
+        )
+        .child(tabs)
 }
 
 /// Feed filters, kept in the engine and synced with the Vidcue account.

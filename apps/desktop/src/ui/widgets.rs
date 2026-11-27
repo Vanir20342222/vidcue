@@ -887,8 +887,12 @@ fn station_tint(app: &App, m: &Media) -> (Color, Color) {
     (a.mix(t.bg, pull), b.mix(t.bg, pull + 0.1))
 }
 
-/// A radio station: its logo contained on a tinted tile (stations are brands, not covers),
-/// a LIVE badge on the artwork, the name, and what is on air (or its genre).
+/// A radio station card, shaped like an album card: its picture fills the square at the card
+/// radius. A small logo (under [`STATION_LOGO_MIN`] px) would blur when stretched, so it sits
+/// contained on a tint sampled from its own colours instead. Every station is live, so a LIVE
+/// badge would say nothing; only the playing station is marked, with the equaliser and
+/// "Playing". The line under the name is what is on air when the stream says, else
+/// "Genre · Country".
 pub fn station_card(app: &App, m: &Media, cx: &CardCtx) -> El {
     let t = &app.theme;
     let key = cx.key.clone();
@@ -898,71 +902,76 @@ pub fn station_card(app: &App, m: &Media, cx: &CardCtx) -> El {
         .now
         .as_ref()
         .is_some_and(|n| n.media.url == m.url);
-    let (a, b) = station_tint(app, m);
-    let logo_side = (side * 0.58).round();
-    let logo_r = (logo_side * 0.16).max(8.0);
-    let logo = match app
+    let picture = app
         .images
         .get(&thumb_url(m, Size::SQUARE), Size::SQUARE)
-        .filter(|_| app.config.thumbnails)
-    {
-        Some(img) => el()
-            .size(logo_side, logo_side)
-            .radius(logo_r)
-            .clip_rounded(logo_r)
-            .fill(t.raised)
-            .shadow(0.0, 10.0, Color::BLACK.alpha(0.28))
-            .child(
-                el().w_full()
-                    .h_full()
-                    .pixels_fit(img.pixels(), rune::SurfaceFit::Fill)
-                    .transition(Transition::opacity()),
-            ),
-        None => el()
-            .size(logo_side, logo_side)
-            .radius(logo_r)
-            .center()
-            .fill(Color::WHITE.alpha(0.10))
-            .child(icon(&ic::RADIO, logo_side * 0.38).color(Color::WHITE.alpha(0.7))),
-    };
-    let more_key = format!("{key}-more");
-    let menu_items = media_menu(app, m);
-    let live = row()
-        .h(20.0)
-        .px(7.0)
-        .gap(5.0)
-        .center_y()
-        .radius(sz::R_XS)
-        .fill(t.error)
-        .child(el().size(6.0, 6.0).radius(3.0).fill(Color::WHITE))
-        .child(text("LIVE").font(ty::BADGE).color(Color::WHITE));
+        .filter(|_| app.config.thumbnails);
+    let small = picture
+        .as_ref()
+        .and_then(|img| img.size())
+        .is_some_and(|[w, h]| w.min(h) < STATION_LOGO_MIN);
     let mut art = el()
         .key(format!("{key}-art"))
         .w(side)
         .h(side)
         .radius(sz::R_CARD)
         .clip_rounded(sz::R_CARD)
-        .linear_gradient(0.75, [(0.0, a), (1.0, b)])
-        .matched(format!("art-{}", m.url))
-        .center()
-        .child(logo)
-        .child(el().pin(Some(10.0), Some(10.0), None, None).child(live))
-        .child(
-            el().key(more_key.clone())
-                .pin(None, Some(8.0), Some(8.0), None)
-                .size(32.0, 32.0)
-                .radius(16.0)
+        .fill(t.raised)
+        .matched(format!("art-{}", m.url));
+    art = match picture {
+        Some(img) if small => {
+            let (a, b) = station_tint(app, m);
+            let logo_side = (side * 0.62).round();
+            let r = (logo_side * 0.14).max(8.0);
+            art.linear_gradient(0.75, [(0.0, a), (1.0, b)])
                 .center()
-                .fill(Color::BLACK.alpha(0.55))
-                .group_opacity(0.0, 1.0)
-                .press_scale(0.9)
-                .role("button")
-                .label("More actions")
-                .cursor(rune::Cursor::Pointer)
-                .on_press(move |s: &mut App| open_menu(s, more_key.clone(), menu_items.clone()))
-                .child(icon(&ic::MORE, 16.0).color(Color::WHITE)),
+                .child(
+                    el().size(logo_side, logo_side)
+                        .radius(r)
+                        .clip_rounded(r)
+                        .shadow(0.0, 10.0, Color::BLACK.alpha(0.28))
+                        .child(
+                            el().w_full()
+                                .h_full()
+                                .pixels_fit(img.pixels(), rune::SurfaceFit::Fill)
+                                .transition(Transition::opacity()),
+                        ),
+                )
+        }
+        Some(img) => art.child(
+            el().w_full()
+                .h_full()
+                .pixels_fit(img.pixels(), rune::SurfaceFit::Fill)
+                .transition(Transition::opacity()),
+        ),
+        None => art.child(art_fallback(t, m, side * 0.22)),
+    };
+    let more_key = format!("{key}-more");
+    let menu_items = media_menu(app, m);
+    if playing {
+        // The playing station's artwork dims under its equaliser, so it reads as "on".
+        art = art.child(
+            el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .fill(Color::BLACK.alpha(0.35))
+                .inert(),
         );
-    // A play mark over the logo on hover; the playing station shows its equalizer instead.
+    }
+    art = art.child(
+        el().key(more_key.clone())
+            .pin(None, Some(8.0), Some(8.0), None)
+            .size(32.0, 32.0)
+            .radius(16.0)
+            .center()
+            .fill(Color::BLACK.alpha(0.55))
+            .group_opacity(0.0, 1.0)
+            .press_scale(0.9)
+            .role("button")
+            .label("More actions")
+            .cursor(rune::Cursor::Pointer)
+            .on_press(move |s: &mut App| open_menu(s, more_key.clone(), menu_items.clone()))
+            .child(icon(&ic::MORE, 16.0).color(Color::WHITE)),
+    );
+    // A play mark on hover; the playing station keeps its equaliser showing.
     art = art.child(
         el().pin(None, None, Some(10.0), Some(10.0))
             .size(40.0, 40.0)
@@ -977,28 +986,36 @@ pub fn station_card(app: &App, m: &Media, cx: &CardCtx) -> El {
                 icon(&ic::PLAY, 18.0).color(Color::BLACK)
             }),
     );
-    let on_air = station_now(app, m);
-    let (line, line_color) = match (&on_air, playing) {
-        (Some(track), _) => (track.clone(), if playing { t.accent } else { t.muted }),
-        (None, true) => ("Playing now".to_owned(), t.accent),
+    let line = match (station_now(app, m), playing) {
+        (Some(track), _) => track,
+        (None, true) => "Playing".to_owned(),
         (None, false) => {
-            let meta = meta_parts(app, m, true);
-            (
-                if meta.is_empty() {
-                    "Live radio".to_owned()
-                } else {
-                    meta
-                },
-                t.muted,
-            )
+            let s = station_subtitle(m);
+            if s.is_empty() { "Radio".to_owned() } else { s }
         }
     };
+    let mut sub = row().gap(6.0).center_y().min_w(0.0);
+    if playing {
+        sub = sub.child(text("Playing").font(ty::SMALL_STRONG).color(t.accent));
+        if line != "Playing" {
+            sub = sub.child(text("·").font(ty::SMALL).color(t.faint));
+        }
+    }
+    if !(playing && line == "Playing") {
+        sub = sub.child(
+            text(line)
+                .font(ty::SMALL)
+                .color(if playing { t.text } else { t.muted })
+                .max_lines(1)
+                .shrink(),
+        );
+    }
     let words = col()
         .gap(3.0)
         .w(side)
         .pt(10.0)
         .child(text(&m.title).font(ty::TITLE).color(t.text).max_lines(1))
-        .child(text(line).font(ty::SMALL).color(line_color).max_lines(1));
+        .child(sub);
     let media = m.clone();
     let siblings = cx.siblings.clone();
     let tab = cx.tab;
@@ -1020,6 +1037,57 @@ pub fn station_card(app: &App, m: &Media, cx: &CardCtx) -> El {
                 .child(art),
         )
         .child(words)
+}
+
+/// Below this many pixels on its short side a station picture is a logo, not a photo: it is
+/// shown contained on a tint rather than stretched across the card.
+pub const STATION_LOGO_MIN: u32 = 160;
+
+/// A station's line when nothing is known to be on air: "Genre · Country". cliamp names the
+/// genre in the creator slot; radio-browser puts the country there and its tags in the
+/// description, so the first tag is the genre.
+pub fn station_subtitle(m: &Media) -> String {
+    let cap = |s: &str| {
+        let s = s.trim();
+        let mut c = s.chars();
+        match c.next() {
+            Some(f) => f.to_uppercase().chain(c).collect::<String>(),
+            None => String::new(),
+        }
+    };
+    let generic = |s: &str| {
+        let s = s.trim().to_lowercase();
+        s.is_empty() || s == "cliamp radio" || s == "internet radio"
+    };
+    let tags = m.description.trim();
+    // radio-browser tags are a lower-case list ("jazz,smooth jazz"); a cliamp description is
+    // prose, so it never counts as tags.
+    let tag_list = !tags.is_empty()
+        && tags == tags.to_lowercase()
+        && !tags.contains(". ")
+        && tags.len() <= 160;
+    let first_tag = tag_list
+        .then(|| {
+            tags.split([',', ';', '/'])
+                .next()
+                .unwrap_or_default()
+                .trim()
+        })
+        .filter(|g| !g.is_empty() && g.len() <= 24 && g.split_whitespace().count() <= 3);
+    let creator = m.creator.split([',', '/', ';']).next().unwrap_or_default();
+    let mut parts: Vec<String> = Vec::new();
+    match first_tag {
+        // radio-browser: tags hold the genre, the creator slot holds the country.
+        Some(g) => {
+            parts.push(cap(g));
+            if !generic(creator) && !creator.eq_ignore_ascii_case(g) {
+                parts.push(cap(creator));
+            }
+        }
+        _ if !generic(creator) => parts.push(cap(creator)),
+        _ => {}
+    }
+    parts.join(" · ")
 }
 
 /// Artwork for an item whose picture is missing (or switched off): a two-colour gradient
@@ -1300,47 +1368,59 @@ pub const DURATION_COL: f32 = 44.0;
 
 /// Column geometry for numbered track lists (`track_row` and `track_header`), as YouTube
 /// Music's album and playlist tables: Title | Artist | Plays, then the save mark, the
-/// duration right-aligned and the hover ⋮. The flexible columns split what the fixed slots
-/// leave in fixed proportions (50 / 30 / 20), so every row's columns start at the same x and
-/// the table fills its width instead of stranding the durations. Narrow lists drop Plays
-/// first, then Artist (which moves under the title).
+/// duration right-aligned and the hover ⋮. A table never runs wider than [`TRACK_MAX`], so
+/// the columns stay close enough to read across on wide windows; within it the flexible
+/// columns split what the fixed slots leave in fixed proportions (title 45 %, artist 25 %,
+/// plays 20 % of the table, about), so every row's columns start at the same x. A list with
+/// no play counts gives the Plays share to Title and Artist instead of leaving a gap. Narrow
+/// lists drop Plays first, then Artist (which moves under the title).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TrackCols {
+    /// The whole row's width (the list width, capped at [`TRACK_MAX`]).
+    pub row: f32,
     pub title: f32,
     pub artist: Option<f32>,
     pub plays: Option<f32>,
 }
 
+/// The widest a track table grows; wider windows leave the space to the right of it.
+pub const TRACK_MAX: f32 = 1100.0;
 const TRACK_GAP: f32 = 14.0;
 const TRACK_NUM: f32 = 28.0;
 const TRACK_ART: f32 = 44.0;
 const TRACK_BTN: f32 = 34.0;
 
+/// [`track_cols_for`] with the Plays column kept when there is room.
 pub fn track_cols(width: f32) -> TrackCols {
+    track_cols_for(width, true)
+}
+
+/// Column geometry for a list `width` wide; `plays` says whether any row has a play count.
+pub fn track_cols_for(width: f32, plays: bool) -> TrackCols {
+    let width = width.min(TRACK_MAX);
     // Padding, number, art, save, duration, ⋮ and the gaps between those six.
     let fixed =
         20.0 + TRACK_NUM + TRACK_ART + TRACK_BTN + DURATION_COL + TRACK_BTN + TRACK_GAP * 5.0;
     let artist = width >= 760.0;
-    let plays = width >= 1000.0;
+    let plays = plays && width >= 1000.0;
     let extra = TRACK_GAP * (artist as u8 + plays as u8) as f32;
     let rest = (width - fixed - extra).max(120.0);
-    match (artist, plays) {
-        (true, true) => TrackCols {
-            title: rest * 0.5,
-            artist: Some(rest * 0.3),
-            plays: Some(rest * 0.2),
-        },
-        (true, false) => TrackCols {
-            title: rest * 0.6,
-            artist: Some(rest * 0.4),
-            plays: None,
-        },
-        _ => TrackCols {
-            title: rest,
-            artist: None,
-            plays: None,
-        },
+    let (title, artist, plays) = match (artist, plays) {
+        (true, true) => (rest * 0.5, Some(rest * 0.28), Some(rest * 0.22)),
+        (true, false) => (rest * 0.62, Some(rest * 0.38), None),
+        _ => (rest, None, None),
+    };
+    TrackCols {
+        row: width,
+        title,
+        artist,
+        plays,
     }
+}
+
+/// Whether a list's Plays column has anything to show.
+pub fn any_plays(items: &[Media]) -> bool {
+    items.iter().any(|m| !plays_text(m).is_empty())
 }
 
 /// A track's third column: its play count ("48M plays") or view count, when YouTube gave one.
@@ -1365,11 +1445,11 @@ fn plays_text(m: &Media) -> String {
 /// way, so the header and rows line up).
 pub fn track_header_for(app: &App, width: f32, items: &[Media]) -> El {
     let t = &app.theme;
-    let cols = track_cols(width);
+    let cols = track_cols_for(width, any_plays(items));
     let label = |s: &str| text(s).font(ty::SMALL_STRONG).color(t.faint).max_lines(1);
     let mut r = row()
         .key("track-header")
-        .w_full()
+        .w(cols.row)
         .h(36.0)
         .px(10.0)
         .gap(TRACK_GAP)
@@ -1381,11 +1461,10 @@ pub fn track_header_for(app: &App, width: f32, items: &[Media]) -> El {
         r = r.child(el().w(w).child(label("Artist")));
     }
     if let Some(w) = cols.plays {
-        let any = items.iter().any(|m| !plays_text(m).is_empty());
-        r = r.child(el().w(w).child(if any { label("Plays") } else { el() }));
+        r = r.child(el().w(w).child(label("Plays")));
     }
     col()
-        .w_full()
+        .w(cols.row)
         .child(
             r.child(el().w(TRACK_BTN))
                 .child(
@@ -1402,8 +1481,13 @@ pub fn track_header_for(app: &App, width: f32, items: &[Media]) -> El {
 /// play mark on hover, the equaliser while playing), art, title, artist, plays, then the save
 /// mark, the duration and the hover ⋮. `width` is the list's inner width.
 pub fn track_row(app: &App, m: &Media, index: usize, key: &str, width: f32) -> El {
+    track_row_in(app, m, index, key, track_cols(width))
+}
+
+/// [`track_row`] on columns worked out once for its whole list ([`track_cols_for`]), so a
+/// list without play counts drops that column on every row alike.
+pub fn track_row_in(app: &App, m: &Media, index: usize, key: &str, cols: TrackCols) -> El {
     let t = &app.theme;
-    let cols = track_cols(width);
     let playing = app
         .player
         .now
@@ -1477,7 +1561,7 @@ pub fn track_row(app: &App, m: &Media, index: usize, key: &str, width: f32) -> E
     let mut r = row()
         .key(key.to_owned())
         .label(m.title.as_str())
-        .w_full()
+        .w(cols.row)
         .h(60.0)
         .px(10.0)
         .gap(TRACK_GAP)

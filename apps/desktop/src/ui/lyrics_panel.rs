@@ -164,8 +164,9 @@ fn empty(app: &App, error: Option<&str>) -> El {
         )
 }
 
-/// Where the sung line rests, as a fraction of the lyrics viewport's height from its top.
-pub const ACTIVE_AT: f32 = 0.4;
+/// Where the sung line rests, as a fraction of the lyrics viewport's height from its top: just
+/// above the middle, so the lines already sung fill the top and the next ones the bottom.
+pub const ACTIVE_AT: f32 = 0.45;
 /// The ⋯ bar and gap above the lyrics' scroll viewport.
 const BAR_ROOM: f32 = 40.0;
 
@@ -176,7 +177,7 @@ fn lines(app: &App, track: &Track, h: f32) -> El {
     }
     let synced = track.synced();
     // `h` is the lyrics card; the scroll viewport is that less the ⋯ bar above it. The sung
-    // line rests at 40% of the viewport: the padding lets the first and last lines get there.
+    // line rests a little above the middle of the viewport: the padding lets the first and last lines get there.
     let vp = (h - BAR_ROOM).max(120.0);
     let mut list = col()
         .w_full()

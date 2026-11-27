@@ -397,7 +397,7 @@ impl Player {
     /// "Next from this list" when it has no name), or "Autoplay" for related picks.
     pub fn context_heading(&self) -> String {
         if self.context["related"].as_bool().unwrap_or(false) {
-            return "Autoplay".into();
+            return "Suggested".into();
         }
         let name = self
             .context_name

@@ -428,8 +428,11 @@ fn the_startup_offer_skips_closes_and_shows_install_progress() {
         a.update.prompt = true;
     });
     settle(&mut rt);
-    assert!(text_present(&rt, "Update available"));
-    // This test build cannot replace itself, so the dialog offers the release page.
+    assert!(text_present(&rt, "Vidcue 9.0.0"));
+    // The offer is a popover beside the page, not a modal over it: no scrim, no dialog layer.
+    assert!(rt.find("update-popover").is_some());
+    assert!(rt.find("update-prompt").is_none());
+    // This test build cannot replace itself, so the popover offers the release page.
     assert!(rt.find("update-now").is_none());
     assert!(text_present(&rt, "Open release page"));
     click(&mut rt, "update-skip");
@@ -460,11 +463,21 @@ fn the_startup_offer_skips_closes_and_shows_install_progress() {
     });
     settle(&mut rt);
     assert!(rt.find("update-hide").is_some());
+    assert!(
+        rt.find("update-prompt").is_none(),
+        "a running download never dims the page"
+    );
+    // Restarting into the installed build is the one decision, so it is a dialog.
     rt.update(|a, _| {
         a.update.state = State::Installed(offered_release());
-        a.update.prompt = false;
-        a.go_root(Route::Settings(SettingsSection::About));
+        a.update.prompt = true;
     });
+    settle(&mut rt);
+    assert!(rt.find("update-prompt").is_some());
+    assert!(rt.find("update-restart").is_some());
+    click(&mut rt, "update-later");
+    assert!(!rt.state.update.prompt);
+    rt.update(|a, _| a.go_root(Route::Settings(SettingsSection::About)));
     settle(&mut rt);
     assert!(rt.find("update-restart").is_some());
 }
@@ -508,6 +521,31 @@ fn video_up_next_column_collapses_to_give_the_video_the_width() {
     );
     click(&mut rt, "watch-show-side");
     assert!(!rt.state.player.side_hidden);
+}
+
+#[test]
+fn theatre_mode_keeps_the_title_in_view_and_opens_up_next_as_a_sheet() {
+    let mut rt = runtime(Some("watch"));
+    let column_toggle = rect_of(&rt, "np-hide");
+    rt.update(|s, _| s.player.theater = true);
+    settle(&mut rt);
+    // Up next's control stays where the column's own toggle was.
+    let rail = rect_of(&rt, "watch-show-side");
+    assert_eq!(
+        [rail[0], rail[1]],
+        [column_toggle[0], column_toggle[1]],
+        "the Up next control keeps its spot in theatre mode"
+    );
+    assert!(rt.find("watch-follow").is_some_and(|_| {
+        let r = rect_of(&rt, "watch-follow");
+        r[1] + r[3] <= SIZE.1
+    }));
+    click(&mut rt, "watch-show-side");
+    assert!(rt.state.player.side_drawer, "it opens the sheet");
+    assert!(rt.find("watch-sheet").is_some());
+    click(&mut rt, "np-sheet-close");
+    assert!(!rt.state.player.side_drawer);
+    assert!(rt.find("watch-sheet").is_none());
 }
 
 /// The rect of the visible element keyed `key`.
@@ -594,18 +632,51 @@ fn up_next_queue_rows_reorder_and_remove_with_undo() {
 }
 
 #[test]
-fn the_settings_rail_expands_and_saved_filters_beside_its_heading() {
-    // Settings shows the icon rail (its own section list is the second column); the visible
-    // toggle pins the full sidebar open.
-    let mut rt = runtime(Some("settings"));
-    assert!(!rt.state.sidebar_open);
-    click(&mut rt, "nav-toggle");
+fn settings_owns_the_sidebar_a_narrow_rail_opens_over_the_page_and_saved_filters_itself() {
+    // Settings puts its own list in the sidebar, with Back at the top: one column of
+    // navigation, never the app's rail beside a second list, and no catalog search field.
+    let rt = runtime(Some("settings"));
+    let keys: Vec<String> = rt.elements().into_iter().filter_map(|e| e.key).collect();
+    assert!(keys.iter().any(|k| k == "st-nav"), "Settings' list");
+    assert!(keys.iter().any(|k| k == "st-back"), "Back at its top");
     assert!(
-        rt.state.sidebar_open,
-        "the rail's toggle opens the full sidebar"
+        !keys.iter().any(|k| k == "nav-home"),
+        "no app destinations beside it"
     );
+    assert!(
+        !keys.iter().any(|k| k == "search-field"),
+        "no catalog search"
+    );
+
+    // A narrow window keeps the icon rail; its toggle opens the full panel over the page,
+    // which stays exactly where it was, and the scrim closes it.
+    let mut a = App::offline_for_tests();
+    app::setup(&mut a, std::sync::Arc::new(|| {}));
+    let (_, f) = crate::scenes::SCENES
+        .iter()
+        .find(|(n, _)| *n == "home")
+        .expect("scene exists");
+    f(&mut a);
+    let mut rt = Runtime::new(a, crate::ui::view, (1000.0, 760.0), Env::new(true, 1.0));
+    rt.poll = Some(app::poll);
+    rt.frame(0.0);
+    settle(&mut rt);
+    let main = |rt: &Runtime<App>| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("main"))
+            .expect("main")
+            .rect
+    };
+    let before = main(&rt);
     click(&mut rt, "nav-toggle");
-    assert!(!rt.state.sidebar_open, "and folds it back");
+    assert!(rt.state.sidebar_open, "the rail's toggle opens the panel");
+    assert!(rt.find("sidebar-overlay").is_some(), "over the page");
+    assert!(rt.find("over-nav-home").is_some(), "with labelled rows");
+    assert_eq!(main(&rt), before, "the page never shifts");
+    click(&mut rt, "sidebar-scrim");
+    assert!(!rt.state.sidebar_open, "the scrim closes it");
+    assert!(rt.find("sidebar-overlay").is_none());
 
     // Saved keeps the top bar a catalog search and filters itself with its own field, beside
     // the heading: two jobs, two fields, never one field changing behaviour by page.
@@ -652,6 +723,27 @@ fn back_and_forward_restore_each_search_query_and_pages_filter_themselves() {
     );
     click(&mut rt, "nav-forward");
     assert_eq!(rt.state.search.text, "modular synth");
+    // The field's scope chip reruns the words on screen in the picked catalog.
+    rt.update(|s, tx| {
+        s.run_menu(
+            crate::app::MenuAction::SearchScope(crate::app::SearchScope::Catalog(Tab::Music)),
+            tx,
+        )
+    });
+    settle(&mut rt);
+    match &rt.state.route {
+        Route::Feed(f) => {
+            assert_eq!(f.tab, Tab::Music, "the results move to Music");
+            assert_eq!(
+                crate::ui::search_view::query_of(f).as_deref(),
+                Some("modular synth"),
+                "with the same words"
+            );
+        }
+        r => panic!("not a results page: {r:?}"),
+    }
+    assert_eq!(rt.state.search.text, "modular synth", "still in the field");
+    click(&mut rt, "nav-back");
     click(&mut rt, "nav-back");
     click(&mut rt, "nav-back");
     assert_eq!(rt.state.search.text, "", "Home itself has no query");
@@ -830,9 +922,11 @@ fn the_capsule_queue_button_opens_up_next_and_up_next_shows_each_item_once() {
     }
     assert_eq!(
         count(&now),
-        2,
-        "the playing song shows under the cover and in Up next's pinned row, not in the list"
+        1,
+        "the playing song shows once, under the cover: not in Up next's list, and no pinned \
+         row repeats the hero beside it"
     );
+    assert!(rt.find("np-now-row").is_none());
     assert!(text_present(&rt, "Next from Night Drive"));
 }
 

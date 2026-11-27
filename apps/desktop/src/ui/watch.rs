@@ -115,25 +115,25 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
     }
 
     // Wide windows: the video on the left and YouTube's up-next column on the right, which
-    // the viewer can collapse to give the video the full width. Narrow windows and theatre
-    // mode stack them.
-    let split = win_w >= 1000.0 && !p.theater;
+    // the viewer can collapse to give the video the full width. Compact windows and theatre
+    // mode keep only the column's slim rail: its "Up next" control opens the panel as a sheet
+    // over the page, and the list also follows the description. Either way the control that
+    // opens Up next sits at the same spot, the page's top-right corner.
+    let split = win_w >= COMPACT_W && !p.theater;
     let show_side = split && !p.side_hidden;
+    let sheet = !split && p.side_drawer;
     let inset = sz::PANEL_INSET;
     // Collapsed, the column leaves a slim rail whose toggle sits exactly where the column's
     // hide button was.
     let side_w = if show_side { VIDEO_SIDE_W } else { RAIL_W };
-    let left_w = if split {
-        win_w - side_w - inset - sz::PAGE_PAD - 24.0
-    } else {
-        win_w - sz::PAGE_PAD * 2.0
-    };
+    let left_w = win_w - side_w - inset - sz::PAGE_PAD - 24.0;
     let room_h = win_h - sz::TOPBAR - inset;
 
-    // The standard layout keeps the title, the creator and actions row and the collapsed
-    // description in the first view under the video; theatre mode gives the stage the height.
+    // The video is capped so what sits under it stays in the first view: the title, creator
+    // and actions row and the collapsed description normally; theatre mode gives the stage
+    // the height but still keeps the title and the actions row on screen.
     let max_stage_h = if p.theater {
-        win_h - sz::TOPBAR - 40.0
+        (win_h - sz::TOPBAR - 4.0 - 18.0 - THEATER_ROOM).max(240.0)
     } else {
         (win_h - sz::TOPBAR - 4.0 - 18.0 - DETAILS_ROOM).max(240.0)
     };
@@ -152,91 +152,109 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
         .child(details(app, now));
 
     let which = panel(app, now);
-    if split {
-        let side = if show_side {
-            side_panel(
-                app,
-                cx,
-                now,
-                which,
-                side_w,
-                room_h - inset,
-                Mount::VideoColumn,
-            )
-        } else {
-            side_rail(app, side_w)
-        };
-        let left_scroll = col()
-            .key("watch-left")
-            .grow(1.0)
-            .min_w(0.0)
-            .h_full()
-            .scroll(ScrollSpec {
-                stick_bottom: false,
-            })
-            .on_scroll_offset(crate::ui::topbar::track(app))
-            .child(
-                col()
-                    .w_full()
-                    .pl(sz::PAGE_PAD)
-                    .pt(sz::TOPBAR + 4.0)
-                    .pb(80.0)
-                    .items_center()
-                    .child(left),
-            );
-        let mut root = el().key("watch-page").w_full().h_full().child(
-            row().w_full().h_full().gap(24.0).child(left_scroll).child(
-                el().key("watch-side")
-                    .pt(sz::TOPBAR)
-                    .pr(inset)
-                    .pb(inset)
-                    .child(side),
-            ),
-        );
-        if let Some(m) = queue_menu(app) {
-            root = root.child(m);
-        }
-        return root;
-    }
+    let side = if show_side {
+        side_panel(
+            app,
+            cx,
+            now,
+            which,
+            side_w,
+            room_h - inset,
+            Mount::VideoColumn,
+        )
+    } else {
+        side_rail(app, side_w, split)
+    };
     let mut page = col()
         .w_full()
-        .px(sz::PAGE_PAD)
+        .pl(sz::PAGE_PAD)
         .pt(sz::TOPBAR + 4.0)
         .pb(80.0)
         .gap(28.0)
         .items_center()
         .child(left);
     if !split {
-        page = page.child(side_panel(app, cx, now, which, left_w, 640.0, Mount::Plain));
+        // Compact and theatre layouts also list Up next after the description, as YouTube
+        // does below a theatre-mode video.
+        page = page.child(side_panel(app, cx, now, which, col_w, 640.0, Mount::Plain));
     }
+    let left_scroll = col()
+        .key("watch-left")
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .on_scroll_offset(crate::ui::topbar::track(app))
+        .child(page);
     let mut root = el().key("watch-page").w_full().h_full().child(
-        col()
-            .key("watch-scroll")
-            .w_full()
-            .h_full()
-            .scroll(ScrollSpec {
-                stick_bottom: false,
-            })
-            .on_scroll_offset(crate::ui::topbar::track(app))
-            .child(page),
+        row().w_full().h_full().gap(24.0).child(left_scroll).child(
+            el().key("watch-side")
+                .pt(sz::TOPBAR)
+                .pr(inset)
+                .pb(inset)
+                .child(side),
+        ),
     );
+    if sheet {
+        let sheet_w = (win_w - 24.0).min(VIDEO_SHEET_W);
+        let close = |s: &mut App| s.player.side_drawer = false;
+        root = root
+            .child(
+                el().key("watch-sheet-scrim")
+                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .fill(Color::BLACK.alpha(0.4))
+                    .transition(Transition::opacity())
+                    .on_press(close),
+            )
+            .child(
+                el().key("watch-sheet")
+                    .pin(None, Some(sz::TOPBAR), Some(inset), Some(inset))
+                    .w(sheet_w)
+                    .shadow(18.0, 48.0, Color::BLACK.alpha(0.45))
+                    .radius(sz::R_SIDEBAR)
+                    .transition(Transition::offset(32.0, 0.0).combined(Transition::opacity()))
+                    .child(side_panel(
+                        app,
+                        cx,
+                        now,
+                        which,
+                        sheet_w,
+                        room_h - inset,
+                        Mount::VideoSheet,
+                    )),
+            );
+    }
     if let Some(m) = queue_menu(app) {
         root = root.child(m);
     }
     root
 }
 
+/// Below this window width the video page keeps only the Up next rail; its control opens the
+/// panel as a sheet over the page.
+pub const COMPACT_W: f32 = 1100.0;
+
+/// The Up next sheet over a compact or theatre-mode video page.
+const VIDEO_SHEET_W: f32 = 420.0;
+
 /// Height kept under the video in the standard layout: a two-line title, the creator and
 /// actions row, and the description card collapsed to two lines.
 const DETAILS_ROOM: f32 = 262.0;
+
+/// Height kept under the video in theatre mode: a two-line title and the actions row.
+const THEATER_ROOM: f32 = 156.0;
 
 /// Width of the collapsed video column: the toggle (34 pt) at the column's tabs padding.
 const RAIL_W: f32 = 20.0 + 34.0 + 20.0;
 
 /// The collapsed video column: the Up next toggle where the column's hide button sits, with
-/// its name under it.
-fn side_rail(app: &App, w: f32) -> El {
+/// its name under it. With room for the column (`split`) it brings the column back; on
+/// compact windows and in theatre mode it opens the panel as a sheet over the page.
+fn side_rail(app: &App, w: f32, split: bool) -> El {
     let t = &app.theme;
+    let open = !split && app.player.side_drawer;
     col()
         .key("watch-side-rail")
         .w(w)
@@ -247,8 +265,19 @@ fn side_rail(app: &App, w: f32) -> El {
             widgets::icon_button(t, &PANEL_RIGHT, "Show Up next", 34.0)
                 .key("watch-show-side")
                 .role("switch")
-                .checked(false)
-                .on_press(|s: &mut App| s.player.side_hidden = false),
+                .checked(open)
+                .fill(if open {
+                    t.accent_soft
+                } else {
+                    Color::TRANSPARENT
+                })
+                .on_press(move |s: &mut App| {
+                    if split {
+                        s.player.side_hidden = false;
+                    } else {
+                        s.player.side_drawer = !s.player.side_drawer;
+                    }
+                }),
         )
         .child(text("Up next").font(ty::BADGE).color(t.muted))
 }
@@ -504,7 +533,6 @@ fn side_panel(
     h: f32,
     mount: Mount,
 ) -> El {
-    let sheet = mount == Mount::Sheet;
     let t = &app.theme;
     let music = now.is_music();
     let mut tabs = row()
@@ -554,6 +582,12 @@ fn side_panel(
                 .key("np-hide")
                 .on_press(move |s: &mut App| toggle_side(s, false)),
         );
+    } else if mount == Mount::VideoSheet {
+        tabs = tabs.child(spacer()).child(
+            widgets::icon_button(t, &ic::CLOSE, "Close Up next (Esc)", 34.0)
+                .key("np-sheet-close")
+                .on_press(|s: &mut App| s.player.side_drawer = false),
+        );
     }
     let inner_w = w - 24.0;
     let footer = which == Panel::UpNext;
@@ -570,7 +604,7 @@ fn side_panel(
     } else {
         (t.panel, t.hairline)
     };
-    let mut c = col()
+    let c = col()
         .key("np-panel")
         .w(w)
         .h(h)
@@ -581,11 +615,9 @@ fn side_panel(
         .border(1.0, line)
         .child(tabs)
         .child(el().h(1.0).w_full().fill(line));
-    if which == Panel::UpNext && !sheet {
-        // The playing item, pinned above the list so the list reads as what comes after it.
-        // In the narrow sheet the compact player under it already shows it.
-        c = c.child(now_playing_row(app, now, inner_w));
-    }
+    // No "Now playing" row here: wherever this panel shows, the playing item is already on
+    // screen (the music hero, the video, or the narrow sheet's compact player). The capsule's
+    // quick Up next, where nothing else shows it, pins one.
     let mut c = c.child(body);
     if footer {
         c = c.child(queue_footer(
@@ -663,12 +695,13 @@ fn queue_footer(app: &App, key: &str, line: Color, link: El) -> El {
     )
 }
 
-/// Where the side panel sits: the video page's collapsible column, the narrow music sheet
-/// (whose compact player already shows the playing item), or anywhere else.
+/// Where the side panel sits: the video page's collapsible column, the sheet over a compact
+/// or theatre-mode video page, the narrow music sheet, or anywhere else.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mount {
     Plain,
     VideoColumn,
+    VideoSheet,
     Sheet,
 }
 
@@ -688,36 +721,90 @@ fn scroll_body(content: El) -> El {
         .child(el().w_full().px(12.0).pt(10.0).pb(16.0).child(content))
 }
 
-/// Save, download, queue and share for a song or station, as icons under the stage.
-fn music_actions(app: &App, now: &session::Now) -> El {
+/// Save to library: a heart, as YouTube Music's like. The engine has no like/rating op, so
+/// the heart is Vidcue's own Save (Library → Saved).
+pub static HEART: Icon = Icon {
+    name: "vc-heart",
+    view: 24.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></g>"#,
+};
+
+/// [`HEART`], filled: the item is saved.
+pub static HEART_FILLED: Icon = Icon {
+    name: "vc-heart-filled",
+    view: 24.0,
+    body: r#"<g fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></g>"#,
+};
+
+/// The heart that saves `m` to the library, `d` pt across: filled in the accent once saved,
+/// with the save sparkle. Used beside Now Playing's title and in the capsule.
+pub fn heart_button(app: &App, m: &Media, d: f32, on_glass: bool) -> El {
     let t = &app.theme;
-    let m = &now.media;
     let saved = app.saved_urls.contains(&m.url);
-    let (save_m, q_m, dl_m, link) = (m.clone(), m.clone(), m.clone(), m.url.clone());
-    let mut r = row().gap(4.0).center_y();
-    let mut save = widgets::icon_button(
-        t,
-        if saved {
-            &ic::BOOKMARK_FILLED
+    let media = m.clone();
+    let rest = if on_glass { Color::WHITE } else { t.text };
+    let mut b = el()
+        .size(d, d)
+        .radius(d / 2.0)
+        .center()
+        .fill(if saved {
+            t.accent.alpha(0.18)
+        } else if on_glass {
+            Color::WHITE.alpha(0.10)
         } else {
-            &ic::BOOKMARK
-        },
-        if saved { "Saved" } else { "Save" },
-        40.0,
-    )
-    .key("watch-save")
-    .on_press(move |s: &mut App| s.toggle_saved(&save_m));
+            Color::TRANSPARENT
+        })
+        .hover(if on_glass {
+            Color::WHITE.alpha(0.2)
+        } else {
+            t.hover
+        })
+        .press_scale(0.9)
+        .role("switch")
+        .checked(saved)
+        .label(if saved {
+            "Saved to library"
+        } else {
+            "Save to library"
+        })
+        .help(if saved {
+            "Remove from library"
+        } else {
+            "Save to library"
+        })
+        .cursor(rune::Cursor::Pointer)
+        .on_press(move |s: &mut App| s.toggle_saved(&media))
+        .child(
+            icon(
+                if saved { &HEART_FILLED } else { &HEART },
+                (d * 0.48).round(),
+            )
+            .color(if saved { t.accent } else { rest }),
+        );
     if let Some(t0) = crate::fx::burst_at(app, &format!("save-{}", m.url)) {
-        save = save.child(
+        b = b.child(
             crate::fx::sparkles(t0, 22)
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                 .radius(sz::R_PILL),
         );
     }
-    r = r.child(save);
+    b
+}
+
+/// Beside a song's or station's title: the heart (Save to library) on its own, then download,
+/// add to queue, copy link and the artist as smaller icons.
+fn music_actions(app: &App, now: &session::Now) -> El {
+    let t = &app.theme;
+    let m = &now.media;
+    let (q_m, dl_m, link) = (m.clone(), m.clone(), m.url.clone());
+    let mut r = row()
+        .gap(2.0)
+        .center_y()
+        .child(heart_button(app, m, 46.0, true).key("watch-save"))
+        .child(el().w(1.0).h(22.0).mx(8.0).fill(Color::WHITE.alpha(0.16)));
     if now.source != Source::Radio && !now.live && !matches!(now.source, Source::Movie(_)) {
         r = r.child(
-            widgets::icon_button(t, &ic::DOWNLOAD, "Download", 40.0).on_press(
+            widgets::icon_button(t, &ic::DOWNLOAD, "Download", 36.0).on_press(
                 move |s: &mut App| {
                     crate::downloads::add(s, &dl_m, s.player.now.as_ref().is_some_and(|n| n.audio))
                 },
@@ -726,11 +813,11 @@ fn music_actions(app: &App, now: &session::Now) -> El {
     }
     r = r
         .child(
-            widgets::icon_button(t, &QUEUE_ADD, "Add to queue", 40.0)
+            widgets::icon_button(t, &QUEUE_ADD, "Add to queue", 36.0)
                 .on_press(move |s: &mut App| s.enqueue(&q_m)),
         )
         .child(
-            widgets::icon_button(t, &ic::LINK, "Copy link", 40.0).on_press_tx(
+            widgets::icon_button(t, &ic::LINK, "Copy link", 36.0).on_press_tx(
                 move |s: &mut App, tx: &mut Tx| {
                     tx.copy(link.clone());
                     s.toast(crate::app::ToastKind::Success, "Link copied");
@@ -740,7 +827,7 @@ fn music_actions(app: &App, now: &session::Now) -> El {
     if !m.channel_id.is_empty() {
         let media = m.clone();
         r = r.child(
-            widgets::icon_button(t, &ic::USER, "Go to artist", 40.0)
+            widgets::icon_button(t, &ic::USER, "Go to artist", 36.0)
                 .on_press(move |s: &mut App| s.open_channel(Tab::Music, &media)),
         );
     }
@@ -1137,7 +1224,9 @@ fn up_next(app: &App, w: f32) -> El {
             .gap(10.0)
             .center_y()
             .child(icon(&ic::SPARKLES, 14.0).color(if autoplay { t.accent } else { t.muted }))
-            .child(text("Autoplay").font(ty::LABEL).color(t.muted))
+            // The footer's Autoplay switch governs these picks; naming them "Suggested" keeps
+            // one "Autoplay" on screen.
+            .child(text("Suggested").font(ty::LABEL).color(t.muted))
             .child(el().h(1.0).grow(1.0).fill(t.hairline))
     };
     let ctx: Vec<Media> = p
@@ -1159,9 +1248,6 @@ fn up_next(app: &App, w: f32) -> El {
             } else {
                 row_
             });
-        }
-        if !related {
-            c = c.child(divider());
         }
     } else {
         c = c.child(divider()).child(
@@ -1211,12 +1297,12 @@ fn now_playing_row(app: &App, now: &session::Now, w: f32) -> El {
             .fill(Color::BLACK.alpha(0.45))
             .child(crate::ui::music::eq_bars(app, Color::WHITE)),
     );
-    let mut words = col().grow(1.0).shrink().min_w(0.0).gap(2.0).child(
-        text(&m.title)
-            .font(ty::BODY_STRONG)
-            .color(t.text)
-            .max_lines(1),
-    );
+    let mut words = col()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(2.0)
+        .child(text(&m.title).font(ty::TITLE).color(t.text).max_lines(1));
     if !m.creator.is_empty() {
         words = words.child(text(&m.creator).font(ty::SMALL).color(t.muted).max_lines(1));
     }
@@ -1300,7 +1386,7 @@ fn next_row(app: &App, m: &Media, key: &str, queued: Option<(usize, usize)>) -> 
         .is_some_and(|n| n.media.url == m.url);
     let mut words = col().grow(1.0).shrink().min_w(0.0).gap(3.0).child(
         text(&m.title)
-            .font(ty::BODY_STRONG)
+            .font(ty::TITLE)
             .color(if playing { t.accent } else { t.text })
             .wrap()
             .max_lines(2),

@@ -556,13 +556,15 @@ fn following_grid(app: &App, width: f32) -> El {
     let (cols, w) = crate::ui::library::grid_columns(width, 148.0);
     let d = w.min(168.0);
     let mut tiles = Vec::new();
-    for f in app
+    let mut follows: Vec<&Follow> = app
         .library
         .local
         .follows
         .iter()
         .filter(|f| app.page_match([f.title.as_str()]))
-    {
+        .collect();
+    crate::ui::library::sorted_by(&mut follows, app.library.sort, |f| (f.title.as_str(), ""));
+    for f in follows {
         let (id, title, thumb) = (f.channel_id.clone(), f.title.clone(), f.thumbnail.clone());
         let (uid, utitle, uthumb) = (id.clone(), title.clone(), thumb.clone());
         let unfollow = el()
@@ -658,19 +660,42 @@ pub fn overview(app: &App, cx: &mut rune::Cx<App>) -> El {
     if !filtering {
         tiles.push(create_card(app, card_w));
     }
-    tiles.extend(
-        l.playlists
+    // Synced and offline playlists in one order: as kept (synced first), or by title.
+    let sort = app.library.sort;
+    let mut synced: Vec<&Playlist> = l
+        .playlists
+        .iter()
+        .filter(|p| app.page_match([p.title.as_str()]))
+        .collect();
+    let mut offline: Vec<&vidcue_core::offline::OfflinePlaylist> = app
+        .library
+        .playlists
+        .iter()
+        .filter(|p| app.page_match([p.title.as_str()]))
+        .collect();
+    if sort == crate::ui::library::Sort::Title {
+        let mut all: Vec<(String, El)> = synced
             .iter()
-            .filter(|p| app.page_match([p.title.as_str()]))
-            .map(|p| playlist_card(app, p, card_w)),
-    );
-    tiles.extend(
-        app.library
-            .playlists
-            .iter()
-            .filter(|p| app.page_match([p.title.as_str()]))
-            .map(|p| crate::ui::library::offline_card(app, p, card_w)),
-    );
+            .map(|p| (p.title.to_lowercase(), playlist_card(app, p, card_w)))
+            .chain(offline.iter().map(|p| {
+                (
+                    p.title.to_lowercase(),
+                    crate::ui::library::offline_card(app, p, card_w),
+                )
+            }))
+            .collect();
+        all.sort_by(|a, b| a.0.cmp(&b.0));
+        tiles.extend(all.into_iter().map(|(_, e)| e));
+    } else {
+        crate::ui::library::sorted_by(&mut synced, sort, |p| (p.title.as_str(), ""));
+        crate::ui::library::sorted_by(&mut offline, sort, |p| (p.title.as_str(), ""));
+        tiles.extend(synced.into_iter().map(|p| playlist_card(app, p, card_w)));
+        tiles.extend(
+            offline
+                .into_iter()
+                .map(|p| crate::ui::library::offline_card(app, p, card_w)),
+        );
+    }
     if filtering && tiles.is_empty() {
         return c.child(crate::ui::widgets::empty_state(
             t,

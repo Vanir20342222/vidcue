@@ -199,9 +199,10 @@ pub const SCENES: &[Scene] = &[
         a.library.history = items;
         a.route = Route::Library(LibraryTab::History);
     }),
-    ("settings-sidebar-open", |a| {
+    // Narrow-only: render below 1100 px wide (the rail's toggle opened the panel over Home).
+    ("home-rail-open", |a| {
+        home(a);
         a.sidebar_open = true;
-        a.route = Route::Settings(SettingsSection::Appearance);
     }),
     ("search-scope-menu", |a| {
         a.library.saved = videos(8, 40);
@@ -318,7 +319,7 @@ pub const SCENES: &[Scene] = &[
     }),
     ("settings-search", |a| {
         a.route = Route::Settings(SettingsSection::Appearance);
-        a.page_filter = "folder".into();
+        a.set_page_filter("folder");
     }),
     ("settings-playback", |a| {
         a.route = Route::Settings(SettingsSection::Playback)
@@ -397,6 +398,26 @@ pub const SCENES: &[Scene] = &[
             .progress
             .bytes
             .store(23_400_000, std::sync::atomic::Ordering::Relaxed);
+        a.update.prompt = true;
+    }),
+    // The download running in the background with its popover closed: only the shell
+    // indicator shows it.
+    ("update-downloading-hidden", |a| {
+        home(a);
+        a.update.method = crate::updater::Method::WindowsInstaller;
+        a.update.state = crate::updater::State::Installing(sample_release());
+        a.update
+            .progress
+            .bytes
+            .store(23_400_000, std::sync::atomic::Ordering::Relaxed);
+    }),
+    // A source build finished: the one update step that asks, as a dialog.
+    ("update-ready", |a| {
+        home(a);
+        a.update.method = crate::updater::Method::Source {
+            launcher: "/home/user/.local/bin/vidcue".into(),
+        };
+        a.update.state = crate::updater::State::Installed(sample_release());
         a.update.prompt = true;
     }),
     ("settings-update-building", |a| {
@@ -610,6 +631,10 @@ fn fill(a: &mut App, route: FeedRoute, items: Vec<Media>, title: &str) {
             ..Default::default()
         },
     );
+    // A results page shows its words in the top bar's field, as after a real search.
+    if let Some(q) = crate::ui::search_view::query_of(&route) {
+        a.search.replace_text(&q);
+    }
     a.route = Route::Feed(route);
 }
 
@@ -877,9 +902,24 @@ fn song(a: &mut App, style: &str) {
     a.player.lives.set_levels(0.78, 0.7, 0.86);
     a.player.context = serde_json::json!({ "items": items[1..] });
     a.player.context_name = Some("Night Drive".into());
-    let lines = vidcue_providers::lyrics::parse(
-        "[00:45.00]Headlights paint the empty road\n[00:52.00]Radio hums a song I know\n[00:59.00]Every mile a little slower\n[01:05.00]Midnight drive, I'm going home\n[01:12.00]City fading in the mirror\n[01:19.00]Stars are getting closer, clearer",
-    )
+    let lines = vidcue_providers::lyrics::parse(concat!(
+        "[00:12.00]Engine low and the windows down\n",
+        "[00:18.00]Last light leaving the edge of town\n",
+        "[00:24.00]Every sign a shade of blue\n",
+        "[00:30.00]Every turn still leads to you\n",
+        "[00:37.00]\n",
+        "[00:45.00]Headlights paint the empty road\n",
+        "[00:52.00]Radio hums a song I know\n",
+        "[00:59.00]Every mile a little slower\n",
+        "[01:05.00]Midnight drive, I'm going home\n",
+        "[01:12.00]City fading in the mirror\n",
+        "[01:19.00]Stars are getting closer, clearer\n",
+        "[01:26.00]Hold the wheel and hold the tune\n",
+        "[01:33.00]Chasing down a paper moon\n",
+        "[01:40.00]\n",
+        "[01:48.00]Midnight drive, I'm going home\n",
+        "[01:55.00]Midnight drive, I'm going home",
+    ))
     .unwrap_or_default();
     let l = &mut a.player.lyrics;
     l.url = a
@@ -896,7 +936,7 @@ fn song(a: &mut App, style: &str) {
         instrumental: false,
         lines,
     }];
-    l.active = Some(3);
+    l.active = Some(8);
     a.route = Route::Watch;
 }
 

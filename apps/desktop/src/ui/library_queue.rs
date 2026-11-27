@@ -9,9 +9,10 @@ use rune::{Drag, El, Icon, KeyEvent, Phase, Tx, col, el, icon, text};
 use vidcue_core::Media;
 
 use super::{
-    ROW_H, RowOpts, Tone, list_row, move_target, plural, presence, section_title, short_hash,
+    Layout, ROW_H, RowOpts, Tone, list_header, list_row, move_target, plural, presence,
+    section_title, short_hash, third_label,
 };
-use crate::app::{App, MenuAction, MenuItem};
+use crate::app::{App, MenuAction, MenuItem, ToastAction, ToastKind};
 use crate::icons as ic;
 use crate::player::session::{play_next_item, queue_move, queue_remove};
 use crate::theme::{Theme, sz, ty};
@@ -117,11 +118,10 @@ pub(super) fn body(app: &App, inner: f32) -> El {
         ));
     }
     if !filtering || !queued.is_empty() {
-        page = page.child(section_title(
-            t,
-            "Next in queue",
-            (!queued.is_empty()).then(|| plural(queued.len(), "item")),
-        ));
+        page = page.child(next_heading(app, queued.len()));
+        if !queued.is_empty() {
+            page = page.child(list_header(app, inner, true, queue_third(app)));
+        }
     }
     if queue.is_empty() {
         page = page.child(
@@ -200,6 +200,8 @@ fn media_row(app: &App, m: &Media, kind: Kind, key: &str, inner: f32) -> El {
             menu: Some(menu(app, m, kind)),
             // The queue's ⋮ carries its moves, so it stays in view for every row.
             more_always: true,
+            layout: Layout::Table,
+            third: queue_third(app).is_some(),
             tone: match kind {
                 Kind::Now => Tone::Now,
                 Kind::Queued(_) => Tone::Normal,
@@ -323,33 +325,112 @@ fn menu(app: &App, m: &Media, kind: Kind) -> Vec<MenuItem> {
     items
 }
 
+/// The queue table's third column, over everything it lists (now, queued and the list), so
+/// every row shares one set of columns.
+fn queue_third(app: &App) -> Option<&'static str> {
+    let mut all: Vec<Media> = app.player.queue.clone();
+    all.extend(app.player.context_items());
+    if let Some(n) = &app.player.now {
+        all.push(n.media.clone());
+    }
+    third_label(&all)
+}
+
+/// "Next in queue" with its count, and Clear on the section it empties. Clear takes the whole
+/// manual queue, also what a filter hides, so with a filter on it says "Clear all".
+fn next_heading(app: &App, shown: usize) -> El {
+    let t = &app.theme;
+    let total = app.player.queue.len();
+    let mut heading = section_title(
+        t,
+        "Next in queue",
+        (shown > 0).then(|| plural(shown, "item")),
+    );
+    if total > 0 {
+        let label = if app.page_filter.is_empty() {
+            format!("Clear {total}")
+        } else {
+            format!("Clear all {total}")
+        };
+        heading = heading.child(el().grow(1.0)).child(
+            widgets::button(t, &label, Some(&ic::TRASH), widgets::Kind::Ghost)
+                .key("queue-clear")
+                .help("Remove everything you queued (Now playing and the list keep going)")
+                .on_press(clear),
+        );
+    }
+    heading
+}
+
 /// Empties the manual queue, last item first, one engine call at a time so each index and
-/// URL check still holds when it runs.
+/// URL check still holds when it runs; then offers Undo with what it took.
 pub(super) fn clear(app: &mut App) {
-    let pending: Vec<(usize, String)> = app
-        .player
-        .queue
+    let taken = app.player.queue.clone();
+    let pending: Vec<(usize, String)> = taken
         .iter()
         .enumerate()
         .map(|(i, m)| (i, m.url.clone()))
         .collect();
     app.player.queue.clear();
-    clear_step(app, pending);
+    clear_step(app, pending, taken);
 }
 
-fn clear_step(app: &mut App, mut pending: Vec<(usize, String)>) {
-    use crate::app::ToastKind;
+fn clear_step(app: &mut App, mut pending: Vec<(usize, String)>, taken: Vec<Media>) {
     use crate::backend::op;
     use serde_json::json;
     let Some((index, url)) = pending.pop() else {
-        app.toast(ToastKind::Success, "Queue cleared");
+        let n = taken.len();
+        app.toast_with(
+            ToastKind::Info,
+            format!("Cleared {}", plural(n, "item")),
+            Some(("Undo".into(), ToastAction::UndoQueueClear(taken))),
+        );
         app.player.refresh_up_next(&app.be);
         return;
     };
     app.be.call(
         op("queue_remove", json!({ "index": index, "url": url })),
         move |app, r, _| match r {
-            Ok(_) => clear_step(app, pending),
+            Ok(_) => clear_step(app, pending, taken),
+            Err(e) => {
+                app.toast(ToastKind::Error, e.to_string());
+                app.player.refresh_up_next(&app.be);
+            }
+        },
+    );
+}
+
+/// Undo for Clear: queues the cleared items again, in their order and ahead of anything queued
+/// since, one engine call at a time.
+pub fn restore(app: &mut App, items: Vec<Media>) {
+    restore_step(app, items, 0);
+}
+
+fn restore_step(app: &mut App, items: Vec<Media>, at: usize) {
+    use crate::backend::op;
+    use serde_json::json;
+    let Some(media) = items.get(at).cloned() else {
+        app.player.refresh_up_next(&app.be);
+        return;
+    };
+    let url = media.url.clone();
+    app.be.call(
+        op("enqueue", json!({ "media": media })),
+        move |app, r, _| match r {
+            Ok(v) => {
+                let count = v["count"].as_u64().unwrap_or(0) as usize;
+                if count > 0 && count - 1 > at {
+                    app.be.call(
+                        op(
+                            "queue_move",
+                            json!({ "from": count - 1, "to": at, "url": url }),
+                        ),
+                        move |app, _, _| restore_step(app, items, at + 1),
+                    );
+                } else {
+                    restore_step(app, items, at + 1);
+                }
+            }
             Err(e) => {
                 app.toast(ToastKind::Error, e.to_string());
                 app.player.refresh_up_next(&app.be);

@@ -1,16 +1,20 @@
-//! The update offer: a dialog when the startup check finds a release, and the status block in
-//! Settings → About. Both show the same actions, so an update started in one shows in the other.
+//! Updates run in the background. A release found by the startup check shows as a small
+//! indicator in the shell ([`shell_indicator`]) and in Settings → About, never as a modal over
+//! the page: the offer and the download sit in a non-blocking popover under the top bar
+//! ([`prompt`] while the details are open), and progress keeps showing in the indicator and in
+//! About. Only the one real decision, restarting into an installed build, opens a dialog.
 
 use std::sync::atomic::Ordering;
 
-use rune::{El, Transition, Tx, col, el, row, text};
+use rune::{Color, El, Transition, Tx, col, el, row, text};
 use vidcue_services::update::Release;
 
 use crate::app::App;
 use crate::icons as ic;
-use crate::theme::{Theme, ty};
+use crate::theme::{Theme, sz, ty};
 use crate::ui::widgets::{self, Kind, badge, button};
 use crate::updater::{self, Method, State, VERSION};
+use rune::icon;
 
 fn note(t: &Theme, ok: bool, msg: &str) -> El {
     let c = if ok { t.success } else { t.error };
@@ -65,6 +69,28 @@ fn offer_actions(app: &App, release: &Release) -> El {
     r
 }
 
+/// How far an installer download has got, 0–1, when its size is known.
+fn download_fraction(app: &App, release: &Release) -> Option<f32> {
+    if app.update.method != Method::WindowsInstaller {
+        return None;
+    }
+    let total = release.windows_installer().map(|a| a.size).unwrap_or(0);
+    (total > 0).then(|| {
+        let got = app.update.progress.bytes.load(Ordering::Relaxed);
+        (got as f64 / total as f64).clamp(0.0, 1.0) as f32
+    })
+}
+
+fn progress_bar(t: &Theme, frac: f32, h: f32) -> El {
+    el().w_full().h(h).radius(h / 2.0).fill(t.overlay).child(
+        el().w_frac(frac.clamp(0.0, 1.0))
+            .h(h)
+            .radius(h / 2.0)
+            .fill(t.accent)
+            .motion(rune::tok::motion::GLIDE),
+    )
+}
+
 /// The progress of an install under way.
 fn installing(app: &App, release: &Release) -> El {
     let t = &app.theme;
@@ -73,11 +99,6 @@ fn installing(app: &App, release: &Release) -> El {
         Method::WindowsInstaller => {
             let got = app.update.progress.bytes.load(Ordering::Relaxed);
             let total = release.windows_installer().map(|a| a.size).unwrap_or(0);
-            let frac = if total > 0 {
-                (got as f64 / total as f64) as f32
-            } else {
-                0.0
-            };
             let label = if total > 0 && got >= total {
                 "Starting the installer. Vidcue will close and open again.".to_owned()
             } else if total > 0 {
@@ -90,15 +111,18 @@ fn installing(app: &App, release: &Release) -> El {
             } else {
                 format!("Downloading {}…", release.tag)
             };
-            c = c.child(text(label).font(ty::SMALL).color(t.text)).child(
-                el().w_full().h(4.0).radius(2.0).fill(t.overlay).child(
-                    el().w_frac(frac.clamp(0.0, 1.0))
-                        .h(4.0)
-                        .radius(2.0)
-                        .fill(t.accent)
-                        .motion(rune::tok::motion::GLIDE),
-                ),
-            );
+            c = c
+                .child(text(label).font(ty::SMALL).color(t.text))
+                .child(progress_bar(
+                    t,
+                    download_fraction(app, release).unwrap_or(0.0),
+                    4.0,
+                ))
+                .child(
+                    text("You can keep using Vidcue while it downloads.")
+                        .font(ty::SMALL)
+                        .color(t.muted),
+                );
         }
         _ => {
             let line = app.update.progress.line.lock().unwrap().clone();
@@ -189,79 +213,182 @@ fn installed(app: &App, release: &Release) -> El {
         )
 }
 
-/// The dialog the startup check opens when a newer release exists.
+/// The shell's update indicator: nothing until a release is found, then a small pill. It
+/// reads "Update" with an accent dot while a release waits, "Updating 38 %" with a thin bar
+/// while it downloads or builds, and "Restart to update" once the new build is in place.
+/// Pressing it opens the details popover (or the restart dialog). Mount it once in the
+/// shell's chrome; it takes no room when there is nothing to say.
+pub fn shell_indicator(app: &App) -> El {
+    let t = &app.theme;
+    let Some(release) = app.update.release() else {
+        return el().key("update-indicator-none");
+    };
+    let pill = |label: String, primary: bool| {
+        row()
+            .key("update-indicator")
+            .h(32.0)
+            .px(12.0)
+            .gap(8.0)
+            .center_y()
+            .radius(sz::R_PILL)
+            .fill(if primary { t.accent } else { t.surface })
+            .border(1.0, if primary { t.accent } else { t.hairline })
+            .hover(if primary {
+                t.accent.mix(Color::WHITE, 0.12)
+            } else {
+                t.hover
+            })
+            .press_scale(0.96)
+            .role("button")
+            .label(label.as_str())
+            .focusable(true)
+            .cursor(rune::Cursor::Pointer)
+            .transition(Transition::opacity())
+            .on_press(|s: &mut App| s.update.prompt = !s.update.prompt)
+    };
+    match &app.update.state {
+        State::Available(_) => pill("Update".into(), false)
+            .child(el().size(8.0, 8.0).radius(4.0).fill(t.accent))
+            .child(text("Update").font(ty::SMALL_STRONG).color(t.text)),
+        State::Installing(_) => {
+            let frac = download_fraction(app, release);
+            let label = match frac {
+                Some(f) => format!("Updating {:.0} %", f * 100.0),
+                None => "Updating…".to_owned(),
+            };
+            pill(label.clone(), false)
+                .child(icon(&ic::DOWNLOAD, 14.0).color(t.accent))
+                .child(
+                    col()
+                        .gap(4.0)
+                        .child(text(label).font(ty::SMALL_STRONG).color(t.text))
+                        .child(
+                            el().w(84.0)
+                                .child(progress_bar(t, frac.unwrap_or(0.35), 3.0)),
+                        ),
+                )
+        }
+        State::Installed(_) => pill("Restart to update".into(), true)
+            .child(icon(&ic::REFRESH, 14.0).color(t.on_accent))
+            .child(
+                text("Restart to update")
+                    .font(ty::SMALL_STRONG)
+                    .color(t.on_accent),
+            ),
+        _ => el().key("update-indicator-none"),
+    }
+}
+
+/// The update's details while they are open: a popover under the top bar for the offer and
+/// the download (the page stays usable and undimmed beside it), and a dialog only when the
+/// new build is installed and Vidcue has to restart into it.
 pub fn prompt(app: &App) -> El {
     let t = &app.theme;
     let Some(release) = app.update.release() else {
         return el().key("update-prompt-none");
     };
-    let r = 24.0;
-    let mut body = col()
-        .w_full()
-        .gap(12.0)
-        .child(
-            row()
-                .gap(10.0)
-                .center_y()
-                .child(badge("New", t.accent, t.on_accent))
-                .child(text("Update available").font(ty::H3).color(t.text)),
-        )
-        .child(
-            text(format!(
-                "Vidcue {} is out. You have {VERSION}.",
-                release.version
-            ))
-            .font(ty::BODY)
-            .color(t.text)
-            .wrap(),
-        );
-    for n in &release.notes {
-        body = body.child(text(n).font(ty::SMALL).color(t.muted).wrap());
+    if matches!(app.update.state, State::Installed(_)) {
+        return restart_dialog(app, release);
     }
-    let mut footer = row().w_full().gap(10.0).center_y();
+    let close = |label: &str, key: &str| {
+        button(t, label, None, Kind::Secondary)
+            .key(key)
+            .on_press(|s: &mut App| s.update.prompt = false)
+    };
+    let mut body = col().w_full().gap(10.0).child(
+        row()
+            .w_full()
+            .gap(10.0)
+            .center_y()
+            .child(badge("New", t.accent, t.on_accent))
+            .child(
+                text(format!("Vidcue {}", release.version))
+                    .font(ty::H3)
+                    .color(t.text)
+                    .grow(1.0),
+            )
+            .child(
+                widgets::icon_button(t, &ic::CLOSE, "Close", 30.0)
+                    .key("update-close")
+                    .on_press(|s: &mut App| s.update.prompt = false),
+            ),
+    );
+    let mut footer = row().w_full().gap(8.0).center_y();
     match &app.update.state {
         State::Available(_) => {
+            body = body.child(
+                text(format!("You have {VERSION}."))
+                    .font(ty::SMALL)
+                    .color(t.muted),
+            );
+            for n in release.notes.iter().take(3) {
+                body = body.child(
+                    row()
+                        .gap(8.0)
+                        .items_start()
+                        .child(el().mt(7.0).size(4.0, 4.0).radius(2.0).fill(t.muted))
+                        .child(text(n).font(ty::SMALL).color(t.text).wrap().grow(1.0)),
+                );
+            }
             body = body.child(
                 text(how(&app.update.method))
                     .font(ty::SMALL)
                     .color(t.muted)
                     .wrap(),
             );
-            footer = footer
-                .child(offer_actions(app, release))
-                .child(widgets::spacer_el())
+            // The main choice on one line, the quieter ones under it, so nothing is cut off.
+            footer = footer.child(offer_actions(app, release));
+            body = body.child(footer);
+            footer = row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
                 .child(
                     button(t, "Skip this version", None, Kind::Ghost)
                         .key("update-skip")
                         .on_press(updater::skip),
                 )
-                .child(
-                    button(t, "Later", None, Kind::Secondary)
-                        .key("update-later")
-                        .on_press(|s: &mut App| s.update.prompt = false),
-                );
+                .child(widgets::spacer_el())
+                .child(close("Later", "update-later"));
         }
         State::Installing(_) => {
             body = body.child(installing(app, release));
-            footer = footer.child(widgets::spacer_el()).child(
-                button(t, "Hide", None, Kind::Secondary)
-                    .key("update-hide")
-                    .on_press(|s: &mut App| s.update.prompt = false),
-            );
-        }
-        State::Installed(_) => {
-            body = body.child(installed(app, release));
-            footer = footer.child(widgets::spacer_el()).child(
-                button(t, "Later", None, Kind::Secondary)
-                    .key("update-later")
-                    .on_press(|s: &mut App| s.update.prompt = false),
-            );
+            footer = footer
+                .child(widgets::spacer_el())
+                .child(close("Hide", "update-hide"));
         }
         _ => {}
     }
+    let r = 18.0;
     let card = col()
         .key("update-card")
-        .w(620.0)
+        .w(380.0)
+        .radius(r)
+        .clip_rounded(r)
+        .padding(20.0)
+        .gap(16.0)
+        .fill(t.surface.alpha(0.97))
+        .backdrop_blur(30.0)
+        .border(1.0, t.border)
+        .shadow(16.0, 48.0, t.shadow)
+        .transition(Transition::scale(0.97).combined(Transition::opacity()))
+        .role("dialog")
+        .label("Update")
+        .child(body)
+        .child(footer);
+    // No scrim and no modal: the page beside the popover stays as it was.
+    el().key("update-popover")
+        .pin(None, Some(sz::TOPBAR), Some(sz::PAGE_PAD - 8.0), None)
+        .child(card)
+}
+
+/// "Restart to update": the one update step that needs a decision, so it is a dialog.
+fn restart_dialog(app: &App, release: &Release) -> El {
+    let t = &app.theme;
+    let r = 24.0;
+    let card = col()
+        .key("update-card")
+        .w(480.0)
         .radius(r)
         .clip_rounded(r)
         .padding(28.0)
@@ -272,9 +399,39 @@ pub fn prompt(app: &App) -> El {
         .shadow(24.0, 80.0, t.shadow)
         .transition(Transition::scale(0.95).combined(Transition::opacity()))
         .role("dialog")
-        .label("Update available")
-        .child(body)
-        .child(footer);
+        .label("Restart to update")
+        .child(
+            col()
+                .gap(10.0)
+                .child(text("Restart to update").font(ty::H3).color(t.text))
+                .child(
+                    text(format!(
+                        "Vidcue {} is installed. Restart now to start using it; what is playing stops. \
+                         Otherwise it starts the next time you open Vidcue.",
+                        release.version
+                    ))
+                    .font(ty::BODY)
+                    .color(t.muted)
+                    .wrap(),
+                ),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(10.0)
+                .center_y()
+                .child(widgets::spacer_el())
+                .child(
+                    button(t, "Later", None, Kind::Secondary)
+                        .key("update-later")
+                        .on_press(|s: &mut App| s.update.prompt = false),
+                )
+                .child(
+                    button(t, "Restart now", Some(&ic::REFRESH), Kind::Primary)
+                        .key("update-restart")
+                        .on_press_tx(|s: &mut App, tx: &mut Tx| updater::restart(s, tx)),
+                ),
+        );
     el().key("update-prompt")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .center()

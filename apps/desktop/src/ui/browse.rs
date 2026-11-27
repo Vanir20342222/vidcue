@@ -277,8 +277,9 @@ fn body_row(
             let tab = route.tab;
             let sib = siblings.clone();
             let inner = (width - sz::PAGE_PAD * 2.0).max(320.0);
+            let cols = widgets::track_cols_for(inner, widgets::any_plays(items));
             el().w_full().px(sz::PAGE_PAD - 10.0).child(
-                widgets::track_row(app, m, i, &format!("row-{i}-{}", short_hash(&m.url)), inner)
+                widgets::track_row_in(app, m, i, &format!("row-{i}-{}", short_hash(&m.url)), cols)
                     .on_press(move |s: &mut App| {
                         crate::player::actions::open_item(s, tab, &media, &sib)
                     })
@@ -410,6 +411,22 @@ fn header(app: &App, route: &FeedRoute, state: &FeedState, width: f32) -> El {
                 shelves::shelf_row(app, route, &shelf, 98, width)
             });
         }
+        // Radio's grid gets its own heading under "Your stations", naming the genre picked.
+        if route.tab == Tab::Radio && is_front(route) && !state.items.is_empty() {
+            let title = match radio_genre(app, route) {
+                Some(g) => format!("{} stations", capitalise(&g)),
+                None => "All stations".to_owned(),
+            };
+            h = h.child(
+                row()
+                    .key("radio-grid-heading")
+                    .w_full()
+                    .px(sz::PAGE_PAD)
+                    .h(32.0)
+                    .center_y()
+                    .child(text(title).font(ty::SHELF).color(t.text)),
+            );
+        }
         if route.tab == Tab::Home && is_front(route) {
             let resume = continue_items(app);
             if !resume.is_empty() {
@@ -467,9 +484,6 @@ fn header(app: &App, route: &FeedRoute, state: &FeedState, width: f32) -> El {
             el().px(sz::PAGE_PAD)
                 .child(widgets::page_title(t, &title, sub)),
         );
-        if crate::ui::search_view::query_of(route).is_some() {
-            h = h.child(crate::ui::search_view::scope_row(app, route));
-        }
         let filters = feed::search_filters(route.tab, &route.request);
         if !filters.is_empty() {
             let mut r = row()
@@ -965,7 +979,8 @@ fn radio_chips(app: &App, route: &FeedRoute) -> El {
         )
 }
 
-/// The stations you saved, as one compact strip of pills (art, name, a live dot) under the
+/// The stations you saved, as one compact strip of pills (art and name; the playing one is
+/// ringed in the accent with its equaliser) under the
 /// filter row: a few saved stations no longer leave most of a shelf empty, and the strip
 /// scrolls sideways when there are many. "Saved" in the filter row opens them all.
 fn saved_strip(app: &App, route: &FeedRoute, items: &[Media]) -> El {
@@ -1040,7 +1055,7 @@ fn saved_strip(app: &App, route: &FeedRoute, items: &[Media]) -> El {
                 .child(if playing {
                     text("Playing").font(ty::SMALL_STRONG).color(t.accent)
                 } else {
-                    live_dot(t)
+                    el().key("pill-idle")
                 }),
         );
     }
@@ -1062,11 +1077,6 @@ fn saved_strip(app: &App, route: &FeedRoute, items: &[Media]) -> El {
                 .scroll_x()
                 .child(strip),
         )
-}
-
-/// The small red dot that marks a stream as live.
-fn live_dot(t: &crate::theme::Theme) -> El {
-    el().size(7.0, 7.0).radius(3.5).fill(t.error)
 }
 
 /// A station's genre, lower-cased: cliamp names it in the creator slot ("cliamp radio" when it

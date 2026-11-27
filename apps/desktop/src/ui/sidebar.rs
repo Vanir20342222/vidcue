@@ -116,25 +116,29 @@ fn selected_id(app: &App) -> String {
 
 /// The panel's width, without its outer inset.
 pub fn panel_width(app: &App, window_w: f32) -> f32 {
-    if compact(app, window_w) {
+    if settings_open(app) {
+        sz::SIDEBAR
+    } else if compact(app, window_w) {
         sz::SIDEBAR_COMPACT
     } else {
         sz::SIDEBAR
     }
 }
 
-/// Narrow windows, Watch (the caller passes a narrow width) and Settings (which has its own
-/// section list) show the icon rail unless the full panel was pinned open.
-fn forced_rail(app: &App, window_w: f32) -> bool {
-    window_w < 1100.0 || matches!(app.route, Route::Settings(_) | Route::Account)
+/// Settings and Accounts put Settings' own list in the panel (with Back at its top) instead
+/// of the app's destinations, so one column of navigation shows, never two.
+fn settings_open(app: &App) -> bool {
+    matches!(app.route, Route::Settings(_) | Route::Account)
+}
+
+/// Narrow windows and Watch (the caller passes a narrow width) keep the icon rail; its
+/// toggle opens the full panel over the page, so the page never shifts.
+fn forced_rail(window_w: f32) -> bool {
+    window_w < 1100.0
 }
 
 fn compact(app: &App, window_w: f32) -> bool {
-    if forced_rail(app, window_w) {
-        !app.sidebar_open
-    } else {
-        app.prefs.sidebar_compact
-    }
+    forced_rail(window_w) || app.prefs.sidebar_compact
 }
 
 /// A panel with its left column marked: the expand/collapse control.
@@ -145,9 +149,9 @@ static PANEL_LEFT: Icon = Icon {
 };
 
 /// Expands the rail to the full panel, or folds the panel back to the rail. Where the rail is
-/// forced (narrow window, Watch, Settings) this pins the panel open for the session; elsewhere
-/// it is the saved "compact sidebar" preference.
-fn toggle(app: &App, compact: bool, forced: bool) -> El {
+/// forced (narrow window, Watch) this opens the full panel over the page, or closes it;
+/// elsewhere it is the saved "compact sidebar" preference, which every page honours.
+fn toggle(app: &App, pre: &str, compact: bool, forced: bool) -> El {
     let t = &app.theme;
     let label = if compact {
         "Expand sidebar"
@@ -156,7 +160,7 @@ fn toggle(app: &App, compact: bool, forced: bool) -> El {
     };
     let size = if compact { 44.0 } else { 32.0 };
     let b = el()
-        .key("nav-toggle")
+        .key(format!("{pre}nav-toggle"))
         .size(size, size)
         .center()
         .radius(sz::R_MD)
@@ -178,7 +182,14 @@ fn toggle(app: &App, compact: bool, forced: bool) -> El {
     if compact { b.w_full() } else { b }
 }
 
-fn nav_row(app: &App, item: &Item, selected: bool, compact: bool, badge: Option<String>) -> El {
+fn nav_row(
+    app: &App,
+    pre: &str,
+    item: &Item,
+    selected: bool,
+    compact: bool,
+    badge: Option<String>,
+) -> El {
     let t = &app.theme;
     let route = item.route.clone();
     let fg = if selected { t.text } else { t.muted };
@@ -188,7 +199,7 @@ fn nav_row(app: &App, item: &Item, selected: bool, compact: bool, badge: Option<
         item.glyph
     };
     let mut r = row()
-        .key(format!("nav-{}", item.id))
+        .key(format!("{pre}nav-{}", item.id))
         .h(if compact { 44.0 } else { 40.0 })
         .w_full()
         .px(if compact { 0.0 } else { 12.0 })
@@ -266,10 +277,122 @@ pub fn logo(size: f32) -> El {
 }
 
 pub fn view(app: &App, _cx: &mut Cx<App>, window_w: f32) -> El {
+    let panel = if settings_open(app) {
+        settings_panel(app)
+    } else {
+        destinations(
+            app,
+            "sidebar",
+            compact(app, window_w),
+            forced_rail(window_w),
+            panel_width(app, window_w),
+        )
+    };
+    room("sidebar-room", panel)
+}
+
+/// The full panel over a narrow window, with a scrim over the page: opened from the rail's
+/// toggle, closed by the scrim, the toggle or picking a page. The rail stays where it was, so
+/// nothing under it moves. Attach at the window root, after the page, so it draws on top.
+pub fn overlay(app: &App, window_w: f32) -> Option<El> {
+    if !app.sidebar_open || !forced_rail(window_w) || settings_open(app) {
+        return None;
+    }
+    let panel = destinations(app, "sidebar-over", false, true, sz::SIDEBAR);
+    Some(
+        el().key("sidebar-overlay")
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .child(
+                el().key("sidebar-scrim")
+                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .fill(Color::BLACK.alpha(0.42))
+                    .label("Close sidebar")
+                    .on_press(|s: &mut App| s.sidebar_open = false)
+                    .transition(rune::Transition::opacity()),
+            )
+            .child(
+                el().pin(Some(0.0), Some(0.0), None, Some(0.0))
+                    .child(room("sidebar-over-room", panel))
+                    .transition(
+                        rune::Transition::offset(-16.0, 0.0).combined(rune::Transition::opacity()),
+                    ),
+            ),
+    )
+}
+
+/// The gap around the panel; the page keeps its own padding on the other side.
+fn room(key: &str, panel: El) -> El {
+    el().key(key)
+        .h_full()
+        .pl(sz::PANEL_INSET)
+        .py(sz::PANEL_INSET)
+        .motion(motion::GLIDE)
+        .child(panel)
+}
+
+/// Settings' panel: Back to where Settings was opened from, then Settings' own list.
+fn settings_panel(app: &App) -> El {
     let t = &app.theme;
-    let compact = compact(app, window_w);
-    let forced = forced_rail(app, window_w);
-    let width = panel_width(app, window_w);
+    let back = row()
+        .key("st-back")
+        .h(56.0)
+        .px(8.0)
+        .gap(10.0)
+        .center_y()
+        .window_drag()
+        .child(
+            row()
+                .h(36.0)
+                .pl(8.0)
+                .pr(14.0)
+                .gap(8.0)
+                .center_y()
+                .radius(sz::R_PILL)
+                .hover(t.hover)
+                .press_scale(0.96)
+                .role("button")
+                .label("Back")
+                .focusable(true)
+                .cursor(rune::Cursor::Pointer)
+                .on_press(|s: &mut App| {
+                    if s.back.is_empty() {
+                        s.go_root(Route::Feed(FeedRoute::root(Tab::Home)));
+                    } else {
+                        s.go_back();
+                    }
+                })
+                .child(icon(&ic::BACK, 18.0).color(t.text))
+                .child(text("Back").font(ty::BODY_STRONG).color(t.text)),
+        );
+    col()
+        .key("sidebar")
+        .w(sz::SIDEBAR)
+        .h_full()
+        .px(10.0)
+        .pb(10.0)
+        .radius(sz::R_SIDEBAR)
+        .fill(t.panel)
+        .border(1.0, t.hairline)
+        .motion(motion::GLIDE)
+        .child(back)
+        .child(
+            col()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(rune::ScrollSpec {
+                    stick_bottom: false,
+                })
+                .scroll_edge_fade(16.0)
+                .child(crate::ui::settings::sidebar_nav(app)),
+        )
+}
+
+/// The app's destinations: Home, Music, Radio (Movies), the Library group, and the account
+/// and settings at the foot, as a full panel or an icon rail.
+fn destinations(app: &App, key: &str, compact: bool, forced: bool, width: f32) -> El {
+    let t = &app.theme;
+    // The panel over a narrow window repeats the rail's rows under its own keys.
+    let pre = if key == "sidebar" { "" } else { "over-" };
     let selected = selected_id(app);
     let (main, library) = items(app);
     let active = app.downloads.active_count();
@@ -286,17 +409,17 @@ pub fn view(app: &App, _cx: &mut Cx<App>, window_w: f32) -> El {
     } else {
         logo = logo
             .child(text("vidcue").font(ty::BRAND).color(t.text).grow(1.0))
-            .child(toggle(app, compact, forced));
+            .child(toggle(app, pre, compact, forced));
     }
 
     let mut nav = col().gap(2.0).role("tablist").focus_group();
     if compact {
         nav = nav
-            .child(toggle(app, compact, forced))
+            .child(toggle(app, pre, compact, forced))
             .child(el().h(1.0).mx(12.0).my(6.0).fill(t.hairline));
     }
     for item in &main {
-        nav = nav.child(nav_row(app, item, selected == item.id, compact, None));
+        nav = nav.child(nav_row(app, pre, item, selected == item.id, compact, None));
     }
     let mut lib = col().gap(2.0).pt(if compact { 10.0 } else { 18.0 });
     if compact {
@@ -318,13 +441,13 @@ pub fn view(app: &App, _cx: &mut Cx<App>, window_w: f32) -> El {
             "downloads" if active > 0 => Some(active.to_string()),
             _ => None,
         };
-        lib = lib.child(nav_row(app, item, selected == item.id, compact, badge));
+        lib = lib.child(nav_row(app, pre, item, selected == item.id, compact, badge));
     }
 
-    let foot = foot(app, &selected, compact);
+    let foot = foot(app, pre, &selected, compact);
 
-    let panel = col()
-        .key("sidebar")
+    col()
+        .key(key)
         .w(width)
         .h_full()
         .px(10.0)
@@ -345,18 +468,11 @@ pub fn view(app: &App, _cx: &mut Cx<App>, window_w: f32) -> El {
                 .scroll_edge_fade(16.0)
                 .child(col().w_full().pt(4.0).child(nav).child(lib)),
         )
-        .child(foot);
-    // The gap around the panel; the page keeps its own padding on the other side.
-    el().key("sidebar-room")
-        .h_full()
-        .pl(sz::PANEL_INSET)
-        .py(sz::PANEL_INSET)
-        .motion(motion::GLIDE)
-        .child(panel)
+        .child(foot)
 }
 
 /// The account and settings, at the foot of the panel.
-fn foot(app: &App, selected: &str, compact: bool) -> El {
+fn foot(app: &App, pre: &str, selected: &str, compact: bool) -> El {
     let t = &app.theme;
     let account_on = selected == "account";
     let settings_on = selected == "settings";
@@ -402,7 +518,7 @@ fn foot(app: &App, selected: &str, compact: bool) -> El {
     };
     let label = label.as_str();
     let mut account = row()
-        .key("nav-account")
+        .key(format!("{pre}nav-account"))
         .h(44.0)
         .gap(12.0)
         .center_y()
@@ -422,7 +538,7 @@ fn foot(app: &App, selected: &str, compact: bool) -> El {
         .on_press(|s: &mut App| s.go_root(Route::Account))
         .child(avatar);
     let settings = el()
-        .key("nav-settings")
+        .key(format!("{pre}nav-settings"))
         .size(44.0, 44.0)
         .center()
         .radius(sz::R_MD)

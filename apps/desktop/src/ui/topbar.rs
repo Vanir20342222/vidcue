@@ -25,8 +25,15 @@ pub fn view(app: &App, _cx: &mut Cx<App>) -> El {
         .on_press(|s: &mut App| s.go_forward())
         .dim(if app.forward.is_empty() { 0.35 } else { 1.0 });
 
+    // Settings and Accounts search themselves (the field beside their list); the bar keeps
+    // only Back and Forward there, so one page never shows two search fields.
+    let settings = matches!(app.route, Route::Settings(_) | Route::Account);
     let scope = app.search_scope();
+    // The hint names the catalog only on that catalog's own pages; elsewhere (Library, Watch)
+    // the chip says where the search goes and the hint stays neutral.
+    let on_catalog = matches!(app.route, Route::Feed(_) | Route::Movies);
     let placeholder = match scope {
+        _ if !on_catalog => "Search",
         SearchScope::Catalog(Tab::Radio) => "Search radio stations",
         SearchScope::Catalog(Tab::Music) => "Search songs, albums and artists",
         SearchScope::Catalog(Tab::Home) => "Search videos, or paste a YouTube link",
@@ -107,9 +114,11 @@ pub fn view(app: &App, _cx: &mut Cx<App>) -> El {
         .window_drag()
         .child(back)
         .child(fwd)
-        .child(el().w(14.0))
-        .child(search)
-        .child(spacer());
+        .child(el().w(14.0));
+    if !settings {
+        bar = bar.child(search);
+    }
+    bar = bar.child(spacer());
 
     if app.downloads.active_count() > 0 {
         let n = app.downloads.active_count();
@@ -159,6 +168,8 @@ pub fn view(app: &App, _cx: &mut Cx<App>) -> El {
                 }),
         );
     }
+    // Update availability, download progress and "restart to update" — never a modal.
+    bar = bar.child(crate::ui::update::shell_indicator(app));
     // Clear over the page's colour wash; the backing fades in as the page scrolls under it.
     let mut layer = el()
         .key("topbar-layer")
@@ -177,6 +188,7 @@ pub fn view(app: &App, _cx: &mut Cx<App>) -> El {
         )
         .child(bar);
     if app.search.focused
+        && !settings
         && let Some(recents) = recents(app)
     {
         layer = layer.child(recents);

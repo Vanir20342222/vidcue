@@ -109,6 +109,9 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
                 .child(sidebar::view(app, cx, nav_w))
                 .child(main),
         );
+        if let Some(over) = sidebar::overlay(app, nav_w) {
+            root = root.child(over);
+        }
     }
     let bottom = if show_dock { sz::DOCK_ROOM + 8.0 } else { 28.0 };
     root = root.child(widgets::toasts(app, bottom));

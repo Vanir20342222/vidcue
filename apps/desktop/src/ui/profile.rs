@@ -450,15 +450,17 @@ fn top_songs(app: &App, route: &FeedRoute, shelf: &Shelf, width: f32) -> El {
         );
     }
     let mut list = col().w_full().px(sz::PAGE_PAD - 10.0);
-    for (i, m) in shelf.items.iter().take(TOP_SONGS).enumerate() {
+    let rows: Vec<Media> = shelf.items.iter().take(TOP_SONGS).map(plays_row).collect();
+    let cols = widgets::track_cols_for(inner, widgets::any_plays(&rows));
+    for (i, (m, row_m)) in shelf.items.iter().zip(&rows).enumerate() {
         let (media, sib, tab) = (m.clone(), siblings.clone(), route.tab);
         list = list.child(
-            widgets::track_row(
+            widgets::track_row_in(
                 app,
-                &plays_row(m),
+                row_m,
                 i,
                 &format!("top-song-{i}-{}", crate::ui::browse::short_hash(&m.url)),
-                inner,
+                cols,
             )
             .on_press(move |s: &mut App| crate::player::actions::open_item(s, tab, &media, &sib))
             .cursor(rune::Cursor::Pointer),

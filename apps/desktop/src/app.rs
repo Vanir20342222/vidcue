@@ -267,6 +267,8 @@ pub enum ToastAction {
     Retry,
     /// Put a removed queue entry back at its index.
     UndoQueueRemove(usize, Box<vidcue_core::Media>),
+    /// Queue again what Clear took, in its order.
+    UndoQueueClear(Vec<vidcue_core::Media>),
 }
 
 /// A small in-app menu anchored to an element (Linux has no native pop-up menus).
@@ -481,6 +483,8 @@ impl App {
     fn on_route(&mut self) {
         // The new page starts at its top; its scroll viewport takes over from here.
         self.topbar_k.set(0.0);
+        // The sidebar opened over a narrow window closes once a page is picked.
+        self.sidebar_open = false;
         if matches!(self.route, Route::Feed(_) | Route::Movies) {
             self.search_pick = None;
         }
@@ -626,6 +630,18 @@ impl App {
             .unwrap_or(SearchScope::Catalog(Tab::Home))
     }
 
+    /// The words of the search results on screen: a catalog results page, or Movies while
+    /// it shows a search.
+    pub fn results_query(&self) -> Option<String> {
+        match &self.route {
+            Route::Feed(f) => crate::ui::search_view::query_of(f),
+            Route::Movies if crate::movies::search_active(self) => {
+                Some(self.movies.search.text.trim().to_owned()).filter(|q| !q.is_empty())
+            }
+            _ => None,
+        }
+    }
+
     /// The page's own filter, when the current page lists items it can filter.
     pub fn page_scope(&self) -> Option<PageScope> {
         let (chip, hint) = match self.route {
@@ -708,6 +724,9 @@ impl App {
                 ToastAction::Retry => crate::player::session::retry(self, tx),
                 ToastAction::UndoQueueRemove(at, m) => {
                     crate::player::session::queue_insert(self, at, *m)
+                }
+                ToastAction::UndoQueueClear(items) => {
+                    crate::ui::library::restore_queue(self, items)
                 }
             }
         }
@@ -882,8 +901,18 @@ impl App {
                 }
             }
             MenuAction::SearchScope(scope) => {
-                self.search_pick = Some(scope);
-                tx.focus("search-field", false);
+                // On a results page the chip reruns the same words in the picked catalog;
+                // elsewhere it sets what the next search looks in.
+                if let Some(q) = self.results_query() {
+                    crate::ui::search_view::search_in(
+                        self,
+                        crate::ui::search_view::Catalog::of_scope(scope),
+                        &q,
+                    );
+                } else {
+                    self.search_pick = Some(scope);
+                    tx.focus("search-field", false);
+                }
             }
         }
     }

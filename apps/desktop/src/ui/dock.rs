@@ -239,7 +239,10 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
                 .gap(12.0)
                 .center_y()
                 .child(art)
-                .child(words),
+                .child(words)
+                .child(
+                    crate::ui::watch::heart_button(app, &now.media, 34.0, false).key("dock-heart"),
+                ),
         )
         .child(
             row()
@@ -397,7 +400,8 @@ fn more_open(app: &App) -> bool {
     app.scratch.contains_key(MORE_KEY)
 }
 
-/// The capsule's overflow: lyrics (music) and stop.
+/// The capsule's overflow: save, add to a playlist, the artist or channel, lyrics (music),
+/// then stop.
 fn more_menu(app: &App, now: &session::Now) -> El {
     let t = &app.theme;
     let item = |key: &str, glyph: &'static rune::Icon, label: &str, danger: bool| {
@@ -420,9 +424,11 @@ fn more_menu(app: &App, now: &session::Now) -> El {
                     .grow(1.0),
             )
     };
+    let m = &now.media;
+    let saved = app.saved_urls.contains(&m.url);
     let mut list = col()
         .key("dock-more-menu")
-        .w(220.0)
+        .w(240.0)
         .padding(6.0)
         .gap(1.0)
         .radius(sz::R_CARD)
@@ -432,6 +438,63 @@ fn more_menu(app: &App, now: &session::Now) -> El {
         .shadow(18.0, 48.0, t.shadow)
         .role("menu")
         .focus_group();
+    let save_m = m.clone();
+    list = list.child(
+        item(
+            "save",
+            if saved {
+                &crate::ui::watch::HEART_FILLED
+            } else {
+                &crate::ui::watch::HEART
+            },
+            if saved {
+                "Remove from library"
+            } else {
+                "Save to library"
+            },
+            false,
+        )
+        .on_press(move |s: &mut App| {
+            s.scratch.remove(MORE_KEY);
+            s.toggle_saved(&save_m);
+        }),
+    );
+    let radio = now.source == session::Source::Radio || m.kind == vidcue_core::MediaKind::Station;
+    if !radio && !m.live && !m.collection() {
+        let pick_m = m.clone();
+        list = list.child(
+            item("playlist", &ic::PLUS, "Add to playlist…", false).on_press(move |s: &mut App| {
+                s.scratch.remove(MORE_KEY);
+                let items = crate::ui::widgets::playlist_menu(s, &pick_m);
+                crate::ui::widgets::open_menu(s, MORE_KEY.to_owned(), items);
+            }),
+        );
+    }
+    if !m.channel_id.is_empty() {
+        let music = now.is_music();
+        let cm = m.clone();
+        list = list.child(
+            item(
+                "artist",
+                &ic::USER,
+                if music {
+                    "Go to artist"
+                } else {
+                    "Go to channel"
+                },
+                false,
+            )
+            .on_press(move |s: &mut App| {
+                s.scratch.remove(MORE_KEY);
+                let tab = if music {
+                    crate::app::Tab::Music
+                } else {
+                    crate::app::Tab::Home
+                };
+                s.open_channel(tab, &cm)
+            }),
+        );
+    }
     if now.is_music() {
         list = list.child(
             item("lyrics", &ic::LYRICS, "Lyrics", false).on_press(|s: &mut App| {
@@ -442,9 +505,7 @@ fn more_menu(app: &App, now: &session::Now) -> El {
             }),
         );
     }
-    if now.is_music() {
-        list = list.child(el().h(1.0).mx(8.0).my(4.0).fill(t.hairline));
-    }
+    list = list.child(el().h(1.0).mx(8.0).my(4.0).fill(t.hairline));
     list = list.child(
         item("stop", &ic::CLOSE, "Stop playback", true).on_press(|s: &mut App| {
             s.scratch.remove(MORE_KEY);

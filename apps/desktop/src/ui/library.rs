@@ -23,6 +23,7 @@ mod playlists;
 mod queue;
 
 pub use playlists::{offline_card, playlist_view};
+pub use queue::restore as restore_queue;
 
 #[derive(Default)]
 pub struct LibraryUi {
@@ -41,6 +42,50 @@ pub struct LibraryUi {
     pub local: crate::ui::library_local::Local,
     /// Saved and Recently played: everything, or one kind (the chip row under the title).
     pub kind: KindFilter,
+    /// The order Saved, Playlists and Following list in (the header's sort control).
+    pub sort: Sort,
+}
+
+/// A Library page's order: as kept (newest first), by title, or by creator.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
+pub enum Sort {
+    #[default]
+    Recent,
+    Title,
+    Creator,
+}
+
+impl Sort {
+    pub fn label(self) -> &'static str {
+        match self {
+            Sort::Recent => "Recent",
+            Sort::Title => "Title",
+            Sort::Creator => "Creator",
+        }
+    }
+}
+
+/// The orders a page offers: none on Recently played (its days are the order) and the Queue
+/// (its order is what plays next); no creator for playlists.
+pub(super) fn sorts_for(tab: LibraryTab) -> &'static [Sort] {
+    match tab {
+        LibraryTab::Saved => &[Sort::Recent, Sort::Title, Sort::Creator],
+        LibraryTab::Playlists | LibraryTab::Following => &[Sort::Recent, Sort::Title],
+        LibraryTab::History | LibraryTab::Queue => &[],
+    }
+}
+
+/// `items` in `sort` order; Recent keeps the order they were kept in. Case-insensitive and
+/// stable, so equal titles keep their recency.
+pub(crate) fn sorted_by<T>(items: &mut [T], sort: Sort, key: impl Fn(&T) -> (&str, &str)) {
+    match sort {
+        Sort::Recent => {}
+        Sort::Title => items.sort_by_cached_key(|x| key(x).0.to_lowercase()),
+        Sort::Creator => items.sort_by_cached_key(|x| {
+            let (title, creator) = key(x);
+            (creator.to_lowercase(), title.to_lowercase())
+        }),
+    }
 }
 
 /// The chip row on Saved and Recently played: everything, or one kind of item.
@@ -668,18 +713,31 @@ fn banner(t: &crate::theme::Theme, message: &str, action: Option<El>) -> El {
 
 /// A list row's height: 8 pt padding around 52 pt art. The queue's drag counts whole rows.
 pub(super) const ROW_H: f32 = 68.0;
-/// The art slot every list row reserves: a 16:9 video thumbnail; square covers and round faces
-/// sit centred in it, so titles start on one line in a mixed list.
-const ART_W: f32 = 92.0;
-const ART_H: f32 = 52.0;
+/// The one art slot every list row has: a 52 pt square. Covers fill it, a video's 16:9
+/// thumbnail is cropped to it, artists and channels are a round face, so titles start on one
+/// line in any list.
+const ART: f32 = 52.0;
 const LEAD_W: f32 = 24.0;
 const MORE_W: f32 = 32.0;
 const ROW_GAP: f32 = 14.0;
+/// The widest a list's rows get: past this, columns would drift apart on a wide window.
+pub(super) const LIST_MAX: f32 = 1100.0;
 
-/// Column widths for a Library list (Queue, Recently played, saved songs), as YouTube Music's
-/// tables: Title (with the artist under it while there is no Artist column) | Artist |
-/// Album or plays | duration, right-aligned at the column edge | ⋮. The flexible columns split
-/// what the fixed slots leave 50 / 28 / 22; narrow lists drop the third column, then Artist.
+/// How a list lays out its item.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(super) enum Layout {
+    /// Mixed kinds (Saved All, Recently played All): the kind and creator sit right under the
+    /// title ("Album · Kitchen Atlas"); the trailing columns are only duration and actions.
+    #[default]
+    Mixed,
+    /// One kind (saved songs, the queue): labelled columns, as YouTube Music's tables:
+    /// Title | Artist | Plays or views | time.
+    Table,
+}
+
+/// Column widths for a Library list row. In a [`Layout::Table`] the flexible columns split
+/// what the fixed slots leave 45 / 25 / 20 (title / artist / plays), and narrow lists drop the
+/// third column, then Artist; a [`Layout::Mixed`] list has the title column only.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct ListCols {
     pub title: f32,
@@ -687,24 +745,30 @@ pub(super) struct ListCols {
     pub third: Option<f32>,
 }
 
-/// `width`: the list's inner width (inside the page padding); `lead`: a leading slot (the
-/// queue's drag handle or playing mark).
-pub(super) fn list_cols(width: f32, lead: bool) -> ListCols {
+/// The width a list's rows take inside `inner` (the page's width inside its padding).
+pub(super) fn list_width(inner: f32) -> f32 {
+    inner.min(LIST_MAX)
+}
+
+/// `width`: the row's width (see [`list_width`]); `lead`: a leading slot (the queue's drag
+/// handle or playing mark).
+pub(super) fn list_cols(width: f32, lead: bool, layout: Layout, has_third: bool) -> ListCols {
     let fixed = 20.0
         + if lead { LEAD_W + ROW_GAP } else { 0.0 }
-        + ART_W
+        + ART
         + widgets::DURATION_COL
         + MORE_W
         + ROW_GAP * 3.0;
-    let artist = width >= 720.0;
-    let third = width >= 980.0;
+    let table = layout == Layout::Table;
+    let artist = table && width >= 720.0;
+    let third = table && has_third && width >= 960.0;
     let extra = ROW_GAP * (artist as u8 + third as u8) as f32;
     let rest = (width - fixed - extra).max(120.0);
     match (artist, third) {
         (true, true) => ListCols {
-            title: rest * 0.5,
-            artist: Some(rest * 0.28),
-            third: Some(rest * 0.22),
+            title: rest * 0.45 / 0.9,
+            artist: Some(rest * 0.25 / 0.9),
+            third: Some(rest * 0.20 / 0.9),
         },
         (true, false) => ListCols {
             title: rest * 0.62,
@@ -736,6 +800,9 @@ pub(super) struct RowOpts {
     /// The ⋮ always shows (the queue, where it carries moves), not only on hover.
     pub more_always: bool,
     pub tone: Tone,
+    pub layout: Layout,
+    /// A table's third column (plays or views); off when no item in the list has one.
+    pub third: bool,
 }
 
 impl Default for RowOpts {
@@ -745,23 +812,19 @@ impl Default for RowOpts {
             menu: None,
             more_always: false,
             tone: Tone::Normal,
+            layout: Layout::Mixed,
+            third: true,
         }
     }
 }
 
-/// A row's art in the fixed slot: a video's 16:9 thumbnail, a square cover centred, or a round
+/// A row's art in the square slot: the cover, a video's thumbnail cropped square, or a round
 /// face for artists and channels. The play cue (or the equaliser while playing) shows over it.
 fn row_art(app: &App, m: &Media, playing: bool) -> El {
     let t = &app.theme;
     let round = matches!(m.kind, MediaKind::Artist | MediaKind::Channel);
     let wide = matches!(m.kind, MediaKind::Video | MediaKind::Playlist);
-    let (w, h, r) = if wide {
-        (ART_W, ART_H, sz::R_SM)
-    } else if round {
-        (ART_H, ART_H, ART_H / 2.0)
-    } else {
-        (ART_H, ART_H, sz::R_SM)
-    };
+    let r = if round { ART / 2.0 } else { sz::R_SM };
     let (url, size) = if round && !m.channel_thumbnail.is_empty() {
         (m.channel_thumbnail.clone(), crate::images::Size::AVATAR)
     } else if wide {
@@ -776,8 +839,7 @@ fn row_art(app: &App, m: &Media, playing: bool) -> El {
         )
     };
     let mut art = el()
-        .w(w)
-        .h(h)
+        .size(ART, ART)
         .radius(r)
         .clip_rounded(r)
         .fill(t.raised)
@@ -807,16 +869,39 @@ fn row_art(app: &App, m: &Media, playing: bool) -> El {
                 }),
         );
     }
-    el().w(ART_W).h(ART_H).center().child(art)
+    art
 }
 
-/// The third column: what an album, playlist or station is, a play or view count for songs
-/// and videos, else nothing (the art already says "video"; a lone "Song" is noise).
+/// An item's kind in words, for a mixed list's subtitle.
+pub(super) fn kind_word(m: &Media) -> &'static str {
+    match m.kind {
+        MediaKind::Video => "Video",
+        MediaKind::Song => "Song",
+        MediaKind::Album => "Album",
+        MediaKind::Playlist => "Playlist",
+        MediaKind::Artist => "Artist",
+        MediaKind::Channel => "Channel",
+        MediaKind::Station => "Station",
+    }
+}
+
+/// A mixed list's subtitle: the kind, then the creator unless it only repeats the title
+/// ("Album · Kitchen Atlas", "Video · Field Notes", "Channel").
+pub(super) fn kind_line(m: &Media) -> String {
+    let creator = m.creator.trim();
+    if creator.is_empty() || creator == m.title {
+        kind_word(m).to_owned()
+    } else {
+        format!("{} · {creator}", kind_word(m))
+    }
+}
+
+/// A table's third column: a play or view count (an album, playlist or station names its kind).
 fn third_text(m: &Media) -> String {
     match m.kind {
-        MediaKind::Album => return "Album".into(),
-        MediaKind::Playlist => return "Playlist".into(),
-        MediaKind::Station => return "Station".into(),
+        MediaKind::Album | MediaKind::Playlist | MediaKind::Station => {
+            return kind_word(m).to_owned();
+        }
         MediaKind::Artist | MediaKind::Channel => return String::new(),
         MediaKind::Song | MediaKind::Video => {}
     }
@@ -836,23 +921,73 @@ fn third_text(m: &Media) -> String {
         .unwrap_or_default()
 }
 
-/// One row of a Library list on [`list_cols`]: lead, art, title, artist, album or plays, the
-/// duration right-aligned at the column edge, then the ⋮. `width` is the list's inner width.
+/// The third column's heading: plays for songs, views when the list has videos; `None` when no
+/// item has a count, so a table never carries an empty column.
+pub(super) fn third_label(items: &[Media]) -> Option<&'static str> {
+    if !items.iter().any(|m| !third_text(m).is_empty()) {
+        None
+    } else if items.iter().any(|m| m.kind == MediaKind::Video) {
+        Some("Views")
+    } else {
+        Some("Plays")
+    }
+}
+
+/// The labelled header over a [`Layout::Table`] list: # or lead slot, Title, Artist, the third
+/// column and a clock over the durations, aligned with [`list_row`]'s columns.
+pub(super) fn list_header(app: &App, width: f32, lead: bool, third: Option<&str>) -> El {
+    let t = &app.theme;
+    let width = list_width(width);
+    let cols = list_cols(width, lead, Layout::Table, third.is_some());
+    let label = |s: &str, w: f32| {
+        el().w(w)
+            .child(text(s).font(ty::LABEL).color(t.muted).max_lines(1))
+    };
+    let mut r = row()
+        .key("lib-list-header")
+        .w(width)
+        .h(34.0)
+        .px(10.0)
+        .gap(ROW_GAP)
+        .center_y();
+    if lead {
+        r = r.child(el().w(LEAD_W));
+    }
+    r = r.child(el().w(ART)).child(label("Title", cols.title));
+    if let Some(w) = cols.artist {
+        r = r.child(label("Artist", w));
+    }
+    if let (Some(w), Some(name)) = (cols.third, third) {
+        r = r.child(label(name, w));
+    }
+    let header = r
+        .child(el().grow(1.0))
+        .child(
+            el().w(widgets::DURATION_COL)
+                .items_end()
+                .child(icon(&ic::CLOCK, 14.0).color(t.muted)),
+        )
+        .child(el().w(MORE_W));
+    col().w_full().px(sz::PAGE_PAD - 10.0).child(header).child(
+        el().w_full()
+            .px(10.0)
+            .child(el().w(width - 20.0).h(1.0).fill(t.hairline)),
+    )
+}
+
+/// One row of a Library list on [`list_cols`]: lead, art, title (with the kind and creator
+/// under it in a mixed list), Artist and plays in a table, the duration right-aligned at the
+/// column edge, then the ⋮. `width` is the list's inner width; rows stop at [`LIST_MAX`].
 pub(super) fn list_row(app: &App, m: &Media, key: &str, width: f32, opts: RowOpts) -> El {
     let t = &app.theme;
-    let cols = list_cols(width, opts.lead.is_some());
+    let width = list_width(width);
+    let cols = list_cols(width, opts.lead.is_some(), opts.layout, opts.third);
     let playing = opts.tone == Tone::Now
         || app
             .player
             .now
             .as_ref()
             .is_some_and(|n| n.media.url == m.url);
-    // An artist or channel row names its kind where the creator would repeat its own name.
-    let creator = match m.kind {
-        MediaKind::Artist if m.creator.is_empty() || m.creator == m.title => "Artist".to_owned(),
-        MediaKind::Channel if m.creator.is_empty() || m.creator == m.title => "Channel".to_owned(),
-        _ => m.creator.clone(),
-    };
     let mut title = col().w(cols.title).gap(2.0).child(
         text(&m.title)
             .font(ty::BODY_STRONG)
@@ -863,13 +998,19 @@ pub(super) fn list_row(app: &App, m: &Media, key: &str, width: f32, opts: RowOpt
             })
             .max_lines(1),
     );
-    if cols.artist.is_none() && !creator.is_empty() {
-        title = title.child(text(&creator).font(ty::SMALL).color(t.muted).max_lines(1));
+    let sub = match opts.layout {
+        Layout::Mixed => kind_line(m),
+        // A table names the artist in its column; once that column drops, under the title.
+        Layout::Table if cols.artist.is_none() => m.creator.clone(),
+        Layout::Table => String::new(),
+    };
+    if !sub.is_empty() {
+        title = title.child(text(sub).font(ty::SMALL).color(t.muted).max_lines(1));
     }
     let mut r = row()
         .key(key.to_owned())
         .label(m.title.as_str())
-        .w_full()
+        .w(width)
         .h(ROW_H)
         .px(10.0)
         .gap(ROW_GAP)
@@ -888,9 +1029,13 @@ pub(super) fn list_row(app: &App, m: &Media, key: &str, width: f32, opts: RowOpt
     }
     r = r.child(row_art(app, m, playing)).child(title);
     if let Some(w) = cols.artist {
+        let artist = match m.kind {
+            MediaKind::Artist | MediaKind::Channel if m.creator.is_empty() => kind_word(m).into(),
+            _ => m.creator.clone(),
+        };
         r = r.child(
             el().w(w)
-                .child(text(creator).font(ty::BODY).color(t.muted).max_lines(1)),
+                .child(text(artist).font(ty::BODY).color(t.muted).max_lines(1)),
         );
     }
     if let Some(w) = cols.third {
@@ -933,7 +1078,15 @@ pub(super) fn list_row(app: &App, m: &Media, key: &str, width: f32, opts: RowOpt
 }
 
 /// A plain list of items on the page's columns (saved songs, a shelf's songs).
-fn list_rows(app: &App, items: &[Media], key: &str, width: f32, siblings: &Rc<Vec<Media>>) -> El {
+fn list_rows(
+    app: &App,
+    items: &[Media],
+    key: &str,
+    width: f32,
+    layout: Layout,
+    siblings: &Rc<Vec<Media>>,
+) -> El {
+    let third = third_label(items).is_some();
     let mut c = col().w_full().px(sz::PAGE_PAD - 10.0);
     for (i, m) in items.iter().enumerate() {
         let (media, sib) = (m.clone(), siblings.clone());
@@ -943,7 +1096,11 @@ fn list_rows(app: &App, items: &[Media], key: &str, width: f32, siblings: &Rc<Ve
                 m,
                 &format!("{key}-{i}-{}", short_hash(&m.url)),
                 width,
-                RowOpts::default(),
+                RowOpts {
+                    layout,
+                    third,
+                    ..RowOpts::default()
+                },
             )
             .on_press(move |s: &mut App| {
                 crate::player::actions::open_item(s, Tab::Home, &media, &sib)
@@ -1099,8 +1256,21 @@ fn filterable(app: &App, tab: LibraryTab) -> bool {
 
 pub fn view(app: &App, cx: &mut Cx<App>, tab: LibraryTab) -> El {
     let t = &app.theme;
-    // The heading row: title, the page's own filter, then its actions. The top bar's field
-    // stays a catalog search on every page.
+    // The heading row: the title with its count, the page's own filter, then its actions. The
+    // top bar's field stays a catalog search on every page.
+    let mut heading = row()
+        .gap(12.0)
+        .items_end()
+        .child(text(title(tab)).font(ty::H1).color(t.text));
+    if let Some(n) = page_count(app, tab) {
+        heading = heading.child(
+            text(n)
+                .key("lib-count")
+                .font(ty::SMALL)
+                .color(t.muted)
+                .pb(6.0),
+        );
+    }
     let mut header = row()
         .w_full()
         .px(sz::PAGE_PAD)
@@ -1108,8 +1278,11 @@ pub fn view(app: &App, cx: &mut Cx<App>, tab: LibraryTab) -> El {
         .pb(12.0)
         .gap(16.0)
         .center_y()
-        .child(widgets::page_title(t, title(tab), None))
+        .child(heading)
         .child(el().grow(1.0));
+    if let Some(sort) = sort_for_page(app, tab) {
+        header = header.child(sort);
+    }
     if filterable(app, tab) || !app.page_filter.is_empty() {
         let hint = app.page_scope().map_or("Filter", |p| p.hint);
         header = header.child(page_filter_field(app, hint));
@@ -1140,13 +1313,11 @@ pub fn view(app: &App, cx: &mut Cx<App>, tab: LibraryTab) -> El {
             .child(queue::body(app, inner))
             .child(bottom_pad(app)),
     };
-    // Under the title: the kind chips (Saved, Recently played), or on the Queue what is
-    // playing, pinned while the rest scrolls.
+    // Under the title: Play / Shuffle, the kind chips and the sort (Saved, Recently played,
+    // Playlists, Following), or on the Queue what is playing, pinned while the rest scrolls.
     let under = match tab {
         LibraryTab::Queue => queue::now_row(app, inner),
-        LibraryTab::Saved => kind_chips(app, &app.library.saved),
-        LibraryTab::History => kind_chips(app, &app.library.history),
-        LibraryTab::Playlists | LibraryTab::Following => None,
+        _ => action_row(app, tab),
     };
     // The capsule's fade is drawn once for every page (ui/mod.rs), not here.
     col()
@@ -1156,6 +1327,190 @@ pub fn view(app: &App, cx: &mut Cx<App>, tab: LibraryTab) -> El {
         .child(header)
         .child(under.unwrap_or_else(|| el().key("lib-under-none")))
         .child(body)
+}
+
+/// How many items the page holds, as its header says it ("18 items", "3 channels").
+fn page_count(app: &App, tab: LibraryTab) -> Option<String> {
+    let n = match tab {
+        LibraryTab::Saved => app.library.saved.len(),
+        LibraryTab::History => app.library.history.len(),
+        LibraryTab::Playlists => app.library.local.playlists.len() + app.library.playlists.len(),
+        LibraryTab::Following => app.library.local.follows.len(),
+        LibraryTab::Queue => app.player.queue.len(),
+    };
+    if n == 0 {
+        return None;
+    }
+    Some(match tab {
+        LibraryTab::Playlists => plural(n, "playlist"),
+        LibraryTab::Following => plural(n, "channel"),
+        LibraryTab::Queue => format!("{n} queued"),
+        _ => plural(n, "item"),
+    })
+}
+
+/// What Play and Shuffle play on a page: what the chips and the filter leave, in the page's
+/// order, minus collections (an album or channel opens; it isn't one track).
+pub(super) fn page_playable(app: &App, tab: LibraryTab) -> Vec<Media> {
+    let items = match tab {
+        LibraryTab::Saved => saved_items(app),
+        LibraryTab::History => {
+            let kind = effective_kind(app, &app.library.history);
+            app.library
+                .history
+                .iter()
+                .filter(|m| kind.keeps(m) && app.page_match([m.title.as_str(), m.creator.as_str()]))
+                .cloned()
+                .collect()
+        }
+        _ => Vec::new(),
+    };
+    items.into_iter().filter(|m| !m.collection()).collect()
+}
+
+/// Saved as the page shows it: the filter, the kind chip, then the sort.
+fn saved_items(app: &App) -> Vec<Media> {
+    let kind = effective_kind(app, &app.library.saved);
+    let mut items: Vec<Media> = filter_media(&app.library.saved, &app.page_filter)
+        .into_iter()
+        .filter(|m| kind.keeps(m))
+        .collect();
+    sorted_by(&mut items, app.library.sort, |m| {
+        (m.title.as_str(), m.creator.as_str())
+    });
+    items
+}
+
+/// The row under a Library title, as on an album page: Play and Shuffle (when the page has
+/// tracks), the kind chips, and the sort on the right.
+fn action_row(app: &App, tab: LibraryTab) -> Option<El> {
+    let t = &app.theme;
+    let mut r = row()
+        .key("lib-actions")
+        .w_full()
+        .px(sz::PAGE_PAD)
+        .pb(12.0)
+        .gap(10.0)
+        .center_y();
+    let mut any = false;
+    let playable = page_playable(app, tab);
+    if !playable.is_empty() {
+        any = true;
+        let label = if app.library.kind == KindFilter::Songs && tab == LibraryTab::Saved {
+            "Play all"
+        } else {
+            "Play"
+        };
+        r = r
+            .child(
+                crate::ui::browse::play_button(app)
+                    .key("lib-play")
+                    .label(label)
+                    .on_press(move |s: &mut App| play_page(s, tab, false)),
+            )
+            .child(
+                button(t, "Shuffle", Some(&ic::SHUFFLE), Kind::Secondary)
+                    .key("lib-shuffle")
+                    .on_press(move |s: &mut App| play_page(s, tab, true)),
+            );
+    }
+    let chips = match tab {
+        LibraryTab::Saved => kind_chips(app, &app.library.saved),
+        LibraryTab::History => kind_chips(app, &app.library.history),
+        _ => None,
+    };
+    if let Some(c) = chips {
+        if any {
+            r = r.child(el().w(1.0).h(24.0).fill(t.hairline));
+        }
+        any = true;
+        r = r.child(c);
+    }
+    any.then_some(r)
+}
+
+/// The header's sort control, on pages with an order to choose and more than one item.
+fn sort_for_page(app: &App, tab: LibraryTab) -> Option<El> {
+    let sorts = sorts_for(tab);
+    let many = match tab {
+        LibraryTab::Saved => app.library.saved.len() > 1,
+        LibraryTab::Playlists => {
+            app.library.local.playlists.len() + app.library.playlists.len() > 1
+        }
+        LibraryTab::Following => app.library.local.follows.len() > 1,
+        _ => false,
+    };
+    (!sorts.is_empty() && many).then(|| sort_control(app, sorts))
+}
+
+/// Plays what the page shows, from the top or shuffled, with the rest as the list.
+fn play_page(app: &mut App, tab: LibraryTab, shuffle: bool) {
+    let items = page_playable(app, tab);
+    let request = match tab {
+        LibraryTab::History => vidcue_core::BrowseRequest::History,
+        _ => vidcue_core::BrowseRequest::SavedMedia {
+            query: String::new(),
+        },
+    };
+    crate::player::actions::play_all(app, Tab::Home, request, &items, shuffle);
+}
+
+/// Three bars getting shorter: the sort mark.
+static SORT_GLYPH: rune::Icon = rune::Icon {
+    name: "vc-sort",
+    view: 24.0,
+    body: r#"<path d="M4 7h16M7 12h10M10 17h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>"#,
+};
+
+/// Sort: Recent · Title · Creator, a small segmented control.
+fn sort_control(app: &App, sorts: &'static [Sort]) -> El {
+    let t = &app.theme;
+    let current = if sorts.contains(&app.library.sort) {
+        app.library.sort
+    } else {
+        Sort::Recent
+    };
+    let mut seg = row()
+        .key("lib-sort")
+        .gap(2.0)
+        .px(3.0)
+        .py(3.0)
+        .radius(sz::R_PILL)
+        .fill(t.raised)
+        .center_y()
+        .role("radiogroup")
+        .label("Sort by");
+    for &s in sorts {
+        let on = s == current;
+        seg = seg.child(
+            el().key(format!("lib-sort-{}", s.label().to_lowercase()))
+                .h(28.0)
+                .px(12.0)
+                .center()
+                .radius(sz::R_PILL)
+                .fill(if on {
+                    t.surface
+                } else {
+                    rune::Color::TRANSPARENT
+                })
+                .hover(t.hover)
+                .role("radio")
+                .label(s.label())
+                .focusable(true)
+                .cursor(rune::Cursor::Pointer)
+                .on_press(move |a: &mut App| a.library.sort = s)
+                .child(
+                    text(s.label())
+                        .font(if on { ty::SMALL_STRONG } else { ty::SMALL })
+                        .color(if on { t.text } else { t.muted }),
+                ),
+        );
+    }
+    row()
+        .gap(8.0)
+        .center_y()
+        .child(icon(&SORT_GLYPH, 14.0).color(t.muted))
+        .child(seg)
 }
 
 fn scroll_page(app: &App) -> El {
@@ -1196,15 +1551,8 @@ fn toolbar(app: &App, tab: LibraryTab) -> El {
                 );
             }
         }
-        LibraryTab::Queue => {
-            if !app.player.queue.is_empty() {
-                bar = bar.child(
-                    button(t, "Clear queue", Some(&ic::TRASH), Kind::Secondary)
-                        .on_press(queue::clear),
-                );
-            }
-        }
-        LibraryTab::Saved | LibraryTab::Playlists | LibraryTab::Following => {}
+        // The queue's Clear sits on "Next in queue", the section it empties.
+        LibraryTab::Queue | LibraryTab::Saved | LibraryTab::Playlists | LibraryTab::Following => {}
     }
     bar
 }
@@ -1312,6 +1660,7 @@ fn saved_shelves(app: &App, items: &[Media], inner: f32) -> El {
                     &group[..n.min(SHELF_SONGS)],
                     "saved-song",
                     inner,
+                    Layout::Table,
                     &list,
                 ));
             page = page.child(shelf);
@@ -1359,10 +1708,8 @@ fn saved_body(app: &App, cx: &mut Cx<App>) -> El {
     }
     let query = app.page_filter.clone();
     let kind = effective_kind(app, &app.library.saved);
-    let items: Vec<Media> = filter_media(&app.library.saved, &query)
-        .into_iter()
-        .filter(|m| kind.keeps(m))
-        .collect();
+    let sort = app.library.sort;
+    let items = saved_items(app);
     if items.is_empty() {
         return scroll_page(app).child(widgets::empty_state(
             t,
@@ -1379,24 +1726,30 @@ fn saved_body(app: &App, cx: &mut Cx<App>) -> El {
             .child(saved_shelves(app, &items, inner))
             .child(bottom_pad(app));
     }
-    // Songs: a track list, not cards.
-    if kinds_in(&items) == [KindFilter::Songs] {
+    // One kind of track (songs, or videos): a table with labelled columns, not cards.
+    let kinds = kinds_in(&items);
+    if kinds == [KindFilter::Songs] || kinds == [KindFilter::Videos] {
+        let third = third_label(&items);
         let list = Rc::new(items);
         let n = list.len();
         let rows = list.clone();
         return virtual_page(
             "lib-scroll",
-            n + 1,
+            n + 2,
             ROW_H,
             (
                 query,
                 kind,
+                sort,
                 n,
                 inner as u32,
                 rows.first().map(|m| short_hash(&m.url)),
             ),
             move |s: &App, i| {
-                let Some(m) = rows.get(i) else {
+                if i == 0 {
+                    return list_header(s, inner, false, third);
+                }
+                let Some(m) = rows.get(i - 1) else {
                     return bottom_pad(s);
                 };
                 let (media, sib) = (m.clone(), rows.clone());
@@ -1406,7 +1759,11 @@ fn saved_body(app: &App, cx: &mut Cx<App>) -> El {
                         m,
                         &format!("saved-song-{i}-{}", short_hash(&m.url)),
                         inner,
-                        RowOpts::default(),
+                        RowOpts {
+                            layout: Layout::Table,
+                            third: third.is_some(),
+                            ..RowOpts::default()
+                        },
                     )
                     .on_press(move |s: &mut App| {
                         crate::player::actions::open_item(s, Tab::Home, &media, &sib)
@@ -1433,6 +1790,7 @@ fn saved_body(app: &App, cx: &mut Cx<App>) -> El {
         (
             query,
             kind,
+            sort,
             list.len(),
             widths,
             short_hash(&list.first().map(|m| m.url.clone()).unwrap_or_default()),
@@ -1477,6 +1835,8 @@ fn saved_body(app: &App, cx: &mut Cx<App>) -> El {
 #[derive(Clone, Copy)]
 enum HistLine {
     Notice,
+    /// The column header, when the list holds one kind (a table).
+    Header,
     Day(Day),
     Item(usize),
     End,
@@ -1520,7 +1880,19 @@ fn history_body(app: &App, cx: &mut Cx<App>) -> El {
         ));
     }
     let inner = cx.layout_size("lib-scroll").map(|s| s[0]).unwrap_or(1180.0) - sz::PAGE_PAD * 2.0;
+    // One kind (the chip, or a history of just songs): a table; mixed kinds name theirs under
+    // each title.
+    let shown: Vec<Media> = kept.iter().map(|(m, _)| m.clone()).collect();
+    let layout = if kinds_in(&shown).len() == 1 {
+        Layout::Table
+    } else {
+        Layout::Mixed
+    };
+    let third = third_label(&shown);
     let mut lines = vec![HistLine::Notice];
+    if layout == Layout::Table {
+        lines.push(HistLine::Header);
+    }
     let mut last = None;
     for (i, (_, d)) in kept.iter().enumerate() {
         if last != Some(*d) {
@@ -1541,6 +1913,7 @@ fn history_body(app: &App, cx: &mut Cx<App>) -> El {
         inner as u32,
         items.first().map(|m| short_hash(&m.url)),
         total,
+        layout == Layout::Table,
     );
     virtual_page("lib-scroll", total, ROW_H, version, move |s: &App, i| {
         let t = &s.theme;
@@ -1552,6 +1925,7 @@ fn history_body(app: &App, cx: &mut Cx<App>) -> El {
                     .child(banner(t, msg, Some(open_privacy(t)))),
                 None => el().h(0.0),
             },
+            Some(HistLine::Header) => list_header(s, inner, false, third).pb(4.0),
             Some(HistLine::Day(d)) => row()
                 .w_full()
                 .px(sz::PAGE_PAD)
@@ -1569,7 +1943,11 @@ fn history_body(app: &App, cx: &mut Cx<App>) -> El {
                         m,
                         &format!("hist-{n}-{}", short_hash(&m.url)),
                         inner,
-                        RowOpts::default(),
+                        RowOpts {
+                            layout,
+                            third: third.is_some(),
+                            ..RowOpts::default()
+                        },
                     )
                     .on_press(move |s: &mut App| {
                         crate::player::actions::open_item(
@@ -1706,15 +2084,53 @@ mod tests {
 
     #[test]
     fn list_columns_drop_album_then_artist_as_the_list_narrows() {
-        let wide = list_cols(1180.0, false);
+        let wide = list_cols(1100.0, false, Layout::Table, true);
         assert!(wide.artist.is_some() && wide.third.is_some());
-        let mid = list_cols(800.0, true);
+        let mid = list_cols(800.0, true, Layout::Table, true);
         assert!(mid.artist.is_some() && mid.third.is_none());
-        let narrow = list_cols(600.0, false);
+        let narrow = list_cols(600.0, false, Layout::Table, true);
         assert!(narrow.artist.is_none() && narrow.third.is_none());
         assert!(
-            wide.title > wide.artist.unwrap(),
-            "Title is the widest column"
+            wide.title > wide.artist.unwrap() && wide.artist > wide.third,
+            "Title, then Artist, then plays: 45 / 25 / 20"
+        );
+        // A mixed list has the title column only: kind and creator sit under the title.
+        let mixed = list_cols(1100.0, false, Layout::Mixed, true);
+        assert!(mixed.artist.is_none() && mixed.third.is_none());
+        // Rows stop at LIST_MAX, so a wide window can't drift the columns apart.
+        assert_eq!(list_width(1800.0), LIST_MAX);
+        // No counts anywhere: no third column, the title and artist take its room.
+        let bare = list_cols(1100.0, false, Layout::Table, false);
+        assert!(bare.third.is_none() && bare.title > wide.title);
+        assert_eq!(list_width(900.0), 900.0);
+    }
+
+    #[test]
+    fn mixed_rows_name_kind_and_creator_under_the_title() {
+        let mut album = k("a", MediaKind::Album);
+        album.title = "Midnight Drive".into();
+        album.creator = "Kitchen Atlas".into();
+        assert_eq!(kind_line(&album), "Album · Kitchen Atlas");
+        let mut channel = k("c", MediaKind::Channel);
+        channel.title = "Aurora Lab".into();
+        channel.creator = "Aurora Lab".into();
+        assert_eq!(kind_line(&channel), "Channel");
+    }
+
+    #[test]
+    fn sorting_keeps_recent_order_and_sorts_title_and_creator_case_blind() {
+        let mut items = vec![("b", "Zed"), ("A", "yak"), ("c", "Xu")];
+        sorted_by(&mut items, Sort::Recent, |x| (x.0, x.1));
+        assert_eq!(items[0].0, "b");
+        sorted_by(&mut items, Sort::Title, |x| (x.0, x.1));
+        assert_eq!(
+            items.iter().map(|x| x.0).collect::<Vec<_>>(),
+            ["A", "b", "c"]
+        );
+        sorted_by(&mut items, Sort::Creator, |x| (x.0, x.1));
+        assert_eq!(
+            items.iter().map(|x| x.1).collect::<Vec<_>>(),
+            ["Xu", "yak", "Zed"]
         );
     }
 

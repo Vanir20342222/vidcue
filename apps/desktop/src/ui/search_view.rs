@@ -603,6 +603,16 @@ impl Catalog {
         }
     }
 
+    /// The catalog the top bar's scope chip names.
+    pub fn of_scope(scope: crate::app::SearchScope) -> Catalog {
+        match scope {
+            crate::app::SearchScope::Catalog(Tab::Home) => Catalog::Videos,
+            crate::app::SearchScope::Catalog(Tab::Music) => Catalog::Music,
+            crate::app::SearchScope::Catalog(Tab::Radio) => Catalog::Radio,
+            crate::app::SearchScope::Movies => Catalog::Movies,
+        }
+    }
+
     pub fn of_route(route: &FeedRoute) -> Catalog {
         match route.tab {
             Tab::Home => Catalog::Videos,
@@ -651,58 +661,4 @@ pub fn catalogs(app: &App) -> Vec<Catalog> {
         v.push(Catalog::Movies);
     }
     v
-}
-
-/// "Search in: Videos · Music · Radio · Movies" over a results page. The current catalog is
-/// selected; the others rerun the same words there.
-pub fn scope_row(app: &App, route: &FeedRoute) -> El {
-    let t = &app.theme;
-    let Some(q) = query_of(route) else {
-        return el().key("search-scope-row");
-    };
-    let here = Catalog::of_route(route);
-    let mut seg = row()
-        .key("search-scope-seg")
-        .padding(3.0)
-        .gap(2.0)
-        .radius(sz::R_PILL)
-        .fill(t.surface)
-        .border(1.0, t.hairline)
-        .role("tablist")
-        .focus_group();
-    for c in catalogs(app) {
-        let on = c == here;
-        let q = q.clone();
-        let mut b = row()
-            .key(format!("search-in-{}", c.label()))
-            .h(32.0)
-            .px(16.0)
-            .center()
-            .radius(sz::R_PILL)
-            .role("tab")
-            .label(format!("Search {} for “{q}”", c.label()))
-            .child(
-                text(c.label())
-                    .font(if on { ty::SMALL_STRONG } else { ty::SMALL })
-                    .color(if on { t.on_accent } else { t.muted }),
-            );
-        if on {
-            b = b.fill(t.accent);
-        } else {
-            b = b
-                .hover(t.hover)
-                .cursor(rune::Cursor::Pointer)
-                .press_scale(0.96)
-                .on_press(move |s: &mut App| search_in(s, c, &q));
-        }
-        seg = seg.child(b);
-    }
-    row()
-        .key("search-scope-row")
-        .w_full()
-        .px(sz::PAGE_PAD)
-        .gap(12.0)
-        .center_y()
-        .child(text("Search in").font(ty::SMALL).color(t.faint))
-        .child(seg)
 }
