@@ -168,6 +168,7 @@ pub struct Player {
     pub fullscreen: bool,
     pub lyrics: crate::lyrics::Lyrics,
     handled_end: u64,
+    loaded_token: Option<u64>,
     last_saved: f64,
     token: u64,
     pub volume: f64,
@@ -215,6 +216,7 @@ impl Player {
             fullscreen: false,
             lyrics: Default::default(),
             handled_end: 0,
+            loaded_token: None,
             last_saved: 0.0,
             token: 0,
             volume: 100.0,
@@ -861,7 +863,7 @@ pub fn load(app: &mut App, token: u64, mut spec: Load) {
     spec.muted = false;
     mpv.load(&spec);
     mpv.set_speed(app.player.speed);
-    app.player.handled_end = mpv.snapshot().generation;
+    app.player.loaded_token = Some(token);
     app.player.last_saved = app.clock;
 }
 
@@ -998,6 +1000,9 @@ pub fn next(app: &mut App, automatic: bool) {
         req["context_id"] = json!(c);
     }
     app.be.call(op("queue_peek", req), move |app, r, _| {
+        if app.player.now.as_ref().is_none_or(|n| n.token != now.token) {
+            return;
+        }
         let next = r.ok().filter(|v| v.get("url").is_some());
         match next {
             Some(v) => {
@@ -1129,6 +1134,10 @@ pub fn tick(app: &mut App, tx: &mut Tx) -> bool {
     let Some(now) = app.player.now.clone() else {
         return changed;
     };
+    // A stream resolution can leave the previous file playing in mpv.
+    if app.player.loaded_token != Some(now.token) {
+        return changed;
+    }
     let snap = app.player.snap.clone();
     let clock = app.clock;
 
@@ -1153,9 +1162,9 @@ pub fn tick(app: &mut App, tx: &mut Tx) -> bool {
 
     // A failed stream: renew once at the same place, then show the error.
     if let Some(err) = snap.error.clone()
-        && snap.ended_generation != app.player.handled_end
+        && snap.end_sequence != app.player.handled_end
     {
-        app.player.handled_end = snap.ended_generation;
+        app.player.handled_end = snap.end_sequence;
         let renewable = matches!(now.source, Source::Stream | Source::Movie(_)) && !now.renewed;
         if renewable {
             if let Some(n) = &mut app.player.now {
@@ -1169,8 +1178,8 @@ pub fn tick(app: &mut App, tx: &mut Tx) -> bool {
     }
 
     // The end of the item.
-    if snap.eof && snap.ended_generation != app.player.handled_end {
-        app.player.handled_end = snap.ended_generation;
+    if snap.eof && snap.end_sequence != app.player.handled_end {
+        app.player.handled_end = snap.end_sequence;
         save_position(&app.be, &now, &snap);
         if app.player.sleep == Some(Sleep::EndOfTrack) {
             app.player.sleep = None;

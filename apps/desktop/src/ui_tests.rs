@@ -429,3 +429,81 @@ fn the_startup_offer_skips_closes_and_shows_install_progress() {
     settle(&mut rt);
     assert!(rt.find("update-restart").is_some());
 }
+
+#[cfg(unix)]
+#[test]
+fn desktop_autoplay_advances_after_video_and_song_end() {
+    use crate::backend::op;
+    use crate::player::{mpv::Mpv, session};
+    use serde_json::json;
+    use vidcue_core::{Media, MediaKind};
+
+    let fixtures = tempfile::tempdir().unwrap();
+    let video_path = fixtures.path().join("video.mkv");
+    let song_path = fixtures.path().join("song.wav");
+    let next_path = fixtures.path().join("next.wav");
+    assert!(
+        std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=64x64:rate=10:duration=0.8"
+            ])
+            .args(["-c:v", "mpeg4"])
+            .arg(&video_path)
+            .args(["-f", "lavfi", "-i", "sine=frequency=440:duration=0.8"])
+            .arg(&song_path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    std::fs::copy(&song_path, &next_path).unwrap();
+    let media = |path: &std::path::Path, title: &str, kind| Media {
+        url: path.to_str().unwrap().into(),
+        title: title.into(),
+        kind,
+        ..Default::default()
+    };
+    let video = media(&video_path, "Video", MediaKind::Video);
+    let song = media(&song_path, "Queued song", MediaKind::Song);
+    let next = media(&next_path, "Next from the list", MediaKind::Song);
+    let mut rt = runtime(None);
+    assert!(rt.state.config.autoplay_related);
+    let mpv = Mpv::new(rt.state.player.surface.clone()).unwrap();
+    assert!(mpv.set("ao", "null"));
+    rt.state.player.mpv = Some(mpv);
+    let be = &rt.state.be;
+    be.rt
+        .block_on(be.engine.request(op("enqueue", json!({ "media": song }))))
+        .unwrap();
+    session::play(
+        &mut rt.state,
+        video.clone(),
+        session::PlayOptions {
+            context: session::Context::List(vec![video.clone(), next.clone()]),
+            background: true,
+            ..Default::default()
+        },
+    );
+    for expected in [&video, &song, &next] {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            rt.frame(1.0 / 60.0);
+            let now = rt.state.player.now.as_ref().unwrap();
+            if now.media.url == expected.url && now.committed {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "expected {} to start, still on {}: {:?}",
+                expected.title,
+                now.media.title,
+                rt.state.player.snap,
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}

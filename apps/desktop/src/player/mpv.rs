@@ -48,9 +48,10 @@ pub struct Snapshot {
     pub hwdec: Option<String>,
     pub video_codec: Option<String>,
     pub error: Option<String>,
-    /// Bumped each time a file ends, starts or fails, so the UI acts on each once.
+    /// Bumped when a new file is requested.
     pub generation: u64,
-    pub ended_generation: u64,
+    /// Bumped on completion or failure, including after replaying the same file.
+    pub end_sequence: u64,
 }
 
 /// One file to play.
@@ -642,7 +643,7 @@ fn event_loop(inner: &Inner) {
                     let mut s = inner.snapshot.lock().unwrap();
                     s.error = Some(msg);
                     s.loaded = false;
-                    s.ended_generation = s.generation;
+                    s.end_sequence += 1;
                     drop(s);
                     inner.wake();
                 }
@@ -732,11 +733,11 @@ fn property(inner: &Inner, name: &str, prop: &mpv_event_property) -> bool {
             true
         }
         "eof-reached" => {
-            let eof = flag();
+            let eof = s.loaded && flag();
             let changed = eof != s.eof;
             s.eof = eof;
-            if eof {
-                s.ended_generation = s.generation;
+            if changed && eof {
+                s.end_sequence += 1;
             }
             changed
         }
