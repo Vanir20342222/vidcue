@@ -183,7 +183,7 @@ pub async fn run(config: Config, token: &Secret, args: SoakArgs) -> anyhow::Resu
         .with_context(|| format!("open {}", args.out.display()))?;
 
     let health = Arc::new(Health::default());
-    let (songbird, players) = crate::discord::voice(&config, health);
+    let (songbird, players) = crate::discord::voice(&config, health, Default::default());
     let (ready_tx, ready_rx) = oneshot::channel();
     let handler = Handler {
         players: players.clone(),

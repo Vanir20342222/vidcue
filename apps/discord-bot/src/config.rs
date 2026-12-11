@@ -113,7 +113,8 @@ impl Config {
             library_dir: path("DCBOT_LIBRARY", "/var/lib/dcbot/library"),
             golive_ctl: path("DCBOT_GOLIVE_CTL", "/run/dcbot-golive/ctl.sock"),
             golive_media: path("DCBOT_GOLIVE_MEDIA", "/run/dcbot-golive/media.sock"),
-            node: path("DCBOT_NODE", "/usr/local/bin/node"),
+            // A bare name is looked up on PATH; the deployed env file sets the absolute path.
+            node: path("DCBOT_NODE", "node"),
             ytdlp: path("DCBOT_YTDLP", "/usr/local/bin/yt-dlp"),
             ffmpeg: path("DCBOT_FFMPEG", "/usr/bin/ffmpeg"),
             encoder_threads_1080: threads("DCBOT_ENCODER_THREADS_1080", 12)?,
@@ -311,6 +312,7 @@ mod tests {
         assert_eq!(config.encoder_threads_2160, 18);
         assert_eq!(config.voice_settle, Duration::from_millis(1500));
         assert_eq!(config.ffmpeg, PathBuf::from("/usr/bin/ffmpeg"));
+        assert_eq!(config.node, PathBuf::from("node"), "found on PATH");
         assert_eq!(
             config.global_library(),
             PathBuf::from("/var/lib/dcbot/library/global")

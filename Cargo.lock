@@ -9460,6 +9460,7 @@ dependencies = [
  "http-body-util",
  "poise",
  "rand 0.8.8",
+ "reqwest",
  "rusqlite",
  "serde",
  "serde_json",
@@ -9473,6 +9474,9 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+ "vidcue-core",
+ "vidcue-providers",
+ "yt-dlp-rs",
 ]
 
 [[package]]
