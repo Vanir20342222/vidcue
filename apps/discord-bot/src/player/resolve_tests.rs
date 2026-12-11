@@ -2,7 +2,6 @@
 //! prints sanitised JSON, and a loopback HTTP fixture standing in for the media host.
 
 use super::*;
-use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::test_http;
@@ -79,8 +78,7 @@ fn fake_ytdlp(dir: &Path, json: Option<&Value>, stderr: &str) -> PathBuf {
         "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n{body}\n",
         dir.join("args.txt").display()
     );
-    std::fs::write(&path, script).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    test_http::write_executable(&path, &script);
     path
 }
 
@@ -332,14 +330,12 @@ async fn node_detection_runs_version_then_exec_path() {
     let dir = tempfile::tempdir().unwrap();
     let make = |name: &str, version: &str| {
         let path = dir.path().join(name);
-        std::fs::write(
+        test_http::write_executable(
             &path,
-            format!(
+            &format!(
                 "#!/bin/sh\nif [ \"$1\" = -p ]; then printf '%s\\n' \"$0\"; exit 0; fi\necho {version}\n"
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         path
     };
     let good = make("node24", "v24.24.0");

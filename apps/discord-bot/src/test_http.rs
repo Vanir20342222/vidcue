@@ -45,3 +45,24 @@ pub async fn serve(
     });
     (base, seen)
 }
+
+/// Writes an executable test script without risking `ETXTBSY` ("Text file busy").
+///
+/// Writing the script from this process would briefly hold a write handle on it. Tests in other
+/// threads spawn processes (ffmpeg, fake tools) at the same time, and a child forked in that
+/// window keeps the handle until it execs, so running the script can fail. Here the content goes
+/// to a sibling file that is never executed, and a separate `cp` process creates the script, so
+/// this process never has the script open for writing.
+pub fn write_executable(path: &std::path::Path, contents: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let source = path.with_extension("src");
+    std::fs::write(&source, contents).unwrap();
+    let status = std::process::Command::new("cp")
+        .arg("--")
+        .arg(&source)
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(status.success(), "cp failed for {}", path.display());
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
