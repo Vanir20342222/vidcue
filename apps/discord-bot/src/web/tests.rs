@@ -43,6 +43,17 @@ async fn healthz_reports_gateway_state() {
         body_json(response).await,
         json!({ "ok": true, "voice": "ok", "golive": "down" })
     );
+
+    // A guild's voice watchdog recovering or failing degrades voice, without naming the guild.
+    state.health.set_voice_guild_degraded(true);
+    let response = get_path(router(state.clone()), "/healthz").await;
+    assert_eq!(
+        body_json(response).await,
+        json!({ "ok": true, "voice": "degraded", "golive": "down" })
+    );
+    state.health.set_voice_guild_degraded(false);
+    let response = get_path(router(state.clone()), "/healthz").await;
+    assert_eq!(body_json(response).await["voice"], "ok");
 }
 
 #[tokio::test]

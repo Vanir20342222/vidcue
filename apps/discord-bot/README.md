@@ -5,8 +5,10 @@ process. It plays YouTube, YouTube Music, radio and library audio in voice chann
 Plan, decisions and milestones: [docs/discord-bot/PLAN.md](../../docs/discord-bot/PLAN.md)
 (track `DC0`–`DC9`).
 
-**Status: DC1 skeleton.** Configuration, the SQLite schema, `/ping`, `/dashboard` and
-`GET /healthz` work. Voice, playback, the dashboard UI and link import are later milestones.
+**Status: DC2 voice (fixture/unit verified; live DAVE gate pending).** Configuration, the
+SQLite schema, `/ping`, `/dashboard`, `GET /healthz` and DAVE voice through songbird 0.6.1
+(join watchdog, local-file playback with `/play-file`, `dcbot soak-voice`) work offline.
+YouTube playback, the queue, the dashboard UI and link import are later milestones.
 
 ## Build
 
@@ -15,6 +17,10 @@ cargo build --release --locked -p vidcue-discord-bot   # target/release/dcbot
 ```
 
 Build for generic x86-64 (never `target-cpu=native`); the binary is copied to the container.
+The build needs `cmake` and a C compiler: libopus is compiled from the crate's bundled source
+and linked statically (a system libopus found by `pkg-config` is used instead when present).
+At run time and in tests, `ffmpeg` with libopus must be installed (`DCBOT_FFMPEG`, default
+`/usr/bin/ffmpeg`).
 
 ## Commands
 
@@ -25,8 +31,13 @@ Build for generic x86-64 (never `target-cpu=native`); the binary is copied to th
 | `dcbot register` | Registers slash commands in every allowlisted guild (REST only) |
 | `dcbot check-config` | Validates the environment and lists which credentials exist, never their values |
 | `dcbot gen-key [--out PATH]` | Prints a new 32-byte base64 `secret.key`, or writes it with mode 0600 (never overwrites) |
+| `dcbot soak-voice --guild ID --channel ID --file NAME --out FILE [--cycles 50 --seconds 30 --gap 3]` | Live DAVE gate: repeats join → play → leave and appends one JSON line per cycle (connect time, watchdog retries, driver and membership events). Not for CI |
 
-Slash commands (guild-only, allowlisted guilds only): `/ping`, `/dashboard`.
+Slash commands (guild-only, allowlisted guilds only): `/ping`, `/dashboard`, `/join [channel]`,
+`/leave`, `/stop`, `/pause`, `/resume`, `/volume level` and the DC2 test command
+`/play-file query` (autocompletes audio files under `<DCBOT_LIBRARY>/global`). Playback
+controls need the caller in the bot's voice channel (or in voice when the bot is not
+connected). Stage channels are refused.
 Gateway intents: `GUILDS` and `GUILD_VOICE_STATES` (no privileged intents).
 
 ## Configuration
@@ -34,6 +45,8 @@ Gateway intents: `GUILDS` and `GUILD_VOICE_STATES` (no privileged intents).
 Plain settings come from `/etc/dcbot/dcbot.env`; see [deploy/dcbot.env.example](deploy/dcbot.env.example).
 Required: `DCBOT_PUBLIC_URL`, `DCBOT_DISCORD_CLIENT_ID`, `DCBOT_GUILD_ALLOWLIST`.
 `DCBOT_TRUSTED_PROXIES` lists the reverse proxies whose `X-Forwarded-For` is believed.
+`DCBOT_VOICE_SETTLE_MS` (default 1500, at most 10000) is the wait after the voice driver
+connects before audio starts: songbird 0.6.1 has no public DAVE-ready signal.
 
 Secrets are systemd credentials (`LoadCredential=`, read from `$CREDENTIALS_DIRECTORY`). For
 development, point `DCBOT_CREDENTIALS_DIR` at a directory holding the same file names, kept

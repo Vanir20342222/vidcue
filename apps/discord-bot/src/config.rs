@@ -7,6 +7,7 @@
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context, bail, ensure};
 use url::Url;
@@ -39,6 +40,9 @@ pub struct Config {
     pub ffmpeg: PathBuf,
     pub encoder_threads_1080: u32,
     pub encoder_threads_2160: u32,
+    /// Wait after the voice driver connects before audio starts (plan §1 DAVE handling):
+    /// songbird 0.6.1 has no public DAVE-ready signal, so this settle delay stands in for one.
+    pub voice_settle: Duration,
 }
 
 impl Config {
@@ -61,6 +65,16 @@ impl Config {
                     .ok()
                     .filter(|n| (1..=64).contains(n))
                     .with_context(|| format!("{key} must be a thread count from 1 to 64"))
+            })
+        };
+
+        let millis = |key: &str, default: u64, max: u64| -> anyhow::Result<Duration> {
+            get(key).map_or(Ok(Duration::from_millis(default)), |v| {
+                v.parse::<u64>()
+                    .ok()
+                    .filter(|n| *n <= max)
+                    .map(Duration::from_millis)
+                    .with_context(|| format!("{key} must be milliseconds from 0 to {max}"))
             })
         };
 
@@ -104,7 +118,13 @@ impl Config {
             ffmpeg: path("DCBOT_FFMPEG", "/usr/bin/ffmpeg"),
             encoder_threads_1080: threads("DCBOT_ENCODER_THREADS_1080", 12)?,
             encoder_threads_2160: threads("DCBOT_ENCODER_THREADS_2160", 18)?,
+            voice_settle: millis("DCBOT_VOICE_SETTLE_MS", 1500, 10_000)?,
         })
+    }
+
+    /// Files offered by the DC2 `/play-file` command: `<DCBOT_LIBRARY>/global`.
+    pub fn global_library(&self) -> PathBuf {
+        self.library_dir.join("global")
     }
 
     pub fn guild_allowed(&self, guild_id: Option<u64>) -> bool {
@@ -289,6 +309,14 @@ mod tests {
         assert_eq!(config.db_path, PathBuf::from(DEFAULT_DB));
         assert_eq!(config.encoder_threads_1080, 12);
         assert_eq!(config.encoder_threads_2160, 18);
+        assert_eq!(config.voice_settle, Duration::from_millis(1500));
+        assert_eq!(config.ffmpeg, PathBuf::from("/usr/bin/ffmpeg"));
+        assert_eq!(
+            config.global_library(),
+            PathBuf::from("/var/lib/dcbot/library/global")
+        );
+        let zero = Config::from_lookup(env(&with(&[("DCBOT_VOICE_SETTLE_MS", "0")]))).unwrap();
+        assert_eq!(zero.voice_settle, Duration::ZERO);
     }
 
     #[test]
@@ -344,6 +372,8 @@ mod tests {
             ("DCBOT_GUILD_ALLOWLIST", "9223372036854775808"),
             ("DCBOT_BIND", "8080"),
             ("DCBOT_ENCODER_THREADS_2160", "0"),
+            ("DCBOT_VOICE_SETTLE_MS", "10001"),
+            ("DCBOT_VOICE_SETTLE_MS", "1.5s"),
         ];
         for pair in bad {
             assert!(

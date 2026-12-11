@@ -1,0 +1,16 @@
+# Gitleaks configuration (auto-loaded from the repository root).
+# Keeps every default rule. The only exception is a false positive: the crate name
+# "libcrux-secrets" in Cargo.lock (pulled in by songbird -> davey -> openmls) matches
+# the generic-api-key keyword rule. The allowlist is limited to that rule, Cargo.lock
+# and that exact match (the keyword "secrets" followed by the next crate name,
+# libcrux-sha3), so no real secret can be hidden by it.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Cargo.lock dependency name libcrux-secrets (not a secret)"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(^|/)Cargo\.lock$''']
+regexTarget = "match"
+regexes = ['''^libcrux-secrets",\s+"libcrux-sha3"$''']
