@@ -1,10 +1,12 @@
-//! DC2 voice commands: `/join`, `/leave`, `/stop`, `/pause`, `/resume`, `/volume` and the
-//! DC2-only `/play-file` (local library playback for the live DAVE gate). DJ rules, the queue
-//! and `/play` arrive in DC3.
+//! Voice commands `/join` and `/leave`, and the listener / channel rules every playback
+//! command shares. DC3 moved `/stop`, `/pause`, `/resume` and `/volume` to `music.rs` (with
+//! DJ rules) and replaced the DC2-only `/play-file` with `/play source:library`.
 //!
 //! Everything that controls playback needs the caller in the bot's voice channel, or in some
 //! voice channel when the bot is not connected. Stage channels are refused (plan §1).
 //! `/join channel:` also needs the caller to be able to see and connect to that channel.
+//! `/join` obeys the guild's music text channel, and moving the bot away from listeners is
+//! for a DJ among them (like `/leave`).
 //!
 //! Checks read the player's published status (never its command queue), and every command
 //! defers before it waits on the player, so replies meet Discord's 3 s deadline while another
@@ -14,8 +16,6 @@ use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, ChannelType, GuildId, Permissions};
 
 use super::{Context, Error};
-use crate::library;
-use crate::player::MAX_VOLUME;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
@@ -67,7 +67,29 @@ pub fn check_access(caller: Option<Permissions>) -> Result<(), Refusal> {
     }
 }
 
-/// The channel `/play-file` plays in: the bot's (caller must be there), else the caller's,
+/// `/join target` while the bot is in `bot` with `listeners_there` humans: moving it away from
+/// listeners needs a DJ among them; an empty channel or the same channel needs nothing more.
+pub fn check_move(
+    target: ChannelId,
+    bot: Option<ChannelId>,
+    listeners_there: usize,
+    user: Option<ChannelId>,
+    dj: bool,
+) -> Result<(), &'static str> {
+    match bot {
+        Some(bot) if bot != target && listeners_there > 0 => {
+            check_listener(user, Some(bot)).map_err(Refusal::text)?;
+            if dj {
+                Ok(())
+            } else {
+                Err("Only DJs can move me away from listeners.")
+            }
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The channel `/play` plays in: the bot's (caller must be there), else the caller's,
 /// which must be a voice channel. `Ok((channel, needs_join))`.
 pub fn play_target(
     user: Option<ChannelId>,
@@ -82,8 +104,8 @@ pub fn play_target(
     }
 }
 
-/// Reads the caller's voice channel and a channel's type from the cache (no await: the cache
-/// reference is not `Send`).
+/// Reads the caller's voice channel from the cache (no await: the cache reference is not
+/// `Send`).
 struct VoiceView {
     guild: GuildId,
     user_channel: Option<ChannelId>,
@@ -114,11 +136,6 @@ fn channel_kind(ctx: Context<'_>, channel: ChannelId) -> Option<ChannelType> {
         .and_then(|g| g.channels.get(&channel).map(|c| c.kind))
 }
 
-/// The bot's channel from the player's last published status: no wait on a busy player.
-fn bot_channel(ctx: Context<'_>, guild: GuildId) -> Option<ChannelId> {
-    ctx.data().players.existing(guild)?.snapshot()?.channel
-}
-
 async fn reply(ctx: Context<'_>, text: impl Into<String>, ephemeral: bool) -> Result<(), Error> {
     let reply = poise::CreateReply::default()
         .content(text)
@@ -131,26 +148,6 @@ async fn refuse(ctx: Context<'_>, refusal: Refusal) -> Result<(), Error> {
     reply(ctx, refusal.text(), true).await
 }
 
-/// Runs a playback control after the listener check.
-async fn with_listener<F, Fut>(ctx: Context<'_>, done: &str, action: F) -> Result<(), Error>
-where
-    F: FnOnce(crate::player::PlayerHandle) -> Fut,
-    Fut: std::future::Future<Output = Result<(), String>>,
-{
-    let view = voice_view(ctx)?;
-    let bot = bot_channel(ctx, view.guild);
-    if let Err(refusal) = check_listener(view.user_channel, bot) {
-        return refuse(ctx, refusal).await;
-    }
-    // The player may be busy joining or recovering for up to ~35 s.
-    ctx.defer().await?;
-    let player = ctx.data().players.get(view.guild);
-    match action(player).await {
-        Ok(()) => reply(ctx, done, false).await,
-        Err(text) => reply(ctx, text, true).await,
-    }
-}
-
 /// Join your voice channel, or the one you pick.
 #[poise::command(slash_command, guild_only)]
 pub async fn join(
@@ -160,6 +157,22 @@ pub async fn join(
     channel: Option<serenity::PartialChannel>,
 ) -> Result<(), Error> {
     let view = voice_view(ctx)?;
+    let member = ctx
+        .author_member()
+        .await
+        .ok_or_else(|| anyhow::anyhow!("no member"))?
+        .into_owned();
+    let ctl = super::music::ctl(
+        ctx.data(),
+        &ctx.serenity_context().cache,
+        view.guild,
+        &member,
+    )
+    .await;
+    // The guild's music text channel applies to /join too (it moves announcements here).
+    if let Err(text) = ctl.check(super::music::Need::Member, ctx.channel_id()) {
+        return reply(ctx, text, true).await;
+    }
     let (target, kind) = match channel {
         Some(channel) => {
             if let Err(refusal) = check_access(channel.permissions) {
@@ -175,9 +188,22 @@ pub async fn join(
     if let Err(refusal) = check_kind(kind.or_else(|| channel_kind(ctx, target))) {
         return refuse(ctx, refusal).await;
     }
+    if let Err(text) = check_move(
+        target,
+        ctl.bot_channel,
+        ctl.caller.listeners.len(),
+        ctl.caller.voice,
+        ctl.caller.dj,
+    ) {
+        return reply(ctx, text, true).await;
+    }
     // Connecting can take longer than the 3 s interaction deadline (retries, DAVE settle).
     ctx.defer().await?;
-    match ctx.data().players.get(view.guild).join(target).await {
+    let player = ctl.player;
+    ctx.data()
+        .nowplaying
+        .attach(view.guild, ctx.channel_id(), &player);
+    match player.join(target).await {
         Ok(report) => {
             let retry = match report.rejoins {
                 0 => String::new(),
@@ -189,107 +215,28 @@ pub async fn join(
     }
 }
 
-/// Leave the voice channel.
+/// Leave the voice channel (the queue is kept).
 #[poise::command(slash_command, guild_only)]
 pub async fn leave(ctx: Context<'_>) -> Result<(), Error> {
-    let view = voice_view(ctx)?;
-    let Some(bot) = bot_channel(ctx, view.guild) else {
+    let guild = ctx
+        .guild_id()
+        .ok_or_else(|| anyhow::anyhow!("guild only"))?;
+    let member = ctx
+        .author_member()
+        .await
+        .ok_or_else(|| anyhow::anyhow!("no member"))?
+        .into_owned();
+    let ctl = super::music::ctl(ctx.data(), &ctx.serenity_context().cache, guild, &member).await;
+    if ctl.bot_channel.is_none() {
         return reply(ctx, "I'm not in a voice channel.", true).await;
-    };
-    if let Err(refusal) = check_listener(view.user_channel, Some(bot)) {
-        return refuse(ctx, refusal).await;
+    }
+    if let Err(text) = ctl.check(super::music::Need::Dj, ctx.channel_id()) {
+        return reply(ctx, text, true).await;
     }
     ctx.defer().await?;
-    match ctx.data().players.get(view.guild).leave().await {
+    match ctl.player.leave().await {
         Ok(()) => reply(ctx, "Left the voice channel.", false).await,
         Err(text) => reply(ctx, text, true).await,
-    }
-}
-
-/// Stop playback (stay in the channel).
-#[poise::command(slash_command, guild_only)]
-pub async fn stop(ctx: Context<'_>) -> Result<(), Error> {
-    with_listener(ctx, "Stopped.", |p| async move { p.stop().await }).await
-}
-
-/// Pause playback.
-#[poise::command(slash_command, guild_only)]
-pub async fn pause(ctx: Context<'_>) -> Result<(), Error> {
-    with_listener(ctx, "Paused.", |p| async move { p.pause().await }).await
-}
-
-/// Resume playback.
-#[poise::command(slash_command, guild_only)]
-pub async fn resume(ctx: Context<'_>) -> Result<(), Error> {
-    with_listener(ctx, "Resumed.", |p| async move { p.resume().await }).await
-}
-
-/// Set the playback volume.
-#[poise::command(slash_command, guild_only)]
-pub async fn volume(
-    ctx: Context<'_>,
-    #[description = "Percent, 0 to 200"]
-    #[min = 0]
-    #[max = 200]
-    level: u16,
-) -> Result<(), Error> {
-    let level = level.min(MAX_VOLUME);
-    let done = format!("Volume {level} %.");
-    with_listener(ctx, &done, |p| async move { p.volume(level).await }).await
-}
-
-async fn autocomplete_file(
-    ctx: Context<'_>,
-    partial: &str,
-) -> serenity::CreateAutocompleteResponse {
-    let root = ctx.data().config.global_library();
-    let partial = partial.to_owned();
-    let names = tokio::task::spawn_blocking(move || library::suggest(&root, &partial))
-        .await
-        .unwrap_or_default();
-    let choices = names
-        .into_iter()
-        .map(|name| serenity::AutocompleteChoice::new(name.clone(), name))
-        .collect();
-    serenity::CreateAutocompleteResponse::new().set_choices(choices)
-}
-
-/// Play a file from the shared library (DC2 voice test).
-#[poise::command(slash_command, guild_only, rename = "play-file")]
-pub async fn play_file(
-    ctx: Context<'_>,
-    #[description = "File in the library"]
-    #[autocomplete = "autocomplete_file"]
-    query: String,
-) -> Result<(), Error> {
-    let view = voice_view(ctx)?;
-    let bot = bot_channel(ctx, view.guild);
-    let (target, needs_join) = match play_target(view.user_channel, bot, view.user_channel_kind) {
-        Ok(target) => target,
-        Err(refusal) => return refuse(ctx, refusal).await,
-    };
-    let root = ctx.data().config.global_library();
-    let name = query.clone();
-    let path = match tokio::task::spawn_blocking(move || library::resolve(&root, &name)).await? {
-        Ok(path) => path,
-        Err(err) => return reply(ctx, err.to_string(), true).await,
-    };
-    ctx.defer().await?;
-    let player = ctx.data().players.get(view.guild);
-    if needs_join && let Err(text) = player.join(target).await {
-        return reply(ctx, text, false).await;
-    }
-    match player.play_file(path).await {
-        Ok(()) => {
-            let shown: String = query.chars().take(library::CHOICE_MAX).collect();
-            reply(
-                ctx,
-                format!("Playing `{}`.", shown.replace('`', "'")),
-                false,
-            )
-            .await
-        }
-        Err(text) => reply(ctx, text, false).await,
     }
 }
 
@@ -338,6 +285,32 @@ mod tests {
             Err(Refusal::NoAccess)
         );
         assert_eq!(check_access(None), Err(Refusal::NoAccess));
+    }
+
+    #[test]
+    fn moving_the_bot_away_from_listeners_needs_a_dj_among_them() {
+        // Not connected, or the same channel: anyone (who passed the other checks).
+        assert_eq!(check_move(B, None, 0, None, false), Ok(()));
+        assert_eq!(check_move(A, Some(A), 3, Some(A), false), Ok(()));
+        // Nobody listens in A: anyone may take the bot.
+        assert_eq!(check_move(B, Some(A), 0, None, false), Ok(()));
+        // A non-DJ (in A, in B, or not in voice) cannot pull the bot away from listeners.
+        let refused = Err("Only DJs can move me away from listeners.");
+        assert_eq!(check_move(B, Some(A), 2, Some(A), false), refused);
+        assert_eq!(
+            check_move(B, Some(A), 2, Some(B), false),
+            Err(Refusal::NotInBotChannel.text())
+        );
+        assert_eq!(
+            check_move(B, Some(A), 2, None, false),
+            Err(Refusal::NotInVoice.text())
+        );
+        // A DJ elsewhere neither: they must be with the listeners.
+        assert_eq!(
+            check_move(B, Some(A), 2, Some(B), true),
+            Err(Refusal::NotInBotChannel.text())
+        );
+        assert_eq!(check_move(B, Some(A), 2, Some(A), true), Ok(()));
     }
 
     #[test]

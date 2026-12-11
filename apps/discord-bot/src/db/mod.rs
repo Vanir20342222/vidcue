@@ -1,7 +1,10 @@
-//! SQLite storage (rusqlite, bundled with FTS5). One writer connection plus read
-//! connections arrive with the features that need them; DC1 only opens and migrates.
+//! SQLite storage (rusqlite, bundled with FTS5). [`Store`] is the single writer thread; DC3
+//! adds queue persistence and guild settings.
 
 mod migrate;
+pub mod queue;
+pub mod settings;
+mod store;
 
 use std::path::Path;
 
@@ -9,6 +12,7 @@ use anyhow::Context;
 use rusqlite::Connection;
 
 pub use migrate::migrate;
+pub use store::Store;
 
 /// Opens (creating if needed) the database file with the connection pragmas every
 /// dcbot connection uses: WAL, foreign keys on, a 5 s busy timeout.

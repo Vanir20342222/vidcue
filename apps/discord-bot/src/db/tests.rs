@@ -332,3 +332,127 @@ fn concurrent_migrations_of_one_file_both_succeed() {
         assert_eq!(handle.join().unwrap().unwrap(), LATEST_VERSION);
     }
 }
+
+mod dc3 {
+    use super::super::queue::{self as q, Snapshot};
+    use super::super::settings::{self, GuildSettings};
+    use super::*;
+    use crate::player::queue::{GuildQueue, LoopMode, Position, SourceRef, test_entry};
+
+    const G: u64 = 100000000000000001;
+    const CHANNEL: u64 = 100000000000000011;
+    const USER: u64 = 100000000000000021;
+
+    fn fresh() -> Connection {
+        let mut conn = open_in_memory().unwrap();
+        migrate(&mut conn).unwrap();
+        conn
+    }
+
+    #[test]
+    fn queue_snapshot_round_trips() {
+        let mut conn = fresh();
+        assert_eq!(q::load(&conn, G).unwrap(), None);
+        let mut queue = GuildQueue {
+            loop_mode: LoopMode::Queue,
+            ..Default::default()
+        };
+        let mut local = test_entry("c", None);
+        local.source = SourceRef::Local {
+            name: "albums/c.flac".into(),
+        };
+        queue
+            .add(
+                vec![
+                    test_entry("a", Some(USER)),
+                    test_entry("b", Some(USER)),
+                    local,
+                ],
+                Position::End,
+                50,
+                500,
+            )
+            .unwrap();
+        queue.advance(false);
+        let snap = Snapshot {
+            queue,
+            position_ms: 83_000,
+            paused: true,
+            volume: 80,
+            voice_channel: Some(CHANNEL),
+        };
+        q::save(&mut conn, G, &snap, 1).unwrap();
+        // Saving again replaces rather than appends.
+        q::save(&mut conn, G, &snap, 2).unwrap();
+        let mut loaded = q::load(&conn, G).unwrap().unwrap();
+        assert!(
+            loaded.queue.history.is_empty(),
+            "history lives in its own table"
+        );
+        loaded.queue.history = snap.queue.history.clone();
+        assert_eq!(loaded, snap);
+        assert_eq!(q::resumable(&conn).unwrap(), vec![(G, CHANNEL)]);
+
+        // An empty queue with nothing current is not resumable.
+        let idle = Snapshot {
+            voice_channel: Some(CHANNEL),
+            volume: 60,
+            ..Default::default()
+        };
+        q::save(&mut conn, G, &idle, 3).unwrap();
+        assert!(q::resumable(&conn).unwrap().is_empty());
+    }
+
+    #[test]
+    fn history_pages_and_autocomplete_matches() {
+        let conn = fresh();
+        for (i, id) in ["a", "b", "a", "c"].iter().enumerate() {
+            let entry = test_entry(id, Some(USER));
+            q::add_history(&conn, G, &entry, i == 1, i as i64).unwrap();
+        }
+        let page = q::history_page(&conn, G, 0, 2).unwrap();
+        assert_eq!(
+            page.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(),
+            ["Song c", "Song a"]
+        );
+        let page2 = q::history_page(&conn, G, 1, 2).unwrap();
+        assert!(page2[0].skipped && page2[0].title == "Song b");
+        let matches = q::recent_matches(&conn, G, "song", 10).unwrap();
+        assert_eq!(matches.len(), 3, "distinct sources");
+        assert_eq!(matches[0].0, "Song c");
+        assert!(q::recent_matches(&conn, G, "%", 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn settings_default_then_autoplay_toggle() {
+        let conn = fresh();
+        assert_eq!(settings::load(&conn, G).unwrap(), GuildSettings::default());
+        settings::set_autoplay(&conn, G, false, 5).unwrap();
+        let loaded = settings::load(&conn, G).unwrap();
+        assert!(!loaded.autoplay);
+        assert_eq!(
+            loaded.sponsorblock_categories,
+            GuildSettings::default().sponsorblock_categories,
+            "schema default matches the Rust default"
+        );
+        assert_eq!(loaded.idle_leave_seconds, 300);
+        settings::set_autoplay(&conn, G, true, 6).unwrap();
+        assert!(settings::load(&conn, G).unwrap().autoplay);
+    }
+
+    #[tokio::test]
+    async fn store_runs_jobs_in_order() {
+        let store = super::super::Store::in_memory();
+        for i in 0..20 {
+            store.submit("history", move |conn| {
+                q::add_history(conn, G, &test_entry("a", None), false, i)?;
+                Ok(())
+            });
+        }
+        let count: i64 = store
+            .call(|conn| Ok(conn.query_row("SELECT COUNT(*) FROM history", [], |r| r.get(0))?))
+            .await
+            .unwrap();
+        assert_eq!(count, 20);
+    }
+}
