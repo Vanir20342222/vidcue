@@ -277,6 +277,9 @@ fn fallback_eligible_table_mirrors_vidcue_services() {
         "Configured native JavaScript runtime was not found",
         "native extractor returned no media",
         "native extractor did not supply a stream in time",
+        "YouTube requires sign-in to play this video. Connect or reconnect your YouTube account",
+        "Sign in to confirm you're not a bot",
+        "Sign in to confirm your age",
     ] {
         assert!(fallback_eligible(message), "{message}");
     }

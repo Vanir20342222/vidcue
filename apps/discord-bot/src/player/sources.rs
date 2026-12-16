@@ -459,8 +459,11 @@ impl LiveSources {
                 }
                 Err(LoadError::RateLimited) => return Err(LoadError::RateLimited),
                 Err(LoadError::Failed(reason)) => {
-                    let Some(id) = source.video_id().map(str::to_owned) else {
-                        return Err(LoadError::Failed(reason));
+                    let id = match &source {
+                        SourceRef::Youtube { video_id, .. } => video_id.clone(),
+                        // A SoundCloud page that cannot play (DRM, removed): try the next.
+                        SourceRef::Page { url } => url.clone(),
+                        _ => return Err(LoadError::Failed(reason)),
                     };
                     tracing::info!(video_id = %id, "match failed to play, trying another: {reason}");
                     self.bad_videos.mark(&id);

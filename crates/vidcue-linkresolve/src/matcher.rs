@@ -328,7 +328,7 @@ impl Resolver {
             }
         }
         // 5. A full-length SoundCloud upload.
-        if let Some(found) = self.soundcloud_match(&track, &query).await {
+        if let Some(found) = self.soundcloud_match(&track, &query, exclude).await {
             return found;
         }
         let label = if track.artists.is_empty() {

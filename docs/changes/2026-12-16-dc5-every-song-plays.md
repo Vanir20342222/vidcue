@@ -59,6 +59,13 @@ New tests:
 - yt-dlp-first passes `--cookies` and skips the native extractor;
 - the player switches upload once before skipping.
 
+## Follow-up: account cookies (same day)
+- The owner created a throwaway YouTube account. Its session is installed as `DCBOT_YOUTUBE_COOKIES` on the host.
+- With cookies, yt-dlp passes the sign-in wall. Its stream links are still refused for some videos from this IP, so the native extractor goes first again (`DCBOT_YTDLP_FIRST=0`) and yt-dlp (PO tokens + account) is the fallback.
+- **Fix:** the native "requires sign-in" / "Sign in to confirm" / age-wall errors were not fallback-eligible, so the account never got used. They are now eligible. This was found when "Martin Garrix – Animals" failed in run 4 (249/250).
+- **Fix:** a SoundCloud fallback page that cannot play (DRM) is now excluded and the next option is tried, instead of giving up.
+- **Run 5, final setup:** 250 of 250 played in 915 s. Median 0.4 s per song, p95 1.9 s. "Animals" plays its original video through the account.
+
 ## Not verified
-- How long the IP flag lasts, and whether one busy evening of normal use triggers it again. A YouTube account for the bot (`DCBOT_YOUTUBE_COOKIES`) would make this much less likely. It is supported but not configured.
+- How long the IP flag lasts, and whether heavy use triggers it again. The account cookies expire if the account is logged out elsewhere or banned; the session then has to be exported again.
 - The SoundCloud fallback was not needed by any of the 250 songs.

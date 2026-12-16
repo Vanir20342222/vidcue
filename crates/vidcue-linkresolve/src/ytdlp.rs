@@ -86,7 +86,12 @@ pub(crate) fn soundcloud_candidates(body: &Value) -> Vec<Candidate> {
 impl Resolver {
     /// A full-length SoundCloud upload of the track, for songs YouTube cannot play here.
     /// Label uploads there are often 30-second previews; the length check rejects them.
-    pub(crate) async fn soundcloud_match(&self, track: &TrackMeta, query: &str) -> Option<Matched> {
+    pub(crate) async fn soundcloud_match(
+        &self,
+        track: &TrackMeta,
+        query: &str,
+        exclude: &[String],
+    ) -> Option<Matched> {
         let program = self.cfg.ytdlp.clone()?;
         let timeout = self.cfg.ytdlp_timeout;
         let search = format!("scsearch8:{query}");
@@ -119,6 +124,7 @@ impl Resolver {
         let candidates = soundcloud_candidates(&body);
         let best = candidates
             .iter()
+            .filter(|c| !exclude.contains(&c.video_id))
             .filter_map(|c| crate::matcher::score(track, c).map(|s| (s, c)))
             .filter(|(s, _)| *s >= crate::matcher::ACCEPT)
             .max_by(|a, b| a.0.total_cmp(&b.0))?;

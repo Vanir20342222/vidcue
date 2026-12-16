@@ -97,6 +97,9 @@ pub fn rate_limited(message: &str) -> bool {
 /// One divergence: `http error 410` is eligible here. vidcue-services' native probe retries
 /// other formats after a 403/404/410 inside the extractor; this resolver probes the chosen
 /// URL itself and reports "HTTP Error 410 from the stream host", which yt-dlp may still fix.
+///
+/// A second divergence: sign-in and age walls are eligible, because the bot's yt-dlp may run
+/// with account cookies and a PO token provider that get past them.
 pub fn fallback_eligible(message: &str) -> bool {
     if rate_limited(message) {
         return false;
@@ -122,6 +125,11 @@ pub fn fallback_eligible(message: &str) -> bool {
         "native preview of fragmented",
         "needs explicit yt-dlp fallback",
         "native extractor did not supply",
+        "requires sign-in",
+        "sign in to confirm",
+        "confirm your age",
+        "age-restricted",
+        "login required",
     ]
     .iter()
     .any(|s| message.contains(s))
