@@ -14,8 +14,6 @@ pub struct GuildSettings {
     pub stay_24_7: bool,
     pub idle_leave_seconds: u64,
     pub text_channel_id: Option<u64>,
-    pub max_queue_len: usize,
-    pub max_user_queue: usize,
 }
 
 impl Default for GuildSettings {
@@ -34,8 +32,6 @@ impl Default for GuildSettings {
             stay_24_7: false,
             idle_leave_seconds: 300,
             text_channel_id: None,
-            max_queue_len: 500,
-            max_user_queue: 50,
         }
     }
 }
@@ -54,7 +50,7 @@ pub fn load(conn: &Connection, guild: u64) -> anyhow::Result<GuildSettings> {
         .query_row(
             "SELECT default_volume, dj_role_id, vote_skip_ratio, vote_skip_min, autoplay,
                     sponsorblock, sponsorblock_categories, stay_24_7, idle_leave_seconds,
-                    text_channel_id, max_queue_len, max_user_queue
+                    text_channel_id
              FROM guild_settings WHERE guild_id = ?1",
             [guild as i64],
             |r| {
@@ -71,8 +67,6 @@ pub fn load(conn: &Connection, guild: u64) -> anyhow::Result<GuildSettings> {
                     stay_24_7: r.get(7)?,
                     idle_leave_seconds: r.get::<_, i64>(8)?.max(0) as u64,
                     text_channel_id: r.get::<_, Option<i64>>(9)?.map(|id| id as u64),
-                    max_queue_len: r.get::<_, i64>(10)?.clamp(1, 10_000) as usize,
-                    max_user_queue: r.get::<_, i64>(11)?.clamp(1, 10_000) as usize,
                 })
             },
         )

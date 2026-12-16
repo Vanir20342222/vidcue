@@ -361,18 +361,14 @@ mod dc3 {
         local.source = SourceRef::Local {
             name: "albums/c.flac".into(),
         };
-        queue
-            .add(
-                vec![
-                    test_entry("a", Some(USER)),
-                    test_entry("b", Some(USER)),
-                    local,
-                ],
-                Position::End,
-                50,
-                500,
-            )
-            .unwrap();
+        queue.add(
+            vec![
+                test_entry("a", Some(USER)),
+                test_entry("b", Some(USER)),
+                local,
+            ],
+            Position::End,
+        );
         queue.advance(false);
         let snap = Snapshot {
             queue,

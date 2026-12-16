@@ -1,0 +1,582 @@
+// Vidcue dashboard. Renders from /api/*; live updates arrive as server-sent events.
+// Server text is only ever placed with textContent (never innerHTML).
+
+const ICONS = {
+  play: "M8 5v14l11-7z",
+  pause: "M6 19h4V5H6v14zm8-14v14h4V5h-4z",
+  next: "M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z",
+  prev: "M6 6h2v12H6zm3.5 6l8.5 6V6z",
+  stop: "M6 6h12v12H6z",
+  shuffle: "M10.59 9.17L5.41 4 4 5.41l5.17 5.17 1.42-1.41zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.46 20 9.5V4h-5.5zm.33 9.41l-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04-3.13-3.13z",
+  repeat: "M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z",
+  repeatOne: "M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4zm-4-2V9h-1l-2 1v1h1.5v4H13z",
+  infinity: "M18.6 6.62c-1.44 0-2.8.56-3.77 1.53L12 10.66 10.48 12h.01L7.8 14.39c-.64.64-1.49.99-2.4.99-1.87 0-3.39-1.51-3.39-3.38S3.53 8.62 5.4 8.62c.91 0 1.76.35 2.44 1.03l1.13 1 1.51-1.34L9.22 8.2C8.2 7.18 6.84 6.62 5.4 6.62 2.42 6.62 0 9.04 0 12s2.42 5.38 5.4 5.38c1.44 0 2.8-.56 3.77-1.53l2.83-2.5.01.01L13.52 12h-.01l2.69-2.39c.64-.64 1.49-.99 2.4-.99 1.87 0 3.39 1.51 3.39 3.38s-1.52 3.38-3.39 3.38c-.9 0-1.76-.35-2.44-1.03l-1.14-1.01-1.51 1.34 1.27 1.12c1.02 1.01 2.37 1.57 3.82 1.57 2.98 0 5.4-2.41 5.4-5.38s-2.42-5.37-5.4-5.37z",
+  volume: "M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z",
+  note: "M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z",
+  search: "M15.5 14h-.79l-.28-.27A6.47 6.47 0 0016 9.5 6.5 6.5 0 109.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z",
+  library: "M20 2H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-2 5h-3v5.5a2.5 2.5 0 01-5 0 2.5 2.5 0 012.5-2.5c.57 0 1.08.19 1.5.51V5h4v2zM4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6z",
+  settings: "M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 00.12-.61l-1.92-3.32a.49.49 0 00-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.48.48 0 00-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.49.49 0 00-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 00-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6a3.6 3.6 0 110-7.2 3.6 3.6 0 010 7.2z",
+  add: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z",
+  playNext: "M3 6h12v2H3zm0 4h12v2H3zm0 4h8v2H3zm13 0v-3l5 4-5 4v-3z",
+  close: "M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z",
+  up: "M7.41 15.41L12 10.83l4.59 4.58L18 14l-6-6-6 6z",
+  down: "M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6z",
+  upload: "M9 16h6v-6h4l-7-7-7 7h4zm-4 2h14v2H5z",
+  logout: "M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5zM4 5h8V3H4c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h8v-2H4V5z",
+  headset: "M12 1a9 9 0 00-9 9v7c0 1.66 1.34 3 3 3h3v-8H5v-2c0-3.87 3.13-7 7-7s7 3.13 7 7v2h-4v8h3c1.66 0 3-1.34 3-3v-7a9 9 0 00-9-9z",
+  swap: "M16 17.01V10h-2v7.01h-3L15 21l4-3.99h-3zM9 3L5 6.99h3V14h2V6.99h3L9 3z",
+  sync: "M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46A7.93 7.93 0 0020 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74A7.93 7.93 0 004 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z",
+};
+
+const S = { me: null, csrf: null, guild: null, tab: "player", data: null, recv: 0, es: null, view: null };
+const $ = (sel, root = document) => root.querySelector(sel);
+
+function icon(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("class", "i");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("d", ICONS[name] || "");
+  svg.append(path);
+  return svg;
+}
+
+// h("div.cls", {attrs, on: {click}}, children...)
+function h(spec, attrs = {}, ...children) {
+  const [tag, ...classes] = spec.split(".");
+  const el = document.createElement(tag || "div");
+  if (classes.length) el.className = classes.join(" ");
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === "on") for (const [ev, fn] of Object.entries(v)) el.addEventListener(ev, fn);
+    else if (k === "text") el.textContent = v;
+    else if (k in el && typeof v !== "string") el[k] = v;
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of children.flat()) if (c !== null && c !== undefined && c !== false) el.append(c);
+  return el;
+}
+
+function fill(el, ...children) {
+  el.replaceChildren(...children.flat().filter((c) => c !== null && c !== undefined && c !== false));
+  return el;
+}
+
+function iconBtn(name, title, onClick, extra = {}) {
+  return h("button.icon-btn" + (extra.cls ? "." + extra.cls : ""), { type: "button", title, "aria-label": title, disabled: extra.disabled, on: { click: onClick } }, icon(name));
+}
+
+function fmt(ms) {
+  if (ms == null || !isFinite(ms)) return "–:––";
+  const s = Math.max(0, Math.floor(ms / 1000));
+  const hh = Math.floor(s / 3600), mm = Math.floor((s % 3600) / 60), ss = s % 60;
+  return (hh ? hh + ":" + String(mm).padStart(2, "0") : mm) + ":" + String(ss).padStart(2, "0");
+}
+
+let toastTimer = 0;
+function toast(text, err = false) {
+  if (!text) return;
+  const el = $("#toast");
+  el.textContent = text.replace(/\*\*/g, "").replace(/\\(.)/g, "$1");
+  el.className = "show" + (err ? " err" : "");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (el.className = ""), 3200);
+}
+
+async function api(path, opts = {}) {
+  const init = { credentials: "same-origin", headers: {} };
+  if (opts.method) init.method = opts.method;
+  if (opts.json !== undefined) {
+    init.method = init.method || "POST";
+    init.headers["Content-Type"] = "application/json";
+    init.body = JSON.stringify(opts.json);
+  }
+  if (init.method && init.method !== "GET") init.headers["X-CSRF-Token"] = S.csrf || "";
+  const res = await fetch(path, init);
+  let body = null;
+  try { body = await res.json(); } catch { /* empty */ }
+  if (!res.ok) {
+    const err = new Error((body && body.error) || "Something went wrong.");
+    err.status = res.status;
+    throw err;
+  }
+  return body;
+}
+
+async function act(action, value) {
+  try {
+    const r = await api(`/api/g/${S.guild}/op`, { json: { action, value } });
+    if (r && r.text && !["pause", "resume", "volume", "seek"].includes(action)) toast(r.text);
+  } catch (e) { toast(e.message, true); }
+}
+
+async function enqueue(query, position = "end", source) {
+  try {
+    const r = await api(`/api/g/${S.guild}/enqueue`, { json: { query, position, source } });
+    toast(r.text || "Added.");
+  } catch (e) { toast(e.message, true); }
+}
+
+function guildIcon(g, cls = "guild-icon") {
+  const box = h("div." + cls);
+  if (g.icon) box.append(h("img", { src: `https://cdn.discordapp.com/icons/${g.id}/${g.icon}.png?size=128`, alt: "" }));
+  else box.textContent = (g.name || "?").trim().charAt(0).toUpperCase();
+  return box;
+}
+
+function avatar(user) {
+  if (user.avatar) return h("img.avatar", { src: `https://cdn.discordapp.com/avatars/${user.id}/${user.avatar}.png?size=64`, alt: user.name, title: user.name });
+  return h("div.avatar", { title: user.name, text: (user.name || "?").charAt(0).toUpperCase() });
+}
+
+// Artwork with a fallback chain (a large URL may not exist for every video).
+function art(urls, cls, eager) {
+  const list = (Array.isArray(urls) ? urls : [urls]).filter(Boolean);
+  if (!list.length) return h("div." + cls + ".ph", {}, icon("note"));
+  const img = h("img." + cls, { src: list[0], alt: "", loading: eager ? "eager" : "lazy", referrerpolicy: "no-referrer", decoding: "async" });
+  let i = 0;
+  img.addEventListener("error", () => {
+    i += 1;
+    if (i < list.length) img.src = list[i];
+    else img.replaceWith(h("div." + cls + ".ph", {}, icon("note")));
+  });
+  return img;
+}
+
+function setWash(url) {
+  $("#wash").style.backgroundImage = url ? `url("${url.replace(/"/g, "")}")` : "";
+}
+
+// ---------- routing ----------
+
+function parsePath() {
+  const m = location.pathname.match(/^\/g\/(\d+)(?:\/(\w+))?\/?$/);
+  return m ? { guild: m[1], tab: m[2] || "player" } : { guild: null, tab: null };
+}
+
+function go(path) {
+  if (location.pathname !== path) history.pushState({}, "", path);
+  route();
+}
+
+window.addEventListener("popstate", route);
+document.addEventListener("click", (e) => {
+  const a = e.target.closest("a[data-nav]");
+  if (a && !e.ctrlKey && !e.metaKey && e.button === 0) { e.preventDefault(); go(a.getAttribute("href")); }
+});
+
+async function route() {
+  const app = $("#app");
+  if (!S.me) {
+    try {
+      const me = await api("/api/me");
+      S.me = me.user; S.csrf = me.csrf; S.guilds = me.guilds;
+    } catch (e) {
+      if (e.status === 401) return landing(app);
+      app.replaceChildren(h("main.center", {}, h("div.msg.err", {}, h("p", { text: e.message }), h("button.btn", { on: { click: () => location.reload() } }, "Retry"))));
+      return;
+    }
+  }
+  const { guild, tab } = parsePath();
+  if (!guild) {
+    if (S.guilds.length === 1) return go(`/g/${S.guilds[0].id}`);
+    return picker(app);
+  }
+  if (guild !== S.guild) await openGuild(guild);
+  if (!S.data) return;
+  S.tab = ["player", "search", "library", "settings"].includes(tab) ? tab : "player";
+  renderShell();
+}
+
+function landing(app) {
+  const next = encodeURIComponent(location.pathname === "/" ? "/" : location.pathname);
+  app.replaceChildren(
+    h("main.center", {}, h("div.hero-card", {},
+      h("img.logo", { src: "/static/icon.svg", alt: "" }),
+      h("h1", { text: "Vidcue" }),
+      h("a.btn.primary", { href: `/login?next=${next}` }, icon("headset"), "Log in with Discord"),
+    )),
+  );
+}
+
+function picker(app) {
+  closeEvents();
+  S.guild = null; S.data = null; setWash(null);
+  const tiles = S.guilds.map((g) => h("a.guild-tile", { href: `/g/${g.id}`, "data-nav": "" }, guildIcon(g), h("div", { text: g.name })));
+  app.replaceChildren(
+    h("main.center", {}, h("div.hero-card", {},
+      h("img.logo", { src: "/static/icon.svg", alt: "" }),
+      tiles.length ? h("div.picker", {}, tiles)
+        : h("div.msg", {}, h("p", { text: "You are not in a server that uses this bot." }), logoutButton(true)),
+    )),
+  );
+}
+
+function logoutButton(wide) {
+  const run = async () => {
+    try { await api("/logout", { method: "POST" }); } catch { /* ignore */ }
+    location.href = "/";
+  };
+  return wide ? h("button.btn", { type: "button", on: { click: run } }, icon("logout"), "Log out") : iconBtn("logout", "Log out", run);
+}
+
+// ---------- guild ----------
+
+async function openGuild(id) {
+  closeEvents();
+  S.guild = id; S.data = null;
+  try {
+    const d = await api(`/api/g/${id}/state`);
+    S.csrf = d.csrf || S.csrf;
+    applyData(d, false);
+  } catch (e) {
+    S.guild = null;
+    const app = $("#app");
+    app.replaceChildren(h("main.center", {}, h("div.msg.err", {}, h("p", { text: e.status === 404 ? "This server is not available." : e.message }), h("a.btn", { href: "/", "data-nav": "" }, "Back"))));
+    return;
+  }
+  const es = new EventSource(`/api/g/${id}/events`);
+  es.addEventListener("state", (ev) => { try { applyData(JSON.parse(ev.data), true); } catch { /* ignore */ } });
+  S.es = es;
+}
+
+function closeEvents() { if (S.es) { S.es.close(); S.es = null; } }
+
+function applyData(d, live) {
+  S.data = d; S.recv = performance.now();
+  if (live) updateLive();
+}
+
+// Parts are rebuilt only when their content changes, so an update every few seconds does not
+// reload 200 thumbnails or reset a slider while someone drags it.
+const keys = {};
+function changed(part, value) {
+  const k = JSON.stringify(value);
+  if (keys[part] === k) return false;
+  keys[part] = k;
+  return true;
+}
+
+function position() {
+  const p = S.data && S.data.player;
+  if (!p || !p.now) return 0;
+  let pos = p.position_ms || 0;
+  if (!p.paused && !p.loading) pos += performance.now() - S.recv;
+  return p.duration_ms ? Math.min(pos, p.duration_ms) : pos;
+}
+
+function renderShell() {
+  const d = S.data;
+  const tabs = [["player", "note", "Now playing"], ["search", "search", "Search"], ["library", "library", "Library"], ["settings", "settings", "Settings"]];
+  const sidebar = h("nav.sidebar", { "aria-label": "Sections" },
+    h("a.side-guild", { href: "/", "data-nav": "", title: d.guild.name }, guildIcon(d.guild)),
+    ...tabs.map(([t, ic, label]) =>
+      h("a.icon-btn" + (S.tab === t ? ".active" : ""), { href: `/g/${S.guild}${t === "player" ? "" : "/" + t}`, "data-nav": "", title: label, "aria-label": label }, icon(ic))),
+    h("div.spacer"),
+    avatar(S.me),
+    h("div.logout", {}, logoutButton(false)),
+  );
+  const main = h("main.view");
+  S.view = { main };
+  ({ player: viewPlayer, search: viewSearch, library: viewLibrary, settings: viewSettings })[S.tab](main);
+  $("#app").replaceChildren(h("div.shell", {}, sidebar, main), capsule());
+  for (const k of Object.keys(keys)) delete keys[k];
+  updateLive();
+}
+
+// ---------- player view ----------
+
+function viewPlayer(main) {
+  main.append(h("section.np", { id: "np" }), h("div.section-head", {}, h("h2", { id: "qhead", text: "Up next" }), h("div.head-acts", { id: "qactions" })), h("div.list", { id: "queue" }));
+}
+
+function largeArt(e) {
+  return [e.artwork_large, e.artwork];
+}
+
+function extraControls(p, me) {
+  const vol = h("input.vol", { type: "range", min: "0", max: "200", value: String(p.volume), disabled: !me.dj, "aria-label": "Volume" });
+  vol.addEventListener("change", () => act("volume", +vol.value));
+  const loopIcon = p.loop === "track" ? "repeatOne" : "repeat";
+  const nextLoop = { off: "queue", queue: "track", track: "off" }[p.loop] || "off";
+  return h("div.np-extra", {},
+    iconBtn(loopIcon, `Loop: ${p.loop}`, () => act("loop", nextLoop), { cls: p.loop !== "off" ? "on" : "", disabled: !me.dj }),
+    iconBtn("infinity", p.autoplay ? "Autoplay on" : "Autoplay off", () => act("autoplay", !p.autoplay), { cls: p.autoplay ? "on" : "", disabled: !me.dj }),
+    iconBtn("stop", "Stop", () => act("stop"), { disabled: !me.dj || !p.now }),
+    h("span.vol-wrap", {}, icon("volume"), vol));
+}
+
+function renderNowPlaying() {
+  const box = $("#np");
+  if (!box) return;
+  const d = S.data, p = d.player, now = p.now, me = d.me;
+  const { position_ms, ...rest } = p;
+  if (!changed("np", [rest, me, Math.round(position_ms / 5000)])) return;
+  if (!now) {
+    fill(box,
+      h("div.np-art.ph", {}, icon("note")),
+      h("div.np-meta", {},
+        h("h1.np-title", { text: "Nothing playing" }),
+        h("div.chips", {},
+          p.connected ? h("span.chip", {}, icon("headset"), p.channel || "Voice") : null,
+          me.voice ? h("span.chip", {}, "You: " + me.voice) : null),
+        h("div.np-actions", {},
+          h("a.btn.primary", { href: `/g/${S.guild}/search`, "data-nav": "" }, icon("search"), "Find music"),
+          !p.connected && me.can_add ? h("button.btn", { type: "button", on: { click: () => act("join") } }, icon("headset"), "Join") : null),
+      ),
+    );
+    return;
+  }
+  const seek = h("input", { type: "range", min: "0", max: String(p.duration_ms || 0), value: String(position()), disabled: !me.dj || p.live || !p.duration_ms, "aria-label": "Position" });
+  seek.addEventListener("change", () => act("seek", String(Math.floor(seek.value / 1000))));
+  seek.addEventListener("input", () => { seek.dataset.drag = "1"; $("#np-pos").textContent = fmt(+seek.value); });
+  seek.addEventListener("change", () => delete seek.dataset.drag);
+  fill(box,
+    art(largeArt(now), "np-art", true),
+    h("div.np-meta", {},
+      h("div.chips", {},
+        p.live ? h("span.chip.live", { text: "LIVE" }) : null,
+        p.channel ? h("span.chip", {}, icon("headset"), p.channel) : null,
+        now.autoplay ? h("span.chip", {}, icon("infinity"), "Autoplay") : now.requester ? h("span.chip", { text: now.requester }) : null),
+      h("h1.np-title", { text: now.title }),
+      now.artist ? h("div.np-artist", { text: now.artist }) : null,
+      h("div.progress", {}, h("span", { id: "np-pos", text: fmt(position()) }), seek, h("span", { text: p.live ? "LIVE" : fmt(p.duration_ms) })),
+      p.votes ? h("div.chips", {}, h("span.chip", { text: `Skip votes ${p.votes}/${p.votes_needed}` })) : null,
+      extraControls(p, me),
+    ),
+  );
+  box.querySelector("input[type=range]").id = "np-seek";
+}
+
+function renderQueue() {
+  const list = $("#queue");
+  if (!list) return;
+  const d = S.data, me = d.me;
+  if (!changed("queue", [d.queue, me.dj, d.player.autoplay])) return;
+  const head = $("#qhead");
+  if (head) head.textContent = d.queue.length ? `Up next · ${d.queue.length}` : "Up next";
+  fill($("#qactions"),
+    me.dj && d.queue.length > 1 ? iconBtn("shuffle", "Shuffle", () => act("shuffle")) : null,
+    d.queue.length ? iconBtn("close", me.dj ? "Clear queue" : "Remove my songs", () => act("clear", me.dj ? "upcoming" : "mine")) : null,
+  );
+  if (!d.queue.length) {
+    fill(list, h("div.empty-note", {}, icon(d.player.autoplay ? "infinity" : "note"), d.player.autoplay ? "Autoplay continues when the queue ends." : "The queue is empty."));
+    return;
+  }
+  const rows = document.createDocumentFragment();
+  for (const [i, e] of d.queue.entries()) rows.append(h("div.row", {},
+    art(e.artwork, "thumb"),
+    h("div.t", {}, h("div.t1", { text: e.title }), h("div.t2", { text: [e.artist, fmt(e.duration_ms), e.autoplay ? "Autoplay" : e.requester].filter(Boolean).join(" · ") })),
+    h("div.acts", {},
+      me.dj ? iconBtn("up", "Move up", () => act("move", [e.index, e.index - 1]), { disabled: i === 0, cls: "move" }) : null,
+      me.dj ? iconBtn("down", "Move down", () => act("move", [e.index, e.index + 1]), { disabled: i === d.queue.length - 1, cls: "move" }) : null,
+      iconBtn("close", "Remove", () => act("remove", e.index)),
+    ),
+  ));
+  list.replaceChildren(rows);
+}
+
+// ---------- capsule ----------
+
+function capsule() {
+  return h("div.capsule", { id: "capsule" });
+}
+
+function renderCapsule() {
+  const box = $("#capsule");
+  if (!box) return;
+  const d = S.data, p = d.player, me = d.me, now = p.now;
+  const { position_ms, ...rest } = p;
+  if (!changed("capsule", [rest, me])) return;
+  const loopIcon = p.loop === "track" ? "repeatOne" : "repeat";
+  const nextLoop = { off: "queue", queue: "track", track: "off" }[p.loop] || "off";
+  const vol = h("input.vol", { type: "range", min: "0", max: "200", value: String(p.volume), disabled: !me.dj, "aria-label": "Volume", title: `Volume ${p.volume}%` });
+  vol.addEventListener("change", () => act("volume", +vol.value));
+  const playing = now && !p.paused;
+  fill(box,
+    h("div.mini", {},
+      now && now.artwork ? h("img", { src: now.artwork, alt: "", referrerpolicy: "no-referrer" }) : h("div.ph", {}, icon("note")),
+      h("div.t", {}, h("div.t1", { text: now ? now.title : p.connected ? "Ready" : "Not in voice" }), h("div.t2", { text: now ? now.artist || "" : p.channel || me.voice || "" }))),
+    h("div.ctrl", {},
+      iconBtn("prev", "Previous", () => act("previous"), { disabled: !me.dj || !now }),
+      p.connected || now
+        ? h("button.icon-btn.big", { type: "button", title: playing ? "Pause" : "Play", "aria-label": playing ? "Pause" : "Play", disabled: !me.dj || !now, on: { click: () => act(playing ? "pause" : "resume") } }, icon(playing ? "pause" : "play"))
+        : h("button.icon-btn.big", { type: "button", title: "Join my voice channel", "aria-label": "Join my voice channel", disabled: !me.can_add, on: { click: () => act("join") } }, icon("headset")),
+      iconBtn("next", me.dj ? "Skip" : "Vote to skip", () => act("skip"), { disabled: !now }),
+    ),
+    h("div.right", {},
+      iconBtn(loopIcon, `Loop: ${p.loop}`, () => act("loop", nextLoop), { cls: p.loop !== "off" ? "on" : "", disabled: !me.dj }),
+      iconBtn("infinity", p.autoplay ? "Autoplay on" : "Autoplay off", () => act("autoplay", !p.autoplay), { cls: p.autoplay ? "on" : "", disabled: !me.dj }),
+      iconBtn("stop", "Stop", () => act("stop"), { disabled: !me.dj || !now }),
+      icon("volume"), vol,
+    ),
+    h("div.pbar", {}, h("div", { id: "cap-bar" })),
+  );
+}
+
+function updateLive() {
+  if (!S.data) return;
+  const now = S.data.player.now;
+  setWash(now && (now.artwork_large || now.artwork));
+  document.title = now ? `${now.title} · Vidcue` : "Vidcue";
+  renderCapsule();
+  if (S.tab === "player") { renderNowPlaying(); renderQueue(); }
+  tick();
+}
+
+function tick() {
+  if (!S.data) return;
+  const p = S.data.player;
+  const pos = position();
+  const bar = $("#cap-bar");
+  if (bar) bar.style.width = p.duration_ms && !p.live ? `${(100 * pos) / p.duration_ms}%` : "0";
+  const seek = $("#np-seek");
+  if (seek && !seek.dataset.drag) seek.value = String(pos);
+  const label = $("#np-pos");
+  if (label && !(seek && seek.dataset.drag)) label.textContent = fmt(pos);
+}
+setInterval(tick, 500);
+
+// ---------- search ----------
+
+let searchSource = "auto";
+let lastQuery = "";
+function viewSearch(main) {
+  const input = h("input", { type: "search", placeholder: "Songs, videos, links", value: lastQuery, "aria-label": "Search", autocomplete: "off" });
+  const results = h("div.list", { id: "results" });
+  const run = async () => {
+    const q = input.value.trim();
+    lastQuery = q;
+    if (!q) { results.replaceChildren(); return; }
+    if (/^https?:\/\//.test(q)) {
+      results.replaceChildren(row({ title: q, kind: "link", ref: q }, true));
+      return;
+    }
+    results.replaceChildren(h("div.empty-note", {}, h("span.spin", {}, icon("sync"))));
+    try {
+      const r = await api(`/api/g/${S.guild}/search?q=${encodeURIComponent(q)}&source=${searchSource}`);
+      results.replaceChildren(...(r.results.length ? r.results.map((e) => row(e)) : [h("div.empty-note", { text: "Nothing found." })]));
+    } catch (e) { results.replaceChildren(h("div.empty-note", { text: e.message })); }
+  };
+  const tabs = h("div.tabs", {}, ...[["auto", "All"], ["ytmusic", "Songs"], ["youtube", "Videos"], ["library", "Library"]].map(([k, label]) =>
+    h("button.tab" + (searchSource === k ? ".active" : ""), { type: "button", on: { click: (e) => { searchSource = k; tabs.querySelectorAll(".tab").forEach((t) => t.classList.remove("active")); e.target.classList.add("active"); run(); } } }, label)));
+  let timer = 0;
+  input.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(run, 450); });
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") { clearTimeout(timer); run(); } });
+  main.append(h("div.searchbar", {}, icon("search"), input), tabs, results);
+  setTimeout(() => input.focus(), 0);
+  if (lastQuery) run();
+}
+
+function row(e, isLink) {
+  const can = S.data.me.can_add;
+  const add = () => enqueue(e.ref, "end", isLink ? undefined : searchSource === "library" ? "library" : undefined);
+  return h("div.row" + (can ? ".clickable" : ""), { on: { click: (ev) => { if (can && !ev.target.closest("button")) add(); } } },
+    art(e.artwork, "thumb"),
+    h("div.t", {}, h("div.t1", { text: e.title }), h("div.t2", { text: [e.artist, e.duration_ms ? fmt(e.duration_ms) : null, e.kind === "local" ? "Library" : null].filter(Boolean).join(" · ") })),
+    h("div.acts", {},
+      iconBtn("playNext", "Play next", () => enqueue(e.ref, "next"), { disabled: !can }),
+      iconBtn("add", "Add to queue", add, { disabled: !can })),
+  );
+}
+
+// ---------- library ----------
+
+function viewLibrary(main) {
+  const input = h("input", { type: "search", placeholder: "Library", "aria-label": "Filter library", autocomplete: "off" });
+  const list = h("div.list");
+  const load = async () => {
+    try {
+      const r = await api(`/api/g/${S.guild}/library?q=${encodeURIComponent(input.value.trim())}`);
+      list.replaceChildren(...(r.results.length ? r.results.map((e) => row(e)) : [h("div.empty-note", { text: "No files." })]));
+      if (r.can_upload && !main.querySelector(".drop")) main.insertBefore(dropzone(load), main.children[1]);
+    } catch (e) { list.replaceChildren(h("div.empty-note", { text: e.message })); }
+  };
+  let timer = 0;
+  input.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(load, 300); });
+  main.append(h("div.searchbar", {}, icon("library"), input), list);
+  load();
+}
+
+function dropzone(reload) {
+  const file = h("input", { type: "file", accept: "audio/*,.mp3,.flac,.ogg,.opus,.m4a,.wav,.aac", multiple: true });
+  const bar = h("div.bar.hidden", {}, h("div"));
+  const label = h("div", { text: "Drop audio files or click to upload" });
+  const zone = h("label.drop", {}, icon("upload"), label, bar, file);
+  const send = async (files) => {
+    bar.classList.remove("hidden");
+    for (const f of files) {
+      label.textContent = f.name;
+      try { await uploadOne(f, (pct) => (bar.firstChild.style.width = pct + "%")); toast("Uploaded " + f.name); }
+      catch (e) { toast(e.message, true); }
+    }
+    bar.firstChild.style.width = "0";
+    bar.classList.add("hidden");
+    label.textContent = "Drop audio files or click to upload";
+    reload();
+  };
+  file.addEventListener("change", () => send([...file.files]));
+  zone.addEventListener("dragover", (e) => { e.preventDefault(); zone.classList.add("over"); });
+  zone.addEventListener("dragleave", () => zone.classList.remove("over"));
+  zone.addEventListener("drop", (e) => { e.preventDefault(); zone.classList.remove("over"); send([...e.dataTransfer.files]); });
+  return zone;
+}
+
+function uploadOne(f, progress) {
+  return new Promise((resolve, reject) => {
+    if (f.size > 95 * 1024 * 1024) return reject(new Error("Files can be at most 95 MB."));
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `/api/g/${S.guild}/upload`);
+    xhr.setRequestHeader("X-CSRF-Token", S.csrf || "");
+    xhr.upload.onprogress = (e) => e.lengthComputable && progress(Math.round((100 * e.loaded) / e.total));
+    xhr.onload = () => {
+      let body = {};
+      try { body = JSON.parse(xhr.responseText); } catch { /* empty */ }
+      xhr.status < 300 ? resolve(body) : reject(new Error(body.error || "Upload failed."));
+    };
+    xhr.onerror = () => reject(new Error("Upload failed."));
+    const form = new FormData();
+    form.append("file", f, f.name);
+    xhr.send(form);
+  });
+}
+
+// ---------- settings ----------
+
+async function viewSettings(main) {
+  main.append(h("div.empty-note", {}, h("span.spin", {}, icon("sync"))));
+  let r;
+  try { r = await api(`/api/g/${S.guild}/settings`); } catch (e) { main.replaceChildren(h("div.empty-note", { text: e.message })); return; }
+  const s = r.settings, ro = !r.editable;
+  const toggle = (key) => h("label.switch", {}, h("input", { type: "checkbox", checked: !!s[key], disabled: ro, on: { change: (e) => (s[key] = e.target.checked) } }), h("span"));
+  const number = (key, min, max, step = 1) => h("input", { type: "number", min: String(min), max: String(max), step: String(step), value: String(s[key]), disabled: ro, on: { change: (e) => (s[key] = Number(e.target.value)) } });
+  const select = (key, items, none) => h("select", { disabled: ro, on: { change: (e) => (s[key] = e.target.value || null) } },
+    h("option", { value: "", text: none, selected: !s[key] }),
+    ...items.map((i) => h("option", { value: i.id, text: i.name, selected: s[key] === i.id })));
+  const volOut = h("span", { text: s.default_volume + "%" });
+  const vol = h("input", { type: "range", min: "0", max: "200", value: String(s.default_volume), disabled: ro, on: { input: (e) => { s.default_volume = +e.target.value; volOut.textContent = e.target.value + "%"; } } });
+  const field = (label, hint, control) => h("div.field", {}, h("label", {}, label, hint ? h("small", { text: hint }) : null), control);
+  const form = h("div.form", {},
+    field("DJ role", "Without one, everyone can control playback", select("dj_role_id", r.roles, "Everyone")),
+    field("Music channel", "Commands work only here", select("text_channel_id", r.channels, "Any channel")),
+    field("Default volume", null, h("div", {}, vol, " ", volOut)),
+    field("Autoplay", "Similar songs when the queue ends", toggle("autoplay")),
+    field("Skip sponsors", "SponsorBlock on YouTube", toggle("sponsorblock")),
+    field("Stay in voice", "Don't leave when idle", toggle("stay_24_7")),
+    field("Leave after idle", "Seconds", number("idle_leave_seconds", 0, 86400, 30)),
+    field("Vote skip share", "Part of listeners needed (0.1–1)", number("vote_skip_ratio", 0.1, 1, 0.05)),
+    field("Minimum votes", null, number("vote_skip_min", 1, 100)),
+  );
+  const save = h("button.btn.primary", { type: "button", disabled: ro, on: { click: async () => {
+    save.disabled = true;
+    try { const x = await api(`/api/g/${S.guild}/settings`, { json: s }); toast(x.text || "Saved."); }
+    catch (e) { toast(e.message, true); }
+    save.disabled = false;
+  } } }, "Save");
+  fill(main, form,
+    ro ? h("div.empty-note", { text: "Only server managers can change these." }) : h("div.form-actions", {}, save),
+    h("div.account", {}, avatar(S.me), h("span", { text: S.me.name }), logoutButton(true)));
+}
+
+route();

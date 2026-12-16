@@ -6,13 +6,13 @@
 
 mod commands;
 mod components;
-mod music;
-mod nowplaying;
-mod perms;
-mod ratelimit;
+pub(crate) mod music;
+pub(crate) mod nowplaying;
+pub(crate) mod perms;
+pub(crate) mod ratelimit;
 mod router;
 mod views;
-mod voice;
+pub(crate) mod voice;
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -160,6 +160,7 @@ pub async fn client(
     health: Arc<Health>,
     token: &Secret,
     store: Store,
+    link: crate::web::access::LinkCell,
 ) -> anyhow::Result<serenity::Client> {
     let catalog = Catalog::new()?;
     let (announce_tx, announce_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -195,6 +196,12 @@ pub async fn client(
                 players.set_bot_user(ready.user.id);
                 register_all(&ctx.http, &setup_config, &framework.options().commands).await;
                 let nowplaying = nowplaying::NowPlaying::new(ctx.http.clone());
+                let _ = link.set(crate::web::access::BotLink {
+                    players: players.clone(),
+                    catalog: catalog.clone(),
+                    cache: ctx.cache.clone(),
+                    http: ctx.http.clone(),
+                });
                 tokio::spawn(forward_announcements(announce_rx, nowplaying.clone()));
                 tokio::spawn(restore_all(
                     players.clone(),
