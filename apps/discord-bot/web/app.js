@@ -25,6 +25,13 @@ const ICONS = {
   logout: "M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5zM4 5h8V3H4c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h8v-2H4V5z",
   headset: "M12 1a9 9 0 00-9 9v7c0 1.66 1.34 3 3 3h3v-8H5v-2c0-3.87 3.13-7 7-7s7 3.13 7 7v2h-4v8h3c1.66 0 3-1.34 3-3v-7a9 9 0 00-9-9z",
   swap: "M16 17.01V10h-2v7.01h-3L15 21l4-3.99h-3zM9 3L5 6.99h3V14h2V6.99h3L9 3z",
+  playlist: "M15 6H3v2h12V6zm0 4H3v2h12v-2zM3 16h8v-2H3v2zM17 6v8.18c-.31-.11-.65-.18-1-.18-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3V8h3V6h-5z",
+  save: "M17 3H5a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2V7l-4-4zm-5 16a3 3 0 110-6 3 3 0 010 6zm3-10H5V5h10v4z",
+  edit: "M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 000-1.41l-2.34-2.34a1 1 0 00-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z",
+  drag: "M3 15h18v-2H3v2zm0 4h18v-2H3v2zm0-8h18V9H3v2zm0-6v2h18V5H3z",
+  trash: "M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z",
+  back: "M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z",
+  link: "M3.9 12a3.1 3.1 0 013.1-3.1h4V7H7a5 5 0 000 10h4v-1.9H7A3.1 3.1 0 013.9 12zM8 13h8v-2H8v2zm9-6h-4v1.9h4a3.1 3.1 0 010 6.2h-4V17h4a5 5 0 000-10z",
   sync: "M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46A7.93 7.93 0 0020 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74A7.93 7.93 0 004 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z",
 };
 
@@ -72,6 +79,12 @@ function fmt(ms) {
   const s = Math.max(0, Math.floor(ms / 1000));
   const hh = Math.floor(s / 3600), mm = Math.floor((s % 3600) / 60), ss = s % 60;
   return (hh ? hh + ":" + String(mm).padStart(2, "0") : mm) + ":" + String(ss).padStart(2, "0");
+}
+
+// "42 min" / "1 h 20 min" for playlist lengths.
+function dur(ms) {
+  const m = Math.round((ms || 0) / 60000);
+  return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`;
 }
 
 let toastTimer = 0;
@@ -185,7 +198,8 @@ async function route() {
   }
   if (guild !== S.guild) await openGuild(guild);
   if (!S.data) return;
-  S.tab = ["player", "search", "library", "settings"].includes(tab) ? tab : "player";
+  S.tab = ["player", "search", "library", "playlists", "settings"].includes(tab) ? tab : "player";
+  if (S.tab !== "playlists") S.openPlaylist = null;
   renderShell();
 }
 
@@ -268,7 +282,7 @@ function position() {
 
 function renderShell() {
   const d = S.data;
-  const tabs = [["player", "note", "Now playing"], ["search", "search", "Search"], ["library", "library", "Library"], ["settings", "settings", "Settings"]];
+  const tabs = [["player", "note", "Now playing"], ["search", "search", "Search"], ["library", "library", "Library"], ["playlists", "playlist", "Playlists"], ["settings", "settings", "Settings"]];
   const sidebar = h("nav.sidebar", { "aria-label": "Sections" },
     h("a.side-guild", { href: "/", "data-nav": "", title: d.guild.name }, guildIcon(d.guild)),
     ...tabs.map(([t, ic, label]) =>
@@ -279,7 +293,7 @@ function renderShell() {
   );
   const main = h("main.view");
   S.view = { main };
-  ({ player: viewPlayer, search: viewSearch, library: viewLibrary, settings: viewSettings })[S.tab](main);
+  ({ player: viewPlayer, search: viewSearch, library: viewLibrary, playlists: viewPlaylists, settings: viewSettings })[S.tab](main);
   $("#app").replaceChildren(h("div.shell", {}, sidebar, main), capsule());
   for (const k of Object.keys(keys)) delete keys[k];
   updateLive();
@@ -353,10 +367,12 @@ function renderQueue() {
   const list = $("#queue");
   if (!list) return;
   const d = S.data, me = d.me;
+  if (S.dragging) return; // redrawn when the drag ends
   if (!changed("queue", [d.queue, me.dj, d.player.autoplay])) return;
   const head = $("#qhead");
   if (head) head.textContent = d.queue.length ? `Up next · ${d.queue.length}` : "Up next";
   fill($("#qactions"),
+    d.queue.length || d.player.now ? iconBtn("save", "Save as playlist", saveQueue) : null,
     me.dj && d.queue.length > 1 ? iconBtn("shuffle", "Shuffle", () => act("shuffle")) : null,
     d.queue.length ? iconBtn("close", me.dj ? "Clear queue" : "Remove my songs", () => act("clear", me.dj ? "upcoming" : "mine")) : null,
   );
@@ -365,16 +381,109 @@ function renderQueue() {
     return;
   }
   const rows = document.createDocumentFragment();
-  for (const [i, e] of d.queue.entries()) rows.append(h("div.row", {},
-    art(e.artwork, "thumb"),
-    h("div.t", {}, h("div.t1", { text: e.title }), h("div.t2", { text: [e.artist, fmt(e.duration_ms), e.autoplay ? "Autoplay" : e.requester].filter(Boolean).join(" · ") })),
-    h("div.acts", {},
-      me.dj ? iconBtn("up", "Move up", () => act("move", [e.index, e.index - 1]), { disabled: i === 0, cls: "move" }) : null,
-      me.dj ? iconBtn("down", "Move down", () => act("move", [e.index, e.index + 1]), { disabled: i === d.queue.length - 1, cls: "move" }) : null,
-      iconBtn("close", "Remove", () => act("remove", e.index)),
-    ),
-  ));
+  for (const [i, e] of d.queue.entries()) {
+    const handle = me.dj ? h("button.drag", { type: "button", title: "Drag to move", "aria-label": "Drag to move" }, icon("drag")) : null;
+    const el = h("div.row" + (me.dj ? ".dj" : ""), { "data-pos": String(i) },
+      handle,
+      art(e.artwork, "thumb"),
+      h("div.t", {}, h("div.t1", { text: e.title }), h("div.t2", { text: [e.artist, fmt(e.duration_ms), e.autoplay ? "Autoplay" : e.requester].filter(Boolean).join(" · ") })),
+      h("div.acts", {},
+        me.dj && i > 0 ? iconBtn("playNext", "Play next", () => act("move", [e.index, d.queue[0].index]), { cls: "move" }) : null,
+        iconBtn("close", "Remove", () => act("remove", e.index)),
+      ),
+    );
+    if (handle) handle.addEventListener("pointerdown", (ev) => startDrag(ev, el, list));
+    rows.append(el);
+  }
   list.replaceChildren(rows);
+}
+
+// Drag a queue row by its handle (mouse and touch). The other rows slide apart to show
+// where it lands; dropping sends one move.
+function startDrag(ev, el, list) {
+  if (ev.button !== 0) return;
+  ev.preventDefault();
+  const rows = [...list.children];
+  const from = rows.indexOf(el);
+  const rects = rows.map((r) => r.getBoundingClientRect());
+  const height = rects[from].height + 2;
+  const startY = ev.clientY;
+  let to = from;
+  S.dragging = true;
+  el.classList.add("dragging");
+  list.classList.add("sorting");
+  const handle = ev.currentTarget;
+  handle.setPointerCapture(ev.pointerId);
+  const move = (e) => {
+    const dy = e.clientY - startY;
+    el.style.transform = `translateY(${dy}px)`;
+    const centre = rects[from].top + rects[from].height / 2 + dy;
+    to = from;
+    for (let i = 0; i < rects.length; i++) {
+      const mid = rects[i].top + rects[i].height / 2;
+      if (i < from && centre < mid) { to = i; break; }
+      if (i > from && centre > mid) to = i;
+    }
+    rows.forEach((r, i) => {
+      if (r === el) return;
+      const shift = from < to && i > from && i <= to ? -height : to < from && i >= to && i < from ? height : 0;
+      r.style.transform = shift ? `translateY(${shift}px)` : "";
+    });
+    // Keep the dragged row in view near the window edges.
+    if (e.clientY < 80) window.scrollBy(0, -12);
+    else if (e.clientY > innerHeight - 120) window.scrollBy(0, 12);
+  };
+  const end = () => {
+    handle.removeEventListener("pointermove", move);
+    handle.removeEventListener("pointerup", end);
+    handle.removeEventListener("pointercancel", end);
+    rows.forEach((r) => { r.style.transform = ""; });
+    el.classList.remove("dragging");
+    list.classList.remove("sorting");
+    S.dragging = false;
+    const q = S.data.queue;
+    if (to !== from && q[from] && q[to]) {
+      // The queue removes, then inserts at the target's position (1-based), which is where
+      // the row we dropped on was. Show the new order at once; the server's update follows.
+      const base = q[0].index, src = q[from].index, dest = q[to].index;
+      const [moved] = q.splice(from, 1);
+      q.splice(to, 0, moved);
+      q.forEach((e, i) => { e.index = base + i; });
+      act("move", [src, dest]);
+    }
+    delete keys.queue;
+    renderQueue();
+  };
+  handle.addEventListener("pointermove", move);
+  handle.addEventListener("pointerup", end);
+  handle.addEventListener("pointercancel", end);
+}
+
+async function saveQueue() {
+  const name = await askText("Save queue as playlist", "Playlist name");
+  if (!name) return;
+  try {
+    const r = await api(`/api/g/${S.guild}/playlists`, { json: { name, from: "queue" } });
+    toast(r.text);
+  } catch (e) { toast(e.message, true); }
+}
+
+// A small in-page dialog for one line of text; resolves to the text or null.
+function askText(title, placeholder, value = "") {
+  return new Promise((resolve) => {
+    const input = h("input", { type: "text", placeholder, value, maxlength: "500", "aria-label": placeholder });
+    const close = (result) => { overlay.remove(); resolve(result); };
+    const submit = () => { const v = input.value.trim(); if (v) close(v); };
+    const overlay = h("div.modal-bg", { on: { click: (e) => { if (e.target === overlay) close(null); } } },
+      h("form.modal", { on: { submit: (e) => { e.preventDefault(); submit(); } } },
+        h("h3", { text: title }), input,
+        h("div.form-actions", {},
+          h("button.btn", { type: "button", on: { click: () => close(null) } }, "Cancel"),
+          h("button.btn.primary", { type: "submit" }, "OK"))));
+    overlay.addEventListener("keydown", (e) => { if (e.key === "Escape") close(null); });
+    document.body.append(overlay);
+    input.focus();
+  });
 }
 
 // ---------- capsule ----------
@@ -448,7 +557,7 @@ function viewSearch(main) {
   const run = async () => {
     const q = input.value.trim();
     lastQuery = q;
-    if (!q) { results.replaceChildren(); return; }
+    if (!q) return recent(results);
     if (/^https?:\/\//.test(q)) {
       results.replaceChildren(row({ title: q, kind: "link", ref: q }, true));
       return;
@@ -466,7 +575,16 @@ function viewSearch(main) {
   input.addEventListener("keydown", (e) => { if (e.key === "Enter") { clearTimeout(timer); run(); } });
   main.append(h("div.searchbar", {}, icon("search"), input), tabs, results);
   setTimeout(() => input.focus(), 0);
-  if (lastQuery) run();
+  run();
+}
+
+// Recently played, each song once; tap to queue it again.
+async function recent(list) {
+  try {
+    const r = await api(`/api/g/${S.guild}/history`);
+    if (!r.items.length || $("#results") !== list || lastQuery) return list.replaceChildren();
+    fill(list, h("div.section-head", {}, h("h2", { text: "Recently played" })), ...r.items.map((e) => row(e, true)));
+  } catch { list.replaceChildren(); }
 }
 
 function row(e, isLink) {
@@ -479,6 +597,94 @@ function row(e, isLink) {
       iconBtn("playNext", "Play next", () => enqueue(e.ref, "next"), { disabled: !can }),
       iconBtn("add", "Add to queue", add, { disabled: !can })),
   );
+}
+
+// ---------- playlists ----------
+
+function viewPlaylists(main) {
+  if (S.openPlaylist) return viewPlaylist(main, S.openPlaylist);
+  const grid = h("div.cards");
+  const create = async (from) => {
+    let link;
+    if (from === "link") {
+      link = await askText("Import a playlist", "Spotify, Apple Music, Deezer or YouTube link");
+      if (!link) return;
+    }
+    const name = await askText(from === "queue" ? "Save queue as playlist" : "New playlist", "Playlist name");
+    if (!name) return;
+    toast(from === "link" ? "Importing…" : "Saving…");
+    try {
+      const r = await api(`/api/g/${S.guild}/playlists`, { json: { name, from, link } });
+      toast(r.text);
+      load();
+    } catch (e) { toast(e.message, true); }
+  };
+  const load = async () => {
+    try {
+      const r = await api(`/api/g/${S.guild}/playlists`);
+      if (!r.playlists.length) {
+        fill(grid, h("div.empty-note", {}, icon("playlist"), "No playlists yet. Save the queue or import a Spotify, Apple Music or YouTube playlist."));
+        return;
+      }
+      fill(grid, ...r.playlists.map((p) => h("button.card", { type: "button", on: { click: () => { S.openPlaylist = p.id; renderShell(); } } },
+        art(p.artwork, "card-art"),
+        h("div.t1", { text: p.name }),
+        h("div.t2", { text: `${p.tracks} songs · ${dur(p.duration_ms)}` }))));
+    } catch (e) { fill(grid, h("div.empty-note", { text: e.message })); }
+  };
+  main.append(
+    h("div.section-head", {}, h("h2", { text: "Playlists" }),
+      h("div.head-acts", {},
+        h("button.btn", { type: "button", on: { click: () => create("link") } }, icon("link"), "Import"),
+        h("button.btn", { type: "button", on: { click: () => create("queue") } }, icon("save"), "Save queue"),
+        h("button.btn", { type: "button", on: { click: () => create("empty") } }, icon("add"), "New"))),
+    grid);
+  load();
+}
+
+async function viewPlaylist(main, id) {
+  const back = () => { S.openPlaylist = null; renderShell(); };
+  main.append(h("button.btn.back", { type: "button", on: { click: back } }, icon("back"), "Playlists"));
+  const body = h("div");
+  main.append(body);
+  const load = async () => {
+    let r;
+    try { r = await api(`/api/g/${S.guild}/playlists/${id}`); }
+    catch (e) { if (e.status === 404) return back(); fill(body, h("div.empty-note", { text: e.message })); return; }
+    const p = r.playlist, can = S.data.me.can_add;
+    const play = async (opts) => {
+      try { const x = await api(`/api/g/${S.guild}/playlists/${id}/play`, { json: opts }); toast(x.text); }
+      catch (e) { toast(e.message, true); }
+    };
+    const post = async (path, json) => {
+      try { const x = await api(`/api/g/${S.guild}/playlists/${id}/${path}`, { json }); toast(x.text); load(); }
+      catch (e) { toast(e.message, true); }
+    };
+    const rows = r.items.map((e) => h("div.row", {},
+      art(e.artwork, "thumb"),
+      h("div.t", {}, h("div.t1", { text: e.title }), h("div.t2", { text: [e.artist, e.duration_ms ? fmt(e.duration_ms) : null].filter(Boolean).join(" · ") })),
+      h("div.acts", {}, p.can_edit ? iconBtn("close", "Remove from playlist", () => post("remove", { index: e.index })) : null)));
+    fill(body,
+      h("section.pl-head", {},
+        art([p.artwork], "pl-art", true),
+        h("div.np-meta", {},
+          h("h1.np-title", { text: p.name }),
+          h("div.np-artist", { text: `${p.tracks} songs · ${dur(p.duration_ms)}` }),
+          h("div.np-actions", {},
+            h("button.btn.primary", { type: "button", disabled: !can || !p.tracks, on: { click: () => play({}) } }, icon("play"), "Play"),
+            h("button.btn", { type: "button", disabled: !can || !p.tracks, on: { click: () => play({ shuffle: true }) } }, icon("shuffle"), "Shuffle"),
+            h("button.btn", { type: "button", disabled: !can || !p.tracks, on: { click: () => play({ position: "next" }) } }, icon("playNext"), "Play next"),
+            p.can_edit ? iconBtn("add", "Add songs", async () => { const q = await askText("Add to playlist", "Song name or link"); if (q) { toast("Adding…"); post("add", { query: q }); } }) : null,
+            p.can_edit ? iconBtn("edit", "Rename", async () => { const n = await askText("Rename playlist", "Playlist name", p.name); if (n) post("rename", { name: n }); }) : null,
+            p.can_edit ? iconBtn("trash", "Delete playlist", async () => {
+              if (!confirm(`Delete “${p.name}”?`)) return;
+              try { const x = await api(`/api/g/${S.guild}/playlists/${id}`, { method: "DELETE" }); toast(x.text); back(); }
+              catch (e) { toast(e.message, true); }
+            }) : null),
+          can ? null : h("div.t2", { text: "Join a voice channel to play it." }))),
+      rows.length ? h("div.list", {}, ...rows) : h("div.empty-note", { text: "This playlist is empty." }));
+  };
+  load();
 }
 
 // ---------- library ----------

@@ -10,6 +10,8 @@ pub mod auth;
 pub mod client_ip;
 pub mod page;
 #[allow(clippy::result_large_err)]
+pub mod playlists;
+#[allow(clippy::result_large_err)]
 pub mod upload;
 
 use std::net::{IpAddr, SocketAddr};
@@ -36,7 +38,9 @@ use crate::state::Health;
 pub const CSP: &str = "default-src 'self'; base-uri 'none'; form-action 'self'; \
                        object-src 'none'; frame-ancestors 'none'; \
                        img-src 'self' data: https://i.ytimg.com https://*.googleusercontent.com \
-                       https://*.ggpht.com https://cdn.discordapp.com";
+                       https://*.ggpht.com https://cdn.discordapp.com https://i.scdn.co \
+                       https://mosaic.scdn.co https://*.spotifycdn.com https://*.mzstatic.com \
+                       https://*.dzcdn.net https://*.sndcdn.com https://*.bcbits.com";
 
 #[derive(Clone)]
 pub struct WebState {
@@ -100,6 +104,9 @@ pub fn router(state: WebState) -> Router {
         .route("/static/app.js", get(page::app_js))
         .route("/static/app.css", get(page::app_css))
         .route("/static/icon.svg", get(page::icon))
+        .route("/static/manifest.webmanifest", get(page::manifest))
+        .route("/static/icon-192.png", get(page::icon_192))
+        .route("/static/icon-512.png", get(page::icon_512))
         .route("/login", get(auth::login))
         .route("/auth/callback", get(auth::callback))
         .route("/logout", post(auth::logout))
@@ -116,12 +123,25 @@ pub fn router(state: WebState) -> Router {
         .route("/api/g/{guild}/search", get(api::search))
         .route("/api/g/{guild}/enqueue", post(api::enqueue))
         .route("/api/g/{guild}/library", get(api::library))
+        .route("/api/g/{guild}/history", get(api::history))
         .route(
             "/api/g/{guild}/upload",
             post(upload::upload).layer(DefaultBodyLimit::max(
                 upload::MAX_BYTES as usize + 64 * 1024,
             )),
         )
+        .route(
+            "/api/g/{guild}/playlists",
+            get(playlists::list).post(playlists::create),
+        )
+        .route(
+            "/api/g/{guild}/playlists/{id}",
+            get(playlists::show).delete(playlists::delete),
+        )
+        .route("/api/g/{guild}/playlists/{id}/play", post(playlists::play))
+        .route("/api/g/{guild}/playlists/{id}/add", post(playlists::add))
+        .route("/api/g/{guild}/playlists/{id}/remove", post(playlists::remove))
+        .route("/api/g/{guild}/playlists/{id}/rename", post(playlists::rename))
         .route(
             "/api/g/{guild}/settings",
             get(api::get_settings).post(api::put_settings),

@@ -3,6 +3,7 @@
 
 pub mod links;
 mod migrate;
+pub mod playlists;
 pub mod queue;
 pub mod settings;
 mod store;

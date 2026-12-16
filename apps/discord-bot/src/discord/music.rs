@@ -180,7 +180,11 @@ impl Ctl {
     }
 }
 
-async fn reply(ctx: Context<'_>, text: impl Into<String>, ephemeral: bool) -> Result<(), Error> {
+pub(crate) async fn reply(
+    ctx: Context<'_>,
+    text: impl Into<String>,
+    ephemeral: bool,
+) -> Result<(), Error> {
     let reply = poise::CreateReply::default()
         .content(text)
         .ephemeral(ephemeral)
@@ -190,7 +194,7 @@ async fn reply(ctx: Context<'_>, text: impl Into<String>, ephemeral: bool) -> Re
 }
 
 /// The [`Ctl`] for a slash command after `need` passed, or `None` after an ephemeral refusal.
-async fn gate(ctx: Context<'_>, need: Need) -> Result<Option<Ctl>, Error> {
+pub(crate) async fn gate(ctx: Context<'_>, need: Need) -> Result<Option<Ctl>, Error> {
     let guild = ctx
         .guild_id()
         .ok_or_else(|| anyhow::anyhow!("guild only"))?;

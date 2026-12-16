@@ -183,6 +183,7 @@ pub struct HistoryRow {
     pub source: Option<SourceRef>,
     pub requester: Option<u64>,
     pub skipped: bool,
+    pub artwork: Option<String>,
 }
 
 /// Newest first. `page` is 0-based.
@@ -193,7 +194,7 @@ pub fn history_page(
     per_page: usize,
 ) -> anyhow::Result<Vec<HistoryRow>> {
     let mut stmt = conn.prepare(
-        "SELECT played_at, title, artist, source_ref, requested_by, skipped FROM history
+        "SELECT played_at, title, artist, source_ref, requested_by, skipped, artwork_url FROM history
          WHERE guild_id = ?1 ORDER BY played_at DESC, id DESC LIMIT ?2 OFFSET ?3",
     )?;
     let rows = stmt.query_map(
@@ -206,6 +207,7 @@ pub fn history_page(
                 source: serde_json::from_str(&r.get::<_, String>(3)?).ok(),
                 requester: r.get::<_, Option<i64>>(4)?.map(|u| u as u64),
                 skipped: r.get(5)?,
+                artwork: r.get(6)?,
             })
         },
     )?;

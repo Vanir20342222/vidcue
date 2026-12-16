@@ -644,6 +644,14 @@ impl<B: AudioBackend> Actor<B> {
         };
         match result {
             Ok(playable) => {
+                // An imported song plays as its YouTube match from now on (autoplay, loop,
+                // history and /grab use it).
+                if let Some(source) = playable.resolved.clone()
+                    && let Some(current) = self.queue.current.as_mut()
+                    && current.source == entry.source
+                {
+                    current.source = *source;
+                }
                 // Live streams always restart at the live edge (restarts, resume, restore).
                 let start = if playable.live { Duration::ZERO } else { start };
                 let duration = playable.duration.or_else(|| entry.duration());

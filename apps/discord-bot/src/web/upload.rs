@@ -133,6 +133,41 @@ pub fn ffprobe_path(ffmpeg: &Path) -> PathBuf {
     ffmpeg.with_file_name("ffprobe")
 }
 
+/// Saves one file that is already in memory (a Discord attachment) through the same checks
+/// as a dashboard upload. Returns its library name (`uploads/<file>`).
+pub async fn ingest_bytes(
+    config: &crate::config::Config,
+    original_name: &str,
+    bytes: Vec<u8>,
+) -> Result<String, &'static str> {
+    let Some((stem, ext)) = safe_name(original_name) else {
+        return Err("Only audio files (mp3, flac, ogg, opus, m4a, wav…) can be uploaded.");
+    };
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err("Files can be at most 95 MB.");
+    }
+    let root = config.global_library();
+    let dir = root.join("uploads");
+    tokio::fs::create_dir_all(&dir)
+        .await
+        .map_err(|_| "The library is not writable.")?;
+    let temp = tempfile::Builder::new()
+        .prefix(".upload-")
+        .tempfile_in(&dir)
+        .map_err(|_| "Saving failed.")?;
+    let (file, path) = temp.into_parts();
+    let mut file = tokio::fs::File::from_std(file);
+    file.write_all(&bytes).await.map_err(|_| "Saving failed.")?;
+    file.flush().await.map_err(|_| "Saving failed.")?;
+    drop(file);
+    probe(&ffprobe_path(&config.ffmpeg), &path).await?;
+    let dest = publish(path, &dir, &stem, &ext).map_err(|_| "Saving failed.")?;
+    Ok(dest
+        .strip_prefix(&root)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default())
+}
+
 pub async fn upload(
     State(state): State<WebState>,
     headers: HeaderMap,

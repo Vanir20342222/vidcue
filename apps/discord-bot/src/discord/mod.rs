@@ -9,8 +9,10 @@ mod components;
 pub(crate) mod music;
 pub(crate) mod nowplaying;
 pub(crate) mod perms;
+pub(crate) mod playlist;
 pub(crate) mod ratelimit;
 mod router;
+mod upload;
 mod views;
 pub(crate) mod voice;
 
@@ -82,6 +84,8 @@ pub fn commands() -> Vec<Command> {
         music::lyrics(),
         music::history(),
         music::grab(),
+        playlist::playlist(),
+        upload::upload(),
     ]
 }
 
@@ -374,7 +378,9 @@ mod tests {
                 "autoplay",
                 "lyrics",
                 "history",
-                "grab"
+                "grab",
+                "playlist",
+                "upload"
             ]
         );
         assert!(
