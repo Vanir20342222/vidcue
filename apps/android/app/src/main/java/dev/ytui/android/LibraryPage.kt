@@ -174,7 +174,7 @@ private fun LibraryOverview(
         LazyColumn(
             Modifier.fillMaxSize().testTag("library-overview"),
             state = list,
-            contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp + LocalBottomOverlay.current),
+            contentPadding = PaddingValues(top = 4.dp, bottom = MediaTokens.listEnd + LocalBottomOverlay.current),
         ) {
             // Each collection as a coloured tile, two to a row, with what it holds in its corner.
             val tiles =
@@ -328,7 +328,7 @@ private fun HistoryPage(vm: YtuiViewModel, chips: @Composable () -> Unit) {
             EmptyMediaState(
                 Glyph.History,
                 "No history yet",
-                "Videos and songs you play appear here.",
+                "",
             )
         else
             LazyColumn(
@@ -337,7 +337,7 @@ private fun HistoryPage(vm: YtuiViewModel, chips: @Composable () -> Unit) {
                     PaddingValues(
                         start = MediaTokens.textInset,
                         end = MediaTokens.textInset,
-                        bottom = 24.dp + LocalBottomOverlay.current,
+                        bottom = MediaTokens.listEnd + LocalBottomOverlay.current,
                     ),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {

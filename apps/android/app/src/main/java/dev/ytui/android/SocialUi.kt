@@ -181,8 +181,8 @@ private fun ActivityCard(vm: YtuiViewModel, item: JSONObject) {
     Column(Modifier.fillMaxWidth().testTag("activity-${item.text("user_id")}"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (now != null) {
             val card = MediaCard(now)
-            Box(Modifier.fillMaxWidth().clip(MediaTokens.card).clickable { vm.play(card) }) {
-                Artwork(card, Modifier.fillMaxWidth().aspectRatio(16f / 9f), thumbnailsOn(vm), MediaTokens.card)
+            Box(Modifier.fillMaxWidth().clip(MediaTokens.feedArt).clickable { vm.play(card) }) {
+                Artwork(card, Modifier.fillMaxWidth().aspectRatio(16f / 9f), thumbnailsOn(vm), MediaTokens.feedArt)
                 Row(
                     Modifier.align(Alignment.BottomStart).padding(10.dp),
                     verticalAlignment = Alignment.CenterVertically,

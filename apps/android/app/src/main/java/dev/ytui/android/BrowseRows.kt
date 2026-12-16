@@ -222,9 +222,9 @@ internal fun CompactMediaRow(
             if (person)
                 Artwork(media, Modifier.fillMaxHeight().aspectRatio(1f).clip(CircleShape), thumbnails, shape = CircleShape)
             else if (square)
-                Artwork(media, Modifier.fillMaxHeight().aspectRatio(1f).clip(MediaTokens.small), thumbnails, shape = MediaTokens.small)
+                Artwork(media, Modifier.fillMaxHeight().aspectRatio(1f).clip(MediaTokens.thumb), thumbnails, shape = MediaTokens.thumb)
             else {
-                Artwork(media, Modifier.fillMaxSize().clip(MediaTokens.medium), thumbnails, shape = MediaTokens.medium)
+                Artwork(media, Modifier.fillMaxSize().clip(MediaTokens.thumb), thumbnails, shape = MediaTokens.thumb)
                 durationOf(media).takeIf { it.isNotBlank() && mobile.optBoolean("show_duration", true) || media.live }?.let {
                     ArtworkBadge(media.live, it, Modifier.align(Alignment.BottomEnd).testTag("duration-${media.key}"), pulse = false)
                 }
@@ -329,12 +329,7 @@ internal fun StationTile(
             Artwork(media, Modifier.fillMaxSize(), thumbnails, shape = MediaTokens.medium)
             // The name on the cover over a soft shade, the same as Music's large covers.
             Box(
-                Modifier.fillMaxSize().background(
-                    androidx.compose.ui.graphics.Brush.verticalGradient(
-                        0.45f to Color.Transparent,
-                        1f to Color.Black.copy(alpha = 0.6f),
-                    )
-                )
+                Modifier.fillMaxSize().background(MediaTokens.artScrim(0.45f))
             )
             Text(
                 media.displayTitle,

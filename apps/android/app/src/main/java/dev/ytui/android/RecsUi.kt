@@ -52,7 +52,7 @@ internal fun RecsShelf(vm: YtuiViewModel, inset: Dp = MediaTokens.textInset) {
                         .testTag("recs-${card.key}"),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Artwork(card, Modifier.fillMaxWidth().aspectRatio(if (card.audio) 1f else 16f / 9f), thumbnailsOn(vm), MediaTokens.card)
+                    Artwork(card, Modifier.fillMaxWidth().aspectRatio(if (card.audio) 1f else 16f / 9f), thumbnailsOn(vm), MediaTokens.feedArt)
                     Text(card.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     if (card.creator.isNotBlank())
                         Text(card.creator, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)

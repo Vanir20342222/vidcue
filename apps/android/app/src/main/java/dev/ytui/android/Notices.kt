@@ -134,10 +134,10 @@ private fun NoticeCard(notice: Notice) {
     val ink = colors.onSurface
     CompositionLocalProvider(LocalContentColor provides ink) {
         Row(
-            Modifier.padding(horizontal = 16.dp)
+            Modifier.padding(horizontal = MediaTokens.textInset)
                 .widthIn(max = 560.dp)
                 .fillMaxWidth()
-                .shadow(16.dp, MediaTokens.card, ambientColor = Color.Black, spotColor = Color.Black)
+                .shadow(MediaTokens.floatingShadow, MediaTokens.card, ambientColor = Color.Black, spotColor = Color.Black)
                 .clip(MediaTokens.card)
                 .background(colors.surfaceContainerHigh)
                 .border(1.dp, colors.outlineVariant, MediaTokens.card)

@@ -47,6 +47,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -182,7 +183,7 @@ internal fun AppNavigation(tab: Int, choose: (Int) -> Unit, showMovies: Boolean 
             Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
                 MediaIcon(
                     glyph,
-                    Modifier.size(26.dp)
+                    Modifier.size(MediaTokens.iconLg)
                         .then(if (index == 0) Modifier.trackCentre { DownloadFlight.target = it } else Modifier)
                         .pressScale(source, 0.9f)
                         .graphicsLayer {
@@ -198,12 +199,12 @@ internal fun AppNavigation(tab: Int, choose: (Int) -> Unit, showMovies: Boolean 
 
     // On the page's 16dp gutter like the mini player above it, 12dp off the bottom edge; the
     // page fades out behind both (see the bottom dock in ComposeHost).
-    Box(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 0.dp, bottom = 12.dp)) {
+    Box(Modifier.fillMaxWidth().padding(start = MediaTokens.textInset, end = MediaTokens.textInset, top = 0.dp, bottom = 12.dp)) {
         Row(
             Modifier.fillMaxWidth()
                 .height(56.dp)
                 // The mini player's 16dp corners, so the two read as a pair.
-                .shadow(14.dp, MediaTokens.miniPlayer, ambientColor = Color.Black, spotColor = Color.Black)
+                .shadow(MediaTokens.floatingShadow, MediaTokens.miniPlayer, ambientColor = Color.Black, spotColor = Color.Black)
                 .clip(MediaTokens.miniPlayer)
                 .background(dock)
                 .border(1.dp, colors.onBackground.copy(alpha = if (dark) 0.07f else 0.06f), MediaTokens.miniPlayer)
@@ -316,7 +317,7 @@ private fun PlayerDockCard(vm: YtuiViewModel, player: PlayerState) {
             Modifier.fillMaxWidth()
                 // The page's 16dp gutter, so the card lines up with the content above it.
                 // 8 dp above the dock (with the dock's own 0 dp top), so the two read as a pair, not one block.
-                .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 8.dp)
+                .padding(start = MediaTokens.textInset, end = MediaTokens.textInset, top = 4.dp, bottom = 8.dp)
                 .graphicsLayer {
                     val lift = (1f - appear.value) * 28.dp.toPx()
                     translationX = sideways.value
@@ -360,7 +361,7 @@ private fun PlayerDockCard(vm: YtuiViewModel, player: PlayerState) {
                         }
                     },
                 )
-                .shadow(14.dp, MediaTokens.miniPlayer, ambientColor = Color.Black, spotColor = Color.Black)
+                .shadow(MediaTokens.floatingShadow, MediaTokens.miniPlayer, ambientColor = Color.Black, spotColor = Color.Black)
                 .clip(MediaTokens.miniPlayer)
                 .background(card)
                 .clickable(onClickLabel = "Open player", role = Role.Button) {
@@ -541,7 +542,7 @@ internal fun TabletPlayerPanel(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             "Now playing",
-                            Modifier.weight(1f),
+                            Modifier.weight(1f).semantics { heading() },
                             style = MaterialTheme.typography.titleLarge,
                             color = colors.onSurface,
                         )

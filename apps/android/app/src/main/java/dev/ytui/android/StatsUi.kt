@@ -107,7 +107,7 @@ internal fun StatsSheet(vm: YtuiViewModel, close: () -> Unit) {
                 items(top, key = { it.text("url") }) { item ->
                     val card = MediaCard(item)
                     Column(Modifier.width(160.dp).clickable { vm.play(card) }, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Artwork(card, Modifier.fillMaxWidth().aspectRatio(if (card.audio) 1f else 16f / 9f), thumbnailsOn(vm))
+                        Artwork(card, Modifier.fillMaxWidth().aspectRatio(if (card.audio) 1f else 16f / 9f), thumbnailsOn(vm), MediaTokens.feedArt)
                         Text(card.title, style = MaterialTheme.typography.labelLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Text(item.optInt("plays").toString() + " ×", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -226,14 +226,14 @@ internal object WrappedPages {
 
 @Composable
 private fun WrappedPage(vm: YtuiViewModel, page: WrappedPage) {
-    Box(Modifier.fillMaxSize().padding(horizontal = 16.dp).background(MaterialTheme.colorScheme.surfaceContainer, MediaTokens.card)) {
+    Box(Modifier.fillMaxSize().padding(horizontal = MediaTokens.textInset).background(MaterialTheme.colorScheme.surfaceContainer, MediaTokens.card)) {
         val art = page.artwork
         if (art != null) {
             val card = if (art.has("url")) MediaCard(art) else artworkCard(page.big, art.text("thumbnail"), "channel")
             Artwork(card, Modifier.fillMaxSize(), thumbnailsOn(vm), MediaTokens.card)
             Box(
                 Modifier.matchParentSize().background(
-                    Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.82f))),
+                    MediaTokens.artScrim(0f),
                     MediaTokens.card,
                 )
             )
@@ -246,7 +246,8 @@ private fun WrappedPage(vm: YtuiViewModel, page: WrappedPage) {
             Text(page.caption, style = MaterialTheme.typography.titleMedium, color = ink.copy(alpha = 0.8f))
             Text(
                 page.big,
-                style = MaterialTheme.typography.displayMedium.copy(fontWeight = FontWeight.Bold),
+                // displayMedium is not in YtuiType (it fell back to the platform face).
+                style = MaterialTheme.typography.displaySmall,
                 color = ink,
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
