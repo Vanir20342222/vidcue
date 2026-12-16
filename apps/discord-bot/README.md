@@ -5,10 +5,11 @@ process. It plays YouTube, YouTube Music, radio and library audio in voice chann
 Plan, decisions and milestones: [docs/discord-bot/PLAN.md](../../docs/discord-bot/PLAN.md)
 (track `DC0`–`DC9`).
 
-**Status: DC2 voice (fixture/unit verified; live DAVE gate pending).** Configuration, the
-SQLite schema, `/ping`, `/dashboard`, `GET /healthz` and DAVE voice through songbird 0.6.1
-(join watchdog, local-file playback with `/play-file`, `dcbot soak-voice`) work offline.
-YouTube playback, the queue, the dashboard UI and link import are later milestones.
+**Status: DC3 YouTube playback (fixture/unit verified; live checks pending).** Configuration,
+the SQLite schema, `/ping`, `/dashboard`, `GET /healthz`, DAVE voice through songbird 0.6.1
+(join watchdog, `dcbot soak-voice`), YouTube / YouTube Music playback with a persistent guild
+queue, the music commands and the now-playing controls work offline. Radio, uploads, link
+import, video and the dashboard UI are later milestones.
 
 ## Build
 
@@ -34,10 +35,18 @@ At run time and in tests, `ffmpeg` with libopus must be installed (`DCBOT_FFMPEG
 | `dcbot soak-voice --guild ID --channel ID --file NAME --out FILE [--cycles 50 --seconds 30 --gap 3]` | Live DAVE gate: repeats join → play → leave and appends one JSON line per cycle (connect time, watchdog retries, driver and membership events). Not for CI |
 
 Slash commands (guild-only, allowlisted guilds only): `/ping`, `/dashboard`, `/join [channel]`,
-`/leave`, `/stop`, `/pause`, `/resume`, `/volume level` and the DC2 test command
-`/play-file query` (autocompletes audio files under `<DCBOT_LIBRARY>/global`). Playback
-controls need the caller in the bot's voice channel (or in voice when the bot is not
-connected). Stage channels are refused.
+`/leave`, and the music set from plan §3: `/play query [source] [position] [shuffle]`
+(autocomplete: YouTube Music songs, recent history, `library:` files under
+`<DCBOT_LIBRARY>/global`), `/search`, `/pause`, `/resume`, `/skip [to]`, `/voteskip`,
+`/previous`, `/replay`, `/stop [leave]`, `/seek position`, `/volume`, `/loop`, `/shuffle`,
+`/nowplaying`, `/queue [page]`, `/remove`, `/move`, `/clear [scope]`, `/autoplay`,
+`/lyrics [query]`, `/history [page]` and `/grab`. Playback controls need the caller in the
+bot's voice channel (or in voice when the bot is not connected); DJ-only commands follow the
+guild's DJ role (no role set: everyone; alone with the bot: DJ). Stage channels are refused.
+
+YouTube streams are resolved in-process by yt-dlp-rs, with `DCBOT_YTDLP` (`--js-runtimes
+node`) as the fallback for extractor limitations; both use Node.js 22+ from `DCBOT_NODE`
+(default `node` on PATH), detected and never installed. A rate limit never falls back.
 Gateway intents: `GUILDS` and `GUILD_VOICE_STATES` (no privileged intents).
 
 ## Configuration

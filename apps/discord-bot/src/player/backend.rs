@@ -41,12 +41,15 @@ pub enum BackendEvent {
         session: SessionId,
         event: DriverEvent,
     },
+    /// `position` is songbird's playback position within this track's input, when known.
     TrackEnded {
         track: TrackId,
+        position: Option<Duration>,
     },
     TrackErrored {
         track: TrackId,
         message: String,
+        position: Option<Duration>,
     },
 }
 
@@ -169,12 +172,18 @@ impl EventHandler for TrackRelay {
         let EventContext::Track(states) = ctx else {
             return None;
         };
-        let event = match states.first().map(|(state, _)| &state.playing) {
+        let state = states.first().map(|(state, _)| state);
+        let position = state.map(|s| s.position);
+        let event = match state.map(|s| &s.playing) {
             Some(songbird::tracks::PlayMode::Errored(err)) => BackendEvent::TrackErrored {
                 track: self.track,
                 message: err.to_string(),
+                position,
             },
-            _ => BackendEvent::TrackEnded { track: self.track },
+            _ => BackendEvent::TrackEnded {
+                track: self.track,
+                position,
+            },
         };
         let _ = self.tx.send(event);
         None
@@ -304,7 +313,10 @@ impl AudioBackend for SongbirdBackend {
             };
             if handle.add_event(Event::Track(event), relay).is_err() {
                 // Already finished before the handler could attach.
-                let _ = tx.send(BackendEvent::TrackEnded { track });
+                let _ = tx.send(BackendEvent::TrackEnded {
+                    track,
+                    position: None,
+                });
                 break;
             }
         }

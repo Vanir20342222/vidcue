@@ -307,14 +307,40 @@ async fn track_end_clears_only_the_current_track() {
         .await
         .unwrap();
     // The replaced track's end arrives late and must not clear b.
-    backend.send(BackendEvent::TrackEnded { track: first });
+    backend.send(BackendEvent::TrackEnded {
+        track: first,
+        position: None,
+    });
     assert_eq!(
         player.status().await.unwrap().playing.as_deref(),
         Some("b.flac")
     );
+    // DC3: a failed track restarts where songbird says it stopped (twice; each restart's
+    // position counts from its own start offset), then it is skipped.
+    for retry in 1..=MAX_RETRIES {
+        backend.clear_calls();
+        backend.send(BackendEvent::TrackErrored {
+            track: backend.last_track(),
+            message: "decode".into(),
+            position: Some(Duration::from_secs(7)),
+        });
+        assert_eq!(
+            player.status().await.unwrap().playing.as_deref(),
+            Some("b.flac"),
+            "retry {retry}"
+        );
+        assert_eq!(
+            backend.calls(),
+            [Call::Play(
+                file("b.flac").starting_at(Duration::from_secs(7 * u64::from(retry))),
+                1.0
+            )]
+        );
+    }
     backend.send(BackendEvent::TrackErrored {
         track: backend.last_track(),
         message: "decode".into(),
+        position: None,
     });
     assert_eq!(player.status().await.unwrap().playing, None);
 }
@@ -564,3 +590,6 @@ async fn players_are_per_guild() {
     assert_eq!(b.status().await.unwrap().phase, Phase::Idle);
     assert_eq!(players.map().len(), 2);
 }
+
+#[path = "tests_dc3.rs"]
+mod dc3;

@@ -1,7 +1,8 @@
 //! dcbot: Vidcue's Discord bot and guild dashboard (milestone track DC, see
 //! docs/discord-bot/PLAN.md). DC1 is the skeleton: config, database, `/ping`,
 //! `/dashboard` and `/healthz`. DC2 adds DAVE voice: songbird behind `AudioBackend`, the
-//! guild player actor, the join watchdog, `/play-file` and `dcbot soak-voice`.
+//! guild player actor, the join watchdog and `dcbot soak-voice`. DC3 adds YouTube / YouTube
+//! Music playback, the persistent guild queue and the music command set.
 
 mod config;
 mod db;
@@ -11,6 +12,8 @@ mod library;
 mod player;
 mod soak;
 mod state;
+#[cfg(test)]
+mod test_http;
 mod web;
 
 use std::path::PathBuf;
@@ -126,12 +129,14 @@ async fn serve() -> anyhow::Result<()> {
     let token = secrets.require_bot_token()?.clone();
 
     let db_path = config.db_path.clone();
-    let version = tokio::task::spawn_blocking(move || {
+    let (conn, version) = tokio::task::spawn_blocking(move || {
         let mut conn = db::open(&db_path)?;
-        db::migrate(&mut conn)
+        let version = db::migrate(&mut conn)?;
+        anyhow::Ok((conn, version))
     })
     .await??;
     tracing::info!(version, "database ready");
+    let store = db::Store::spawn(conn)?;
 
     let health = Arc::new(Health::default());
     let web_state = web::WebState {
@@ -147,7 +152,7 @@ async fn serve() -> anyhow::Result<()> {
         let _ = web_stop.wait_for(|stop| *stop).await;
     }));
 
-    let mut client = discord::client(config.clone(), health.clone(), &token).await?;
+    let mut client = discord::client(config.clone(), health.clone(), &token, store).await?;
     let shards = client.shard_manager.clone();
     let mut discord_task = tokio::spawn(async move { client.start().await });
 

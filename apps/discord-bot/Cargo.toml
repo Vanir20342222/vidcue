@@ -17,7 +17,12 @@ serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 url.workspace = true
-serenity = { version = "=0.12.5", default-features = false, features = ["builder", "cache", "client", "gateway", "model", "http", "utils", "voice", "rustls_backend"] }
+vidcue-core = { path = "../../crates/vidcue-core" }
+vidcue-providers = { path = "../../crates/vidcue-providers" }
+reqwest = { workspace = true, features = ["rustls-tls"] }
+# In-process YouTube extraction (plan C4 Path B); patched to vendor/yt-dlp-rs by the workspace.
+yt-dlp-rs = { git = "https://github.com/aagedal/yt-dlp-rs", rev = "f67d96bdf98c5b821d0c9bf6175d328a0fa8ceab" }
+serenity = { version = "=0.12.5", default-features = false, features = ["builder", "cache", "client", "gateway", "model", "http", "utils", "collector", "voice", "rustls_backend"] }
 poise = "=0.7.1"
 # DAVE voice (plan C1). Pinned: the DC2 live gate qualifies exactly this release. libopus is
 # built bundled with cmake. No builtin-queue: the GuildPlayer actor owns the queue.
