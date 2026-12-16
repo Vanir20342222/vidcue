@@ -220,7 +220,7 @@ internal fun WatchDetails(
                 }
             }
         }
-        error?.let { Text(it, color = colors.error, maxLines = 2) }
+        ErrorLine(error, tag = "watch-error")
         actions()
         if (canOpen) {
             val turn by animateFloatAsState(if (open) 180f else 0f, motion.spring(), label = "description-chevron")

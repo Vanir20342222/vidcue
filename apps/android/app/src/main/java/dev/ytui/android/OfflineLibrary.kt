@@ -219,7 +219,7 @@ internal fun OfflineLibrary(
                     end = MediaTokens.textInset,
                     top = 4.dp + headerSpace,
                     bottom =
-                        4.dp + LocalBottomOverlay.current +
+                        MediaTokens.listEnd + LocalBottomOverlay.current +
                             if (selecting && section == "Offline") selectionBar else 0.dp,
                 ),
             verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -332,7 +332,7 @@ internal fun OfflineLibrary(
                             EmptyMediaState(
                                 Glyph.Queue,
                                 "No offline playlists",
-                                "Download a playlist to save it here, or create your own.",
+                                "",
                             )
                         }
                     else if (shownPlaylists.isEmpty())
@@ -412,7 +412,7 @@ internal fun OfflineLibrary(
                             EmptyMediaState(
                                 Glyph.Check,
                                 "No active transfers",
-                                "Saves in progress appear here.",
+                                "",
                             )
                         }
                     items(transfers, key = { it.optString("id") }) { item ->
@@ -439,9 +439,9 @@ internal fun OfflineLibrary(
                 EmptyMediaState(
                     Glyph.Download,
                     "No downloads yet",
-                    "Tap Download on any song, video or playlist to watch or listen offline.",
+                    "",
                 ) {
-                    Action("Find something to download", "offline-browse-music") { vm.chooseTab(2) }
+                    Action("Find music", "offline-browse-music") { vm.chooseTab(2) }
                 }
             }
     OfflineSelectionActions(
@@ -482,7 +482,7 @@ internal fun OfflineLibrary(
             )
             SheetAction(
                 text = { Text("Retry folder save") },
-                leadingIcon = { MediaIcon(Glyph.Repeat) },
+                leadingIcon = { MediaIcon(Glyph.Refresh) },
                 onClick = { execute { vm.effect("folder_retry") } },
             )
             SheetAction(

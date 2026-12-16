@@ -36,9 +36,9 @@ internal fun transferAction(item: JSONObject): TransferAction {
     val state = item.optString("state")
     return when {
         item.optString("id").startsWith("job:") ->
-            TransferAction(Glyph.Repeat, "Restart", "Restart preparation", false)
+            TransferAction(Glyph.Refresh, "Restart", "Restart preparation", false)
         state.contains("failed", ignoreCase = true) ->
-            TransferAction(Glyph.Repeat, "Retry", "Retry download", false)
+            TransferAction(Glyph.Refresh, "Retry", "Retry download", false)
         state == "Paused" -> TransferAction(Glyph.Play, "Resume", "Resume download", false)
         else -> TransferAction(Glyph.Pause, "Pause", "Pause download", true)
     }
@@ -147,9 +147,9 @@ internal fun TransferCard(
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             val art =
-                Modifier.width(if (square) 72.dp else 120.dp)
+                Modifier.width(if (square) MediaTokens.rowThumbSquare else MediaTokens.rowThumbVideo)
                     .aspectRatio(if (square) 1f else 16f / 9f)
-                    .clip(MediaTokens.small)
+                    .clip(MediaTokens.thumb)
             if (media != null) Artwork(media, art, thumbnails)
             else
                 GlyphTile(

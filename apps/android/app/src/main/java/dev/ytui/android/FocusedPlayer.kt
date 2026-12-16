@@ -39,6 +39,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -527,7 +528,7 @@ internal fun FocusedPlayer(
                     player.value
                         .optString("error")
                         .takeUnless { it.isBlank() || it == "null" }
-                        ?.let { Text(it, color = MaterialTheme.colorScheme.error, maxLines = 2) }
+                        ?.let { ErrorLine(it, tag = "player-error") }
                 if (!player.video)
                     // Fixed height: a track change (no duration yet) or a live station must not
                     // shrink this slot and shift the title above it.
@@ -754,7 +755,7 @@ internal fun UpNext(
                 Modifier.fillMaxWidth().padding(start = MediaTokens.textInset, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Up next", style = MaterialTheme.typography.titleLarge)
+                Text("Up next", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
                 // With no manual queue the context list is all there is: name its source in
                 // the header instead of stacking a second heading above the first row.
                 Text(
@@ -775,7 +776,7 @@ internal fun UpNext(
             ) {
                 Text(
                     if (state.loading) "Finding what plays next…"
-                    else "Nothing queued yet. Add videos from the menu on any card.",
+                    else "Nothing queued",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

@@ -96,7 +96,7 @@ private fun JamRoom(vm: YtuiViewModel, room: JSONObject, close: () -> Unit) {
         }
         // Now playing, large.
         if (media != null) {
-            Artwork(media, Modifier.fillMaxWidth().aspectRatio(if (media.audio) 1f else 16f / 9f).testTag("jam-now"), thumbnailsOn(vm), MediaTokens.card)
+            Artwork(media, Modifier.fillMaxWidth().aspectRatio(if (media.audio) 1f else 16f / 9f).testTag("jam-now"), thumbnailsOn(vm), MediaTokens.feedArt)
             Text(media.title, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(media.creator, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
         } else EmptyMediaState(Glyph.Jam, "Add something", "")

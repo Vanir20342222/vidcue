@@ -317,18 +317,6 @@ internal fun StatusDot(color: Color, modifier: Modifier = Modifier, label: Strin
     )
 }
 
-/** Inline error under a form; quiet, never an overlay. */
-@Composable
-internal fun ErrorLine(text: String?) {
-    if (text.isNullOrBlank()) return
-    Text(
-        text,
-        Modifier.fillMaxWidth().padding(horizontal = 4.dp).testTag("sync-error"),
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.error,
-    )
-}
-
 @Composable
 internal fun PasswordField(value: String, onChange: (String) -> Unit, label: String, tag: String) =
     MediaTextField(

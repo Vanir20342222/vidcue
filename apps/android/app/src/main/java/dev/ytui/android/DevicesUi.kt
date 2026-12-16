@@ -89,7 +89,7 @@ private fun RemotePad(vm: YtuiViewModel, device: JSONObject, back: () -> Unit) {
         runner.run { vm.sync.obj("remote_send", "to_device" to id, "command" to command, *extra) }
     Panel(device.text("device_name").ifBlank { "Device" }, back) {
         if (media != null) {
-            Artwork(media, Modifier.fillMaxWidth().aspectRatio(if (media.audio) 1f else 16f / 9f), thumbnailsOn(vm), MediaTokens.card)
+            Artwork(media, Modifier.fillMaxWidth().aspectRatio(if (media.audio) 1f else 16f / 9f), thumbnailsOn(vm), MediaTokens.feedArt)
             Text(media.title, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
         } else GlyphBadge(Glyph.Devices, 88.dp)
         if (controllable) {

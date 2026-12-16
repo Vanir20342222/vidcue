@@ -104,9 +104,9 @@ internal fun AppUpdateHost() {
                 Pill(
                     if (state is UpdateState.Failed) "Try again" else "Update now",
                     Modifier.testTag("app-update-now"),
-                    PillStyle.Primary,
+                    PillStyle.Inverse,
                     enabled = !busy,
-                    glyph = Glyph.Download,
+                    glyph = if (state is UpdateState.Failed) Glyph.Refresh else Glyph.Download,
                 ) {
                     AppUpdates.start(context, release)
                 }

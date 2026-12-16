@@ -104,9 +104,8 @@ internal fun AppToolbar(
                         "Vidcue",
                         Modifier.semantics { heading() },
                         style =
+                            // titleLarge is already 19sp bold; the mark only tightens its tracking.
                             MaterialTheme.typography.titleLarge.copy(
-                                fontSize = androidx.compose.ui.unit.TextUnit(19f, androidx.compose.ui.unit.TextUnitType.Sp),
-                                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
                                 letterSpacing = androidx.compose.ui.unit.TextUnit(-0.3f, androidx.compose.ui.unit.TextUnitType.Sp),
                             ),
                     )
@@ -349,7 +348,7 @@ private fun washAlpha(glow: Int) = when (glow) { 0 -> 0.5f; 1 -> 0.45f; else -> 
 
 /** Pages with no covers (loading, failed, empty): one quiet wash from the accent, the same on every page. */
 internal fun fallbackWash(accent: Color): Pair<Color, Color> =
-    washPair(androidx.compose.ui.graphics.lerp(accent, Color(0xFF6B5B95), 0.5f))
+    washPair(androidx.compose.ui.graphics.lerp(accent, MediaTokens.chromeWash, 0.5f))
 
 /**
  * Draws the top wash into this layer, whose top-left corner is ([originX], [originY]) px from

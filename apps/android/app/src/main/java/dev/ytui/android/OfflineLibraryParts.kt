@@ -87,7 +87,7 @@ private val MARKS = Regex("\\p{Mn}+")
 internal fun foldForSearch(text: String): String =
     java.text.Normalizer.normalize(text.lowercase(), java.text.Normalizer.Form.NFD).replace(MARKS, "")
 
-/** Library filter: a calm rounded field with a clear button, filtering as you type. */
+/** Library filter: the same field as [SearchField], filtering as you type. */
 @Composable
 internal fun OfflineSearchField(
     query: String,
@@ -103,11 +103,12 @@ internal fun OfflineSearchField(
     val focused by source.collectIsFocusedAsState()
     val focusChanged by rememberUpdatedState(onFocusChange)
     LaunchedEffect(focused) { focusChanged(focused) }
-    val edge by
+    // The same filled bar as [SearchField]: focus shows as a lighter fill and the cursor.
+    val fill by
         animateColorAsState(
-            if (focused) colors.onSurface.copy(alpha = 0.45f) else colors.onSurface.copy(alpha = 0f),
+            colors.onBackground.copy(alpha = if (focused) 0.14f else 0.10f),
             motion.fade(180),
-            label = "offline-search-edge",
+            label = "offline-search-fill",
         )
     BasicTextField(
         query,
@@ -123,13 +124,12 @@ internal fun OfflineSearchField(
             Row(
                 Modifier.fillMaxWidth()
                     .heightIn(min = 48.dp)
-                    .clip(MediaTokens.pill)
-                    .background(colors.surfaceContainer)
-                    .border(1.5.dp, edge, MediaTokens.pill)
-                    .padding(start = 16.dp, end = 4.dp),
+                    .clip(MediaTokens.fieldShape)
+                    .background(fill)
+                    .padding(start = 14.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                MediaIcon(Glyph.Search, Modifier.size(20.dp), colors.onSurfaceVariant)
+                MediaIcon(Glyph.Search, Modifier.size(MediaTokens.icon), colors.onSurfaceVariant)
                 Spacer(Modifier.width(12.dp))
                 Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                     if (query.isEmpty())
@@ -151,8 +151,7 @@ internal fun OfflineSearchField(
                         Glyph.Close,
                         "Clear search",
                         Modifier.testTag("offline-search-clear"),
-                        size = 40.dp,
-                        iconSize = 18.dp,
+                        iconSize = MediaTokens.iconSm,
                         tint = colors.onSurfaceVariant,
                     ) {
                         onQuery("")
@@ -247,10 +246,11 @@ internal fun OfflineSelectionActions(
             else ExitTransition.None,
     ) {
         Row(
-            Modifier.padding(horizontal = 16.dp)
+            // A bottom bar like the dock and mini player: same gutter, corners and elevation.
+            Modifier.padding(horizontal = MediaTokens.textInset)
                 .fillMaxWidth()
-                .shadow(16.dp, MediaTokens.dock, ambientColor = Color.Black, spotColor = Color.Black)
-                .clip(MediaTokens.dock)
+                .shadow(MediaTokens.floatingShadow, MediaTokens.miniPlayer, ambientColor = Color.Black, spotColor = Color.Black)
+                .clip(MediaTokens.miniPlayer)
                 .background(lerpSurface(colors.background, colors.surfaceContainerHigh))
                 .padding(6.dp)
                 .testTag("offline-selection-actions"),
@@ -361,17 +361,5 @@ internal fun SelectionMark(selected: Boolean, modifier: Modifier = Modifier) {
 /** Shown when a library search finds nothing. */
 @Composable
 internal fun OfflineNoMatches(query: String) {
-    Column(
-        Modifier.fillMaxWidth().padding(vertical = 32.dp, horizontal = 24.dp).testTag("offline-no-matches"),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        MediaIcon(Glyph.Search, Modifier.size(28.dp), MaterialTheme.colorScheme.onSurfaceVariant)
-        Text("Nothing matches “$query”", style = MaterialTheme.typography.titleMedium, color = LocalContentColor.current)
-        Text(
-            "Search looks at titles, artists, channels and quality.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
+    EmptyMediaState(Glyph.Search, "Nothing matches “$query”", "", Modifier.testTag("offline-no-matches"))
 }
