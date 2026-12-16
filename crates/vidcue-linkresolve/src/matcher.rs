@@ -13,6 +13,7 @@ use vidcue_core::{Media, MediaKind};
 
 pub const ACCEPT: f32 = 0.80;
 pub const LOW_CONFIDENCE: f32 = 0.65;
+const MIN_TITLE: f64 = 0.6;
 const RENDITION_PENALTY: f32 = 0.35;
 const SONG_BONUS: f32 = 0.05;
 
@@ -103,6 +104,10 @@ pub fn score(track: &TrackMeta, candidate: &Candidate) -> Option<f32> {
         }
     }
     let title_score = similarity(&title_core(&track.title), &title_core(title));
+    // Below this the result is another song, however well artist and length fit.
+    if title_score < MIN_TITLE {
+        return None;
+    }
 
     let credit = if candidate.artist.is_empty() {
         strip_channel(&candidate.channel)
@@ -182,14 +187,24 @@ pub fn query_key(track: &TrackMeta) -> String {
     )
 }
 
-/// Best-scoring candidate above the low-confidence threshold.
-pub fn best_match(track: &TrackMeta, candidates: &[Candidate]) -> Option<CachedMatch> {
+/// Best-scoring candidate above the low-confidence threshold among the first five that are
+/// not in `exclude` (videos that already failed to play).
+pub fn best_match(
+    track: &TrackMeta,
+    candidates: &[Candidate],
+    exclude: &[String],
+) -> Option<CachedMatch> {
     candidates
         .iter()
+        .filter(|c| !exclude.contains(&c.video_id))
         .take(5)
         .filter_map(|c| score(track, c).map(|s| (s, c)))
         .filter(|(s, _)| *s >= LOW_CONFIDENCE)
-        .max_by(|a, b| a.0.total_cmp(&b.0))
+        // The first of equal scores wins: search order is the catalog's own relevance.
+        .fold(None, |best: Option<(f32, &Candidate)>, item| match best {
+            Some(b) if b.0 >= item.0 => Some(b),
+            _ => Some(item),
+        })
         .map(|(score, c)| CachedMatch {
             video_id: c.video_id.clone(),
             score,
@@ -209,8 +224,22 @@ impl Resolver {
     /// Match one track to something playable. Call it for the current track and the next
     /// two queue entries only ([`crate::lazy_window`]); results are cached.
     pub async fn match_track(&self, guild: Option<u64>, track: &TrackMeta) -> Matched {
+        self.match_track_excluding(guild, track, &[]).await
+    }
+
+    /// [`Resolver::match_track`], skipping videos in `exclude` (ones that failed to play
+    /// here: blocked, removed, age-gated). A YouTube track whose own video is excluded is
+    /// searched for by title and artist like any other track. When YouTube has nothing
+    /// left, a SoundCloud upload of the full song is tried.
+    pub async fn match_track_excluding(
+        &self,
+        guild: Option<u64>,
+        track: &TrackMeta,
+        exclude: &[String],
+    ) -> Matched {
+        let allowed = |id: &str| !exclude.iter().any(|e| e == id);
         match track.source {
-            Source::Youtube => {
+            Source::Youtube if allowed(&track.source_id) => {
                 return Matched::Youtube {
                     video_id: track.source_id.clone(),
                     score: 1.0,
@@ -228,7 +257,9 @@ impl Resolver {
         // 0. Wrong-match fixes: this guild's first, then the global table.
         let key = override_key(track.source, &track.source_id);
         for scope in guild.map(Some).into_iter().chain([None]) {
-            if let Some(video_id) = self.cache.get_override(scope, &key).await {
+            if let Some(video_id) = self.cache.get_override(scope, &key).await
+                && allowed(&video_id)
+            {
                 return Matched::Youtube {
                     video_id,
                     score: 1.0,
@@ -240,17 +271,20 @@ impl Resolver {
             return Matched::Unresolved("the source gave no title".into());
         }
         let mut track = track.clone();
-        if track.isrc.is_none() && !track.artists.is_empty() {
+        if track.isrc.is_none() && !track.artists.is_empty() && track.source != Source::Youtube {
             track.isrc = self.deezer_isrc(&track).await;
         }
         // 1. isrc_map, then the query_map.
         if let Some(isrc) = &track.isrc
             && let Some(hit) = self.cache.get_isrc(isrc).await
+            && allowed(&hit.video_id)
         {
             return youtube(hit);
         }
         let query_key = query_key(&track);
-        if let Some(hit) = self.cache.get_query(&query_key).await {
+        if let Some(hit) = self.cache.get_query(&query_key).await
+            && allowed(&hit.video_id)
+        {
             return youtube(hit);
         }
         let mut errors = Vec::new();
@@ -258,13 +292,18 @@ impl Resolver {
         if let Some(isrc) = track.isrc.clone() {
             match self.search(false, &format!("\"{isrc}\"")).await {
                 Ok(found) => {
-                    if let Some(hit) = found.iter().take(3).find(|c| isrc_hit_accepted(&track, c)) {
+                    if let Some(hit) = found
+                        .iter()
+                        .filter(|c| allowed(&c.video_id))
+                        .take(3)
+                        .find(|c| isrc_hit_accepted(&track, c))
+                    {
                         let hit = CachedMatch {
                             video_id: hit.video_id.clone(),
                             score: 1.0,
                             low_confidence: false,
                         };
-                        self.cache.put_isrc(&isrc, &hit, ISRC_TTL).await;
+                        self.remember(&track, &query_key, &hit).await;
                         return youtube(hit);
                     }
                 }
@@ -278,12 +317,9 @@ impl Resolver {
         for music in [true, false] {
             match self.search(music, &query).await {
                 Ok(found) => {
-                    if let Some(hit) = best_match(&track, &found) {
+                    if let Some(hit) = best_match(&track, &found, exclude) {
                         if !hit.low_confidence {
-                            self.cache.put_query(&query_key, &hit, QUERY_TTL).await;
-                            if let Some(isrc) = &track.isrc {
-                                self.cache.put_isrc(isrc, &hit, ISRC_TTL).await;
-                            }
+                            self.remember(&track, &query_key, &hit).await;
                         }
                         return youtube(hit);
                     }
@@ -291,19 +327,28 @@ impl Resolver {
                 Err(error) => errors.push(error.to_string()),
             }
         }
+        // 5. A full-length SoundCloud upload.
+        if let Some(found) = self.soundcloud_match(&track, &query, exclude).await {
+            return found;
+        }
         let label = if track.artists.is_empty() {
             track.title.clone()
         } else {
             format!("{} – {}", track.artists.join(", "), track.title)
         };
         Matched::Unresolved(if errors.is_empty() {
-            format!("no confident YouTube match for “{label}”")
+            format!("no playable version of “{label}” was found")
         } else {
-            format!(
-                "could not search YouTube for “{label}”: {}",
-                errors.join("; ")
-            )
+            format!("could not search for “{label}”: {}", errors.join("; "))
         })
+    }
+
+    /// Store a confident match so the next play uses it at once.
+    async fn remember(&self, track: &TrackMeta, query_key: &str, hit: &CachedMatch) {
+        self.cache.put_query(query_key, hit, QUERY_TTL).await;
+        if let Some(isrc) = &track.isrc {
+            self.cache.put_isrc(isrc, hit, ISRC_TTL).await;
+        }
     }
 
     /// Forget cached matches after a failed playback or an unavailable video.
@@ -318,5 +363,80 @@ impl Resolver {
         self.limiter
             .run(Host::YoutubeSearch, || self.catalog.search(music, query))
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track(title: &str, artist: &str, seconds: u64) -> TrackMeta {
+        TrackMeta {
+            source: Source::Spotify,
+            source_id: "0000000000000000000001".into(),
+            title: title.into(),
+            artists: vec![artist.into()],
+            duration_ms: Some(seconds * 1000),
+            ..TrackMeta::default()
+        }
+    }
+
+    fn song(id: &str, title: &str, artist: &str, seconds: u64) -> Candidate {
+        Candidate {
+            video_id: id.into(),
+            title: title.into(),
+            artist: artist.into(),
+            duration_s: Some(seconds),
+            is_song: true,
+            ..Candidate::default()
+        }
+    }
+
+    #[test]
+    fn excluded_videos_are_skipped_for_the_next_best() {
+        let t = track("Sweater Weather", "The Neighbourhood", 240);
+        let found = [
+            song("fixture0001", "Sweater Weather", "The Neighbourhood", 240),
+            song("fixture0002", "Sweater Weather", "The Neighbourhood", 241),
+        ];
+        assert_eq!(best_match(&t, &found, &[]).unwrap().video_id, "fixture0001");
+        let skip = ["fixture0001".to_owned()];
+        assert_eq!(
+            best_match(&t, &found, &skip).unwrap().video_id,
+            "fixture0002"
+        );
+        let all = ["fixture0001".to_owned(), "fixture0002".to_owned()];
+        assert!(best_match(&t, &found, &all).is_none());
+    }
+
+    #[test]
+    fn wrong_length_and_wrong_song_are_rejected() {
+        let t = track("Sweater Weather", "The Neighbourhood", 240);
+        assert!(
+            best_match(
+                &t,
+                &[song(
+                    "fixture0003",
+                    "Sweater Weather",
+                    "The Neighbourhood",
+                    30
+                )],
+                &[]
+            )
+            .is_none()
+        );
+        assert!(
+            best_match(
+                &t,
+                &[song(
+                    "fixture0004",
+                    "Daddy Issues",
+                    "The Neighbourhood",
+                    240
+                )],
+                &[]
+            )
+            .is_none()
+        );
     }
 }

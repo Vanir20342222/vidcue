@@ -4,6 +4,7 @@
 //! guild player actor, the join watchdog and `dcbot soak-voice`. DC3 adds YouTube / YouTube
 //! Music playback, the persistent guild queue and the music command set.
 
+mod check;
 mod config;
 mod db;
 mod discord;
@@ -54,6 +55,8 @@ enum Command {
     CheckConfig,
     /// Live DAVE gate (plan DC2): repeat join, play a local file, leave; one JSON line per cycle.
     SoakVoice(soak::SoakArgs),
+    /// Import links like /play and check that every song plays here (match, stream, audio).
+    CheckSongs(check::CheckArgs),
 }
 
 #[tokio::main]
@@ -86,6 +89,7 @@ async fn main() -> anyhow::Result<()> {
             discord::register_once(&config, secrets.require_bot_token()?).await?;
         }
         Command::Serve => serve().await?,
+        Command::CheckSongs(args) => check::run(Config::from_env()?, args).await?,
         Command::SoakVoice(args) => {
             let config = Config::from_env()?;
             let secrets = Secrets::load()?;

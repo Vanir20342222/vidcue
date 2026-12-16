@@ -45,6 +45,18 @@ guild's DJ role (no role set: everyone; alone with the bot: DJ). Stage channels 
 YouTube streams are resolved in-process by yt-dlp-rs, with `DCBOT_YTDLP` (`--js-runtimes
 node`) as the fallback for extractor limitations; both use Node.js 22+ from `DCBOT_NODE`
 (default `node` on PATH), detected and never installed. A rate limit never falls back.
+With `DCBOT_YTDLP_FIRST=1`, external yt-dlp (with a PO token provider plugin) goes first and
+yt-dlp-rs is the fallback; `DCBOT_YOUTUBE_COOKIES` passes account cookies to it. Extractions
+are spaced at least 1.5 s apart, because bursts get a server IP flagged.
+
+When a video cannot be played here (sign-in wall, age gate, region, removed) or its stream
+keeps being refused, the bot plays another upload of the same song: search by ISRC, then
+YT Music and YouTube by artist and title, then a full-length SoundCloud upload. Failed videos
+are avoided for 12 hours and working matches are cached in the database.
+
+`dcbot check-songs <links…> [--limit 250] [--pace 3]` imports links like `/play` and runs
+every song through that same path, including ffmpeg producing audio; it exits non-zero when
+any song fails.
 Gateway intents: `GUILDS` and `GUILD_VOICE_STATES` (no privileged intents).
 
 ## Configuration

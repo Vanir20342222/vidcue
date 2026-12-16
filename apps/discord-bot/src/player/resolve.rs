@@ -26,6 +26,14 @@ const SLOTS: usize = 3;
 const NATIVE_TIMEOUT: Duration = Duration::from_secs(30);
 const EXTERNAL_TIMEOUT: Duration = Duration::from_secs(60);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+/// External yt-dlp may fall back to format 18 (360p MP4 with AAC): with a PO token it is
+/// the one web-client format YouTube still serves outside SABR.
+pub(crate) const EXTERNAL_SELECTOR: &str = "bestaudio[acodec^=opus]/bestaudio/18/best";
+/// Minimum gap between two YouTube extractions: bursts get the server IP flagged
+/// ("Sign in to confirm you're not a bot", HTTP 403 on every stream).
+const EXTRACT_GAP: Duration = Duration::from_millis(1500);
+/// Bytes the probe requests; a one-byte range can pass while real reads get 403.
+const PROBE_RANGE: &str = "bytes=0-16383";
 const MAX_TTL: Duration = Duration::from_secs(300);
 const FORWARDED_HEADERS: [&str; 5] = [
     "user-agent",
@@ -89,6 +97,9 @@ pub fn rate_limited(message: &str) -> bool {
 /// One divergence: `http error 410` is eligible here. vidcue-services' native probe retries
 /// other formats after a 403/404/410 inside the extractor; this resolver probes the chosen
 /// URL itself and reports "HTTP Error 410 from the stream host", which yt-dlp may still fix.
+///
+/// A second divergence: sign-in and age walls are eligible, because the bot's yt-dlp may run
+/// with account cookies and a PO token provider that get past them.
 pub fn fallback_eligible(message: &str) -> bool {
     if rate_limited(message) {
         return false;
@@ -114,6 +125,11 @@ pub fn fallback_eligible(message: &str) -> bool {
         "native preview of fragmented",
         "needs explicit yt-dlp fallback",
         "native extractor did not supply",
+        "requires sign-in",
+        "sign in to confirm",
+        "confirm your age",
+        "age-restricted",
+        "login required",
     ]
     .iter()
     .any(|s| message.contains(s))
@@ -352,6 +368,11 @@ pub struct Resolver {
     cache: Mutex<HashMap<String, (Stream, Instant)>>,
     probe: reqwest::Client,
     native_timeout: Duration,
+    /// YouTube account cookies (Netscape format) for external yt-dlp.
+    cookies: Option<PathBuf>,
+    /// External yt-dlp (PO tokens, cookies) first, the native extractor as fallback.
+    external_first: bool,
+    last_extract: tokio::sync::Mutex<Option<Instant>>,
 }
 
 impl Resolver {
@@ -375,7 +396,29 @@ impl Resolver {
             cache: Mutex::new(HashMap::new()),
             probe,
             native_timeout: NATIVE_TIMEOUT,
+            cookies: None,
+            external_first: false,
+            last_extract: tokio::sync::Mutex::new(None),
         })
+    }
+
+    /// Account cookies for external yt-dlp, and whether it goes first.
+    pub fn with_youtube(mut self, cookies: Option<PathBuf>, external_first: bool) -> Self {
+        self.cookies = cookies;
+        self.external_first = external_first;
+        self
+    }
+
+    /// Waits until [`EXTRACT_GAP`] has passed since the previous extraction.
+    async fn pace(&self) {
+        let mut last = self.last_extract.lock().await;
+        if let Some(at) = *last {
+            let wait = EXTRACT_GAP.saturating_sub(at.elapsed());
+            if !wait.is_zero() {
+                tokio::time::sleep(wait).await;
+            }
+        }
+        *last = Some(Instant::now());
     }
 
     /// Skips Node detection (tests, or a host known to lack Node).
@@ -425,6 +468,33 @@ impl Resolver {
             .map_err(|_| ResolveError::Failed("resolver closed".into()))?;
         let url = format!("https://www.youtube.com/watch?v={video_id}");
         let node = self.node().await;
+        if self.external_first {
+            self.pace().await;
+            let stream = match self.external(&url, node.as_deref()).await {
+                Ok(stream) => stream,
+                Err(message) if rate_limited(&message) => return Err(ResolveError::RateLimited),
+                Err(message) => {
+                    tracing::info!(
+                        video_id,
+                        "yt-dlp failed, trying the native extractor: {}",
+                        sanitize(&message)
+                    );
+                    self.pace().await;
+                    self.native(&url, music, node.clone())
+                        .await
+                        .map_err(|native| {
+                            if rate_limited(&native) {
+                                ResolveError::RateLimited
+                            } else {
+                                ResolveError::Failed(sanitize(&message))
+                            }
+                        })?
+                }
+            };
+            self.remember(key, &stream);
+            return Ok(stream);
+        }
+        self.pace().await;
         let stream = match self.native(&url, music, node.clone()).await {
             Ok(stream) => stream,
             Err(message) if rate_limited(&message) => return Err(ResolveError::RateLimited),
@@ -520,7 +590,7 @@ impl Resolver {
         if stream.live {
             return Ok(());
         }
-        let mut request = self.probe.get(&stream.url).header("Range", "bytes=0-0");
+        let mut request = self.probe.get(&stream.url).header("Range", PROBE_RANGE);
         for (name, value) in &stream.headers {
             request = request.header(name.as_str(), value.as_str());
         }
@@ -541,7 +611,10 @@ impl Resolver {
 
     async fn external(&self, url: &str, node: Option<&Path>) -> Result<Stream, String> {
         let mut cmd = tokio::process::Command::new(&self.ytdlp);
-        cmd.args(ytdlp_args(url, AUDIO_SELECTOR, node))
+        if let Some(cookies) = &self.cookies {
+            cmd.arg("--cookies").arg(cookies);
+        }
+        cmd.args(ytdlp_args(url, EXTERNAL_SELECTOR, node))
             .stdin(std::process::Stdio::null())
             .kill_on_drop(true);
         let output = match tokio::time::timeout(EXTERNAL_TIMEOUT, cmd.output()).await {

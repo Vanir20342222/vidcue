@@ -24,6 +24,9 @@ struct FakeSources {
     live: Mutex<HashSet<String>>,
     /// When set, `related` waits for a notification before answering.
     hold_related: Mutex<Option<Arc<tokio::sync::Notify>>>,
+    /// Whether `avoid` offers another upload, and the ids it was asked to avoid.
+    can_switch: std::sync::atomic::AtomicBool,
+    avoided: Mutex<Vec<String>>,
 }
 
 fn spec(id: &str) -> SourceSpec {
@@ -43,8 +46,8 @@ fn vid(short: &str) -> String {
 
 #[async_trait]
 impl Sources for FakeSources {
-    async fn playable(&self, source: &SourceRef, fresh: bool) -> Result<Playable, LoadError> {
-        let id = source.video_id().unwrap().to_owned();
+    async fn playable(&self, entry: &Entry, fresh: bool) -> Result<Playable, LoadError> {
+        let id = entry.source.video_id().unwrap().to_owned();
         self.calls.lock().unwrap().push((id.clone(), fresh));
         if let Some(err) = self
             .failures
@@ -78,6 +81,13 @@ impl Sources for FakeSources {
 
     async fn segments(&self, _: &str, _: &[String]) -> Vec<Segment> {
         self.segments.lock().unwrap().clone()
+    }
+
+    fn avoid(&self, entry: &Entry) -> bool {
+        if let Some(id) = entry.source.video_id() {
+            self.avoided.lock().unwrap().push(id.to_owned());
+        }
+        self.can_switch.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -285,6 +295,39 @@ async fn a_failing_stream_is_re_resolved_at_its_position_then_skipped() {
         said.iter()
             .any(|t| t.contains("Song a") && t.contains("kept failing")),
         "{said:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_that_keeps_failing_switches_upload_once_before_skipping() {
+    let h = Harness::new(0, None).await;
+    h.sources
+        .can_switch
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let player = h.players.get(GUILD);
+    player.join(VOICE).await.unwrap();
+    player
+        .enqueue(songs(&["a", "b"], ALICE), Position::End, false)
+        .await
+        .unwrap();
+    playing(&player, "Song a").await;
+    for _ in 0..=MAX_RETRIES {
+        h.fail(None);
+        playing(&player, "Song a").await;
+    }
+    // Retries used up: the upload is avoided and the song loads again (another upload).
+    assert_eq!(*h.sources.avoided.lock().unwrap(), [vid("a")]);
+    for _ in 0..MAX_RETRIES {
+        h.fail(None);
+        playing(&player, "Song a").await;
+    }
+    // The other upload fails as often: now it is skipped.
+    h.fail(None);
+    playing(&player, "Song b").await;
+    assert_eq!(
+        h.sources.avoided.lock().unwrap().len(),
+        1,
+        "switched only once"
     );
 }
 
