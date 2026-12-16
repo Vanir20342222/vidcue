@@ -139,20 +139,29 @@ async fn serve() -> anyhow::Result<()> {
     let store = db::Store::spawn(conn)?;
 
     let health = Arc::new(Health::default());
-    let web_state = web::WebState {
-        health: health.clone(),
-        trusted_proxies: config.trusted_proxies.clone().into(),
-        hsts: config.public_url.scheme() == "https",
-    };
+    let link = web::access::LinkCell::default();
+    let oauth = web::auth::OAuth::discord(
+        config.discord_client_id,
+        secrets.oauth_client_secret.clone(),
+        &config.public_url,
+    )?;
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    let web_state = web::WebState::new(
+        health.clone(),
+        stop_rx.clone(),
+        config.clone(),
+        store.clone(),
+        link.clone(),
+        oauth,
+    );
     // Bind before spawning: a taken or invalid address fails startup (and systemd restarts us).
     let listener = web::bind(config.bind).await?;
-    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
-    let mut web_stop = stop_rx.clone();
+    let mut web_stop = stop_rx;
     let mut web_task = tokio::spawn(web::serve(listener, web_state, async move {
         let _ = web_stop.wait_for(|stop| *stop).await;
     }));
 
-    let mut client = discord::client(config.clone(), health.clone(), &token, store).await?;
+    let mut client = discord::client(config.clone(), health.clone(), &token, store, link).await?;
     let shards = client.shard_manager.clone();
     let mut discord_task = tokio::spawn(async move { client.start().await });
 
@@ -192,7 +201,6 @@ async fn serve() -> anyhow::Result<()> {
             }
         }
     }
-    drop(stop_rx);
     outcome
 }
 

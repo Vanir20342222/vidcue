@@ -14,11 +14,12 @@ use super::ratelimit::SLOW_DOWN;
 use super::views;
 use super::voice::{Refusal, check_listener, play_target};
 use super::{Context, Data, Error};
+use crate::config::Config;
 use crate::db::settings::GuildSettings;
 use crate::library;
 use crate::player::links::{Linked, classify};
 use crate::player::queue::{AddedVia, ClearScope, Entry, LoopMode, Position, SourceRef};
-use crate::player::sources::SearchSource;
+use crate::player::sources::{Catalog, SearchSource};
 use crate::player::{Op, PlayerHandle, timeparse};
 
 /// Longest playlist expansion.
@@ -225,7 +226,7 @@ async fn run_op(ctx: Context<'_>, need: Need, op: Op) -> Result<(), Error> {
     }
 }
 
-fn library_entry(name: &str, requester: u64) -> Entry {
+pub fn library_entry(name: &str, requester: u64) -> Entry {
     let title = std::path::Path::new(name)
         .file_stem()
         .map_or_else(|| name.to_owned(), |s| s.to_string_lossy().into_owned());
@@ -250,12 +251,23 @@ pub async fn resolve_query(
     source: SearchSource,
     requester: u64,
 ) -> Result<Vec<Entry>, String> {
+    resolve_query_with(&data.config, &data.catalog, query, source, requester).await
+}
+
+/// [`resolve_query`] without the Discord command data (the dashboard uses it too).
+pub async fn resolve_query_with(
+    config: &Config,
+    catalog: &Catalog,
+    query: &str,
+    source: SearchSource,
+    requester: u64,
+) -> Result<Vec<Entry>, String> {
     let query = query.trim();
     if let Some(name) = query.strip_prefix(LIBRARY_PREFIX).or(match source {
         SearchSource::Library => Some(query),
         _ => None,
     }) {
-        let (root, owned) = (data.config.global_library(), name.to_owned());
+        let (root, owned) = (config.global_library(), name.to_owned());
         tokio::task::spawn_blocking(move || library::resolve(&root, &owned))
             .await
             .map_err(|_| "Library lookup failed.".to_owned())?
@@ -265,7 +277,7 @@ pub async fn resolve_query(
     let timeout = |secs| Duration::from_secs(secs);
     let mut entries = match classify(query) {
         Some(Linked::Video { id, music }) => {
-            let found = tokio::time::timeout(timeout(10), data.catalog.details(&id, music))
+            let found = tokio::time::timeout(timeout(10), catalog.details(&id, music))
                 .await
                 .ok()
                 .and_then(Result::ok)
@@ -286,7 +298,7 @@ pub async fn resolve_query(
         }
         Some(Linked::Collection { id, music }) => tokio::time::timeout(
             timeout(30),
-            data.catalog.collection(&id, music, COLLECTION_LIMIT),
+            catalog.collection(&id, music, COLLECTION_LIMIT),
         )
         .await
         .map_err(|_| "That playlist took too long to load.".to_owned())?
@@ -297,7 +309,7 @@ pub async fn resolve_query(
         None if query.starts_with("http://") || query.starts_with("https://") => {
             return Err("Only YouTube and YouTube Music links play for now.".into());
         }
-        None => tokio::time::timeout(timeout(15), data.catalog.search(query, source, None, 1))
+        None => tokio::time::timeout(timeout(15), catalog.search(query, source, None, 1))
             .await
             .map_err(|_| "The search took too long.".to_owned())?
             .map_err(|err| {

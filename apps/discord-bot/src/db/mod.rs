@@ -5,6 +5,7 @@ mod migrate;
 pub mod queue;
 pub mod settings;
 mod store;
+pub mod web;
 
 use std::path::Path;
 

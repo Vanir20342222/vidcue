@@ -1,32 +1,84 @@
-//! HTTP side of dcbot (axum). DC1 serves only `/healthz` and a placeholder page; the
-//! dashboard (OAuth, guild pages, SSE) arrives in DC8.
+//! HTTP side of dcbot (axum): `/healthz` and the dashboard (Discord login, live player,
+//! search, queue, uploads and settings for each allowlisted guild).
 
+// Handlers return `axum::response::Response` as their error type: it is the response the
+// client gets, and boxing it would only add noise to every handler.
+pub mod access;
+#[allow(clippy::result_large_err)]
+pub mod api;
+pub mod auth;
 pub mod client_ip;
+pub mod page;
+#[allow(clippy::result_large_err)]
+pub mod upload;
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use axum::Json;
 use axum::Router;
+use axum::extract::DefaultBodyLimit;
 use axum::extract::State;
 use axum::http::{HeaderName, HeaderValue, header};
-use axum::response::{Html, IntoResponse};
-use axum::routing::get;
+use axum::response::IntoResponse;
+use axum::routing::{get, post};
 use serde_json::json;
 use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::trace::TraceLayer;
 
+use crate::config::Config;
+use crate::db::Store;
+use crate::discord::ratelimit::SearchLimiter;
 use crate::state::Health;
 
+/// Artwork comes from YouTube's and Google's image hosts and Discord's CDN; nothing else
+/// loads from outside.
 pub const CSP: &str = "default-src 'self'; base-uri 'none'; form-action 'self'; \
-                       object-src 'none'; frame-ancestors 'none'";
+                       object-src 'none'; frame-ancestors 'none'; \
+                       img-src 'self' data: https://i.ytimg.com https://*.googleusercontent.com \
+                       https://*.ggpht.com https://cdn.discordapp.com";
 
 #[derive(Clone)]
 pub struct WebState {
     pub health: Arc<Health>,
+    pub shutdown: tokio::sync::watch::Receiver<bool>,
     pub trusted_proxies: Arc<[IpAddr]>,
     /// Send HSTS (only when the public URL is https).
     pub hsts: bool,
+    pub config: Arc<Config>,
+    pub store: Store,
+    /// Filled by the Discord side once the gateway is ready.
+    pub link: access::LinkCell,
+    pub oauth: Arc<auth::OAuth>,
+    pub members: Arc<access::Members>,
+    pub limiter: Arc<SearchLimiter>,
+    /// `scheme://host[:port]` of the public URL, for Origin checks.
+    pub origin: Arc<str>,
+}
+
+impl WebState {
+    pub fn new(
+        health: Arc<Health>,
+        shutdown: tokio::sync::watch::Receiver<bool>,
+        config: Arc<Config>,
+        store: Store,
+        link: access::LinkCell,
+        oauth: auth::OAuth,
+    ) -> Self {
+        Self {
+            health,
+            shutdown,
+            trusted_proxies: config.trusted_proxies.clone().into(),
+            hsts: config.public_url.scheme() == "https",
+            origin: config.public_url.origin().ascii_serialization().into(),
+            config,
+            store,
+            link,
+            oauth: Arc::new(oauth),
+            members: Arc::default(),
+            limiter: Arc::default(),
+        }
+    }
 }
 
 pub fn router(state: WebState) -> Router {
@@ -42,14 +94,48 @@ pub fn router(state: WebState) -> Router {
     ];
     let hsts = state.hsts;
     let mut router = Router::new()
-        .route("/", get(index))
+        .route("/", get(page::shell))
+        .route("/g/{guild}", get(page::shell))
+        .route("/g/{guild}/{tab}", get(page::shell))
+        .route("/static/app.js", get(page::app_js))
+        .route("/static/app.css", get(page::app_css))
+        .route("/static/icon.svg", get(page::icon))
+        .route("/login", get(auth::login))
+        .route("/auth/callback", get(auth::callback))
+        .route("/logout", post(auth::logout))
+        .route("/api/me", get(api::me))
+        .route("/api/g/{guild}/state", get(api::state))
+        .route(
+            "/api/g/{guild}/events",
+            get(api::events).layer(SetResponseHeaderLayer::overriding(
+                HeaderName::from_static("x-accel-buffering"),
+                HeaderValue::from_static("no"),
+            )),
+        )
+        .route("/api/g/{guild}/op", post(api::op))
+        .route("/api/g/{guild}/search", get(api::search))
+        .route("/api/g/{guild}/enqueue", post(api::enqueue))
+        .route("/api/g/{guild}/library", get(api::library))
+        .route(
+            "/api/g/{guild}/upload",
+            post(upload::upload).layer(DefaultBodyLimit::max(
+                upload::MAX_BYTES as usize + 64 * 1024,
+            )),
+        )
+        .route(
+            "/api/g/{guild}/settings",
+            get(api::get_settings).post(api::put_settings),
+        )
         .route("/healthz", get(healthz))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             client_ip::layer,
         ))
         .with_state(state)
-        .layer(TraceLayer::new_for_http());
+        // OAuth callback query parameters can contain authorization codes.
+        .layer(TraceLayer::new_for_http().make_span_with(|request: &axum::extract::Request| {
+            tracing::debug_span!("request", method = %request.method(), path = request.uri().path())
+        }));
     for (name, value) in headers {
         router = router.layer(SetResponseHeaderLayer::overriding(
             name,
@@ -77,15 +163,6 @@ async fn healthz(State(state): State<WebState>) -> impl IntoResponse {
     (
         [(header::CACHE_CONTROL, "no-store")],
         Json(json!({ "ok": true, "voice": voice, "golive": "down" })),
-    )
-}
-
-async fn index() -> Html<&'static str> {
-    Html(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
-         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
-         <title>dcbot</title></head><body><main><h1>dcbot</h1>\
-         <p>The dashboard is not available yet.</p></main></body></html>",
     )
 }
 

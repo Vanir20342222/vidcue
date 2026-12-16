@@ -1,15 +1,13 @@
 # vidcue-discord-bot (`dcbot`)
 
 A Discord bot for a few private servers, with a web dashboard served from the same
-process. It plays YouTube, YouTube Music, radio and library audio in voice channels.
-Plan, decisions and milestones: [docs/discord-bot/PLAN.md](../../docs/discord-bot/PLAN.md)
-(track `DC0`–`DC9`).
+process. It plays YouTube, YouTube Music and library audio in voice channels.
 
-**Status: DC3 YouTube playback (fixture/unit verified; live checks pending).** Configuration,
-the SQLite schema, `/ping`, `/dashboard`, `GET /healthz`, DAVE voice through songbird 0.6.1
-(join watchdog, `dcbot soak-voice`), YouTube / YouTube Music playback with a persistent guild
-queue, the music commands and the now-playing controls work offline. Radio, uploads, link
-import, video and the dashboard UI are later milestones.
+**Status (DC8).** The web dashboard uses the same guild player and queue as the
+Discord slash commands. Open it with `/dashboard` or visit the configured public URL.
+Sign in with Discord to view your allowlisted servers. The dashboard offers live
+playback and queue controls, search, library browsing, audio uploads for DJs and
+guild settings for managers. Video playback is outside the current scope.
 
 ## Build
 
@@ -82,8 +80,9 @@ and restarts it. It does not start the service until both Discord credentials ex
 Then put the proxy host in front of the web port and point an uptime monitor at
 `https://dcbot.example.org/healthz`, which returns `{"ok":true,"voice":…,"golive":…}`.
 
-## Terms of service note
+## Dashboard sign-in
 
-The optional Go Live video sidecar (DC6) streams with a separate Discord *user* account.
-Automating a user account breaks Discord's Terms of Service and can get that account banned.
-It is opt-in, never used for music, and the bot runs without it.
+Add `<DCBOT_PUBLIC_URL>/auth/callback` to the application's OAuth2 redirects in the
+Discord Developer Portal and install the OAuth client secret listed above. The
+dashboard requests the `identify` scope and checks guild membership and roles
+through the bot. It uses secure cookies and requires HTTPS.

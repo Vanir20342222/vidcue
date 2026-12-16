@@ -371,8 +371,12 @@ impl<B: AudioBackend> Actor<B> {
                 let _ = reply.send(self.vote(user, is_dj, &listeners).await);
                 self.persist();
             }
-            Command::QueuePage { page, reply } => {
-                let _ = reply.send(self.queue_view(page));
+            Command::QueuePage {
+                page,
+                page_size,
+                reply,
+            } => {
+                let _ = reply.send(self.queue_view(page, page_size));
             }
             Command::Restore { channel, reply } => {
                 let _ = reply.send(self.restore(channel).await);
@@ -761,15 +765,9 @@ impl<B: AudioBackend> Actor<B> {
             self.announce("Autoplay found nothing new; the queue is empty.");
             return;
         }
-        let max = self.settings.max_queue_len;
-        if self
-            .queue
-            .add(fresh, Position::End, usize::MAX, max)
-            .is_ok()
-        {
-            self.next_item(false).await;
-            self.persist();
-        }
+        self.queue.add(fresh, Position::End);
+        self.next_item(false).await;
+        self.persist();
     }
 
     async fn enqueue(
@@ -789,15 +787,7 @@ impl<B: AudioBackend> Actor<B> {
             entries.shuffle(&mut rand::thread_rng());
         }
         let count = entries.len();
-        let index = self
-            .queue
-            .add(
-                entries,
-                position,
-                self.settings.max_user_queue,
-                self.settings.max_queue_len,
-            )
-            .map_err(|e| e.to_string())?;
+        let index = self.queue.add(entries, position);
         let what = if count == 1 {
             bold(&first)
         } else {
@@ -1095,9 +1085,9 @@ impl<B: AudioBackend> Actor<B> {
         Ok((decision, text))
     }
 
-    fn queue_view(&self, page: usize) -> QueueView {
+    fn queue_view(&self, page: usize, page_size: usize) -> QueueView {
         let total = self.queue.upcoming.len();
-        let pages = total.div_ceil(QUEUE_PAGE).max(1);
+        let pages = total.div_ceil(page_size).max(1);
         let page = page.min(pages - 1);
         QueueView {
             now: self.queue.current.clone(),
@@ -1106,8 +1096,8 @@ impl<B: AudioBackend> Actor<B> {
                 .upcoming
                 .iter()
                 .enumerate()
-                .skip(page * QUEUE_PAGE)
-                .take(QUEUE_PAGE)
+                .skip(page * page_size)
+                .take(page_size)
                 .map(|(i, e)| (i + 1, e.clone()))
                 .collect(),
             total,

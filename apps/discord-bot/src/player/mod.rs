@@ -192,6 +192,7 @@ enum Command {
     },
     QueuePage {
         page: usize,
+        page_size: usize,
         reply: oneshot::Sender<QueueView>,
     },
     Restore {
@@ -328,7 +329,20 @@ impl PlayerHandle {
     }
 
     pub async fn queue_page(&self, page: usize) -> Reply<QueueView> {
-        self.ask(|reply| Command::QueuePage { page, reply }).await
+        self.queue_page_with_size(page, QUEUE_PAGE).await
+    }
+
+    pub(crate) async fn queue_page_with_size(
+        &self,
+        page: usize,
+        page_size: usize,
+    ) -> Reply<QueueView> {
+        self.ask(|reply| Command::QueuePage {
+            page,
+            page_size,
+            reply,
+        })
+        .await
     }
 
     /// Rejoins `channel` and resumes the saved queue at the saved position.

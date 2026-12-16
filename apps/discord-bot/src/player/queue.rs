@@ -150,21 +150,12 @@ pub enum ClearScope {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum QueueError {
-    /// The per-user cap: how many the user may still add.
-    UserCap {
-        cap: usize,
-    },
-    Full {
-        cap: usize,
-    },
     BadIndex,
 }
 
 impl std::fmt::Display for QueueError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::UserCap { cap } => write!(f, "You can have at most {cap} songs in the queue."),
-            Self::Full { cap } => write!(f, "The queue is full ({cap} songs)."),
             Self::BadIndex => f.write_str("There is no song at that position."),
         }
     }
@@ -180,29 +171,9 @@ pub struct GuildQueue {
 }
 
 impl GuildQueue {
-    /// Adds `entries` (all by one requester) at `position`, refusing the whole batch beyond
-    /// `user_cap` or `max_len`. Returns the 1-based index of the first added entry.
-    pub fn add(
-        &mut self,
-        entries: Vec<Entry>,
-        position: Position,
-        user_cap: usize,
-        max_len: usize,
-    ) -> Result<usize, QueueError> {
-        if self.upcoming.len() + entries.len() > max_len {
-            return Err(QueueError::Full { cap: max_len });
-        }
-        if let Some(user) = entries.first().and_then(|e| e.requester) {
-            let mine = self
-                .upcoming
-                .iter()
-                .filter(|e| e.requester == Some(user))
-                .count();
-            if mine + entries.len() > user_cap {
-                return Err(QueueError::UserCap { cap: user_cap });
-            }
-        }
-        Ok(match position {
+    /// Adds entries at the requested position and returns the first entry's 1-based index.
+    pub fn add(&mut self, entries: Vec<Entry>, position: Position) -> usize {
+        match position {
             Position::End => {
                 let at = self.upcoming.len() + 1;
                 self.upcoming.extend(entries);
@@ -214,7 +185,7 @@ impl GuildQueue {
                 }
                 1
             }
-        })
+        }
     }
 
     fn remember(&mut self, entry: Entry) {
@@ -371,35 +342,21 @@ mod tests {
     fn queue(ids: &[&str]) -> GuildQueue {
         let mut q = GuildQueue::default();
         let entries = ids.iter().map(|id| test_entry(id, Some(ALICE))).collect();
-        q.add(entries, Position::End, 50, 500).unwrap();
+        q.add(entries, Position::End);
         q
     }
 
     #[test]
-    fn add_positions_and_caps() {
+    fn add_positions_and_large_batches() {
         let mut q = queue(&["a", "b"]);
-        assert_eq!(
-            q.add(vec![test_entry("c", Some(BOB))], Position::End, 50, 500),
-            Ok(3)
-        );
-        assert_eq!(
-            q.add(vec![test_entry("d", Some(BOB))], Position::Next, 50, 500),
-            Ok(1)
-        );
+        assert_eq!(q.add(vec![test_entry("c", Some(BOB))], Position::End), 3);
+        assert_eq!(q.add(vec![test_entry("d", Some(BOB))], Position::Next), 1);
         assert_eq!(titles(&q), ["Song d", "Song a", "Song b", "Song c"]);
-        assert_eq!(
-            q.add(vec![test_entry("e", Some(ALICE))], Position::End, 2, 500),
-            Err(QueueError::UserCap { cap: 2 })
-        );
-        assert_eq!(
-            q.add(vec![test_entry("e", None)], Position::End, 2, 4),
-            Err(QueueError::Full { cap: 4 })
-        );
-        // Autoplay entries (no requester) are not capped per user.
-        assert!(
-            q.add(vec![test_entry("e", None)], Position::End, 0, 500)
-                .is_ok()
-        );
+
+        let batch = vec![test_entry("e", Some(ALICE)); 501];
+        assert_eq!(q.add(batch, Position::End), 5);
+        assert_eq!(q.upcoming.len(), 505);
+        assert_eq!(q.upcoming.back().unwrap().requester, Some(ALICE));
     }
 
     #[test]
@@ -443,8 +400,7 @@ mod tests {
         assert_eq!(q.previous().unwrap().title, "Song a");
         assert_eq!(titles(&q), ["Song c", "Song d"]);
 
-        q.add(vec![test_entry("x", Some(BOB))], Position::End, 50, 500)
-            .unwrap();
+        q.add(vec![test_entry("x", Some(BOB))], Position::End);
         q.move_entry(3, 1).unwrap();
         assert_eq!(titles(&q), ["Song x", "Song c", "Song d"]);
         assert!(q.move_entry(0, 1).is_err() && q.move_entry(1, 4).is_err());
@@ -455,8 +411,7 @@ mod tests {
         assert_eq!(titles(&q), ["Song d"]);
         assert_eq!(q.clear(ClearScope::Upcoming), 1);
         assert!(q.current.is_some());
-        q.add(vec![test_entry("y", None)], Position::End, 50, 500)
-            .unwrap();
+        q.add(vec![test_entry("y", None)], Position::End);
         assert_eq!(q.clear(ClearScope::All), 2);
         assert!(q.current.is_none());
     }
