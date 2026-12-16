@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
@@ -199,6 +200,14 @@ internal fun FocusedPlayer(
     // Date, likes and subscribers arrive after the video starts (see loadWatchDetails).
     LaunchedEffect(mediaUrl, player.video) { if (player.video) vm.loadWatchDetails(player.media) }
     val watchDetails by vm.watchDetails.collectAsState()
+    // Up next or the video's comments under it. Comments load only once their pane is chosen,
+    // so watching makes no extra request; each video starts on Up next.
+    var pane by rememberSaveable(mediaUrl) { mutableStateOf(WatchPane.UpNext) }
+    val comments by vm.comments.collectAsState()
+    LaunchedEffect(mediaUrl) { vm.clearComments(mediaUrl) }
+    LaunchedEffect(pane, mediaUrl, player.video) {
+        if (player.video && pane == WatchPane.Comments) vm.loadComments(player.media)
+    }
     val threshold = with(LocalDensity.current) { 72.dp.toPx() }
     val motion = LocalMotion.current
     val panelDrag = LocalPanelDrag.current
@@ -288,6 +297,8 @@ internal fun FocusedPlayer(
             minOf(maxWidth * (9f / 16f), (maxHeight - 60.dp).coerceAtLeast(1.dp))
         // Details may open their description; Up next always keeps some room.
         val portraitDetailsMax = ((maxHeight - portraitVideoHeight) * 0.68f).coerceAtLeast(120.dp)
+        // Beside a wide video, details take at most half the height; Up next or Comments the rest.
+        val landscapeDetailsMax = maxHeight * 0.5f
         @Composable
         fun Controls(modifier: Modifier) {
             val preparing = player.preparing
@@ -674,30 +685,72 @@ internal fun FocusedPlayer(
         if (player.video) {
             // Watch page: edge-to-edge 16:9 video (capped so details stay usable in
             // short windows), details directly beneath, then the real queue.
+            // Up next | Comments, then the chosen list. The chips replace Up next's own title;
+            // Edit queue sits at their end while there is a queue to edit.
+            @Composable
+            fun Panes(modifier: Modifier) {
+                Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    WatchPaneSwitch(
+                        pane,
+                        { pane = it },
+                        trailing =
+                            if (pane == WatchPane.UpNext && queue.isNotEmpty()) {
+                                { Pill("Edit queue", style = PillStyle.Quiet, onClick = onQueue) }
+                            } else null,
+                    )
+                    if (pane == WatchPane.UpNext)
+                        UpNext(
+                            queue,
+                            upNext,
+                            mediaUrl,
+                            player.value.optBoolean("shuffle"),
+                            config.optBoolean("thumbnails", true),
+                            mobile.optBoolean("show_channel", true),
+                            Modifier.weight(1f),
+                            onQueue,
+                            showHeader = false,
+                            onRemove = { index, media -> vm.removeQueue(index, media) },
+                            onPlayNext = { vm.playNext(it) },
+                            onEnqueue = { vm.enqueue(it) },
+                            onBrowse = animatedMinimize,
+                            play = vm::playUpNext,
+                        )
+                    else
+                        CommentsList(
+                            comments.takeIf { it.url == mediaUrl.orEmpty() } ?: CommentsState(loading = true),
+                            config.optBoolean("thumbnails", true),
+                            Modifier.weight(1f),
+                            durationSeconds = player.media?.optDouble("duration", 0.0)?.takeUnless { it.isNaN() } ?: 0.0,
+                            onMore = vm::moreComments,
+                            onRetry = { vm.loadComments(player.media, retry = true) },
+                            openLink = { target ->
+                                when (target) {
+                                    is DescriptionTarget.Time -> vm.command("seek", "seconds" to target.seconds)
+                                    is DescriptionTarget.Channel -> vm.openChannel(target.id, music = false)
+                                    is DescriptionTarget.Hashtag -> vm.searchVideos(target.tag)
+                                    is DescriptionTarget.Link ->
+                                        if (SharedLinks.playable(target.url)) vm.search(target.url)
+                                        else openExternalLink(context, target.url)
+                                }
+                            },
+                        )
+                }
+            }
             if (landscape) {
+                // Wide windows: details over the lists beside the video, details capped so the
+                // lists always keep room.
                 Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
                     Art(Modifier.weight(2f).fillMaxHeight())
-                    Controls(Modifier.weight(1f).fillMaxHeight())
+                    Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Controls(Modifier.fillMaxWidth().heightIn(max = landscapeDetailsMax))
+                        Panes(Modifier.fillMaxWidth().weight(1f))
+                    }
                 }
             } else {
                 Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Art(Modifier.fillMaxWidth().height(portraitVideoHeight))
                     Controls(Modifier.fillMaxWidth().heightIn(max = portraitDetailsMax))
-                    UpNext(
-                        queue,
-                        upNext,
-                        mediaUrl,
-                        player.value.optBoolean("shuffle"),
-                        config.optBoolean("thumbnails", true),
-                        mobile.optBoolean("show_channel", true),
-                        Modifier.weight(1f),
-                        onQueue,
-                        onRemove = { index, media -> vm.removeQueue(index, media) },
-                        onPlayNext = { vm.playNext(it) },
-                        onEnqueue = { vm.enqueue(it) },
-                        onBrowse = animatedMinimize,
-                        play = vm::playUpNext,
-                    )
+                    Panes(Modifier.fillMaxWidth().weight(1f))
                 }
             }
         } else if (landscape)

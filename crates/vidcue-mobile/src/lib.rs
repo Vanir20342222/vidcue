@@ -915,6 +915,37 @@ impl Engine {
                     .clone();
                 browser.watch_details(&id).await
             }
+            "comments" => {
+                // One page of the playing video's comments: the first from `media` (optionally
+                // with the `comments_token` watch_details returned), later ones from a page's
+                // `continuation` alone.
+                let id = match r.get("media").filter(|m| !m.is_null()) {
+                    Some(media) => {
+                        let media: Media = serde_json::from_value(media.clone())?;
+                        Some(
+                            vidcue_providers::music_lyrics::video_id(&media.id, &media.url)
+                                .context("Comments are only available for YouTube videos")?,
+                        )
+                    }
+                    None => None,
+                };
+                let token = r["continuation"].as_str().filter(|t| !t.is_empty());
+                ensure!(
+                    id.is_some() || token.is_some(),
+                    "Missing video or comments continuation"
+                );
+                let browser = self
+                    .browser
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                let page = browser.comments(id.as_deref(), token).await?;
+                ensure!(
+                    page.to_string().len() <= 4 * 1024 * 1024,
+                    "Comments response exceeds memory budget"
+                );
+                Ok(page)
+            }
             "lyrics" => {
                 let media: Media = serde_json::from_value(r["media"].clone())?;
                 let proxy = self
@@ -1765,6 +1796,28 @@ mod format_tests {
         for quality in ["0", "-1", "65536", "720]+best", ""] {
             assert!(mobile_format(false, quality).is_err());
         }
+    }
+
+    #[tokio::test]
+    async fn comments_need_a_youtube_video_or_a_continuation_before_any_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::new(&dir.path().join("files"), &dir.path().join("cache")).unwrap();
+        let missing = engine.request(json!({"op":"comments"})).await.unwrap_err();
+        assert!(missing.to_string().contains("Missing video"), "{missing}");
+        let local = Media {
+            url: "file:///music/song.mp3".into(),
+            ..Default::default()
+        };
+        let local = engine
+            .request(json!({"op":"comments","media":local}))
+            .await
+            .unwrap_err();
+        assert!(local.to_string().contains("only available"), "{local}");
+        let bad = engine
+            .request(json!({"op":"comments","continuation":"bad token"}))
+            .await
+            .unwrap_err();
+        assert!(bad.to_string().contains("Invalid comments token"), "{bad}");
     }
 
     #[tokio::test]

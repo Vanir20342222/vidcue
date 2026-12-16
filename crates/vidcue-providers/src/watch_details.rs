@@ -35,6 +35,12 @@ pub fn parse(next: &Value) -> Value {
     {
         out.insert("subscribers_text".into(), subscribers.into());
     }
+    // The same response opens the comments: keeping its token saves a second watch request.
+    if let Some(token) = crate::comments::first_token(next) {
+        out.insert("comments_token".into(), token.into());
+    } else if let Some(notice) = crate::comments::notice(next) {
+        out.insert("comments_notice".into(), notice.into());
+    }
     Value::Object(out)
 }
 
@@ -143,6 +149,21 @@ mod tests {
         assert_eq!(full_count("1,2 Mio. „Mag ich“-Bewertungen"), None);
         assert_eq!(full_count("12,5 Tsd."), None);
         assert_eq!(full_count("no number"), None);
+    }
+
+    #[test]
+    fn keeps_the_comments_token_or_the_disabled_notice() {
+        let open = crate::comments::tests::watch_response(json!({"continuationItemRenderer": {
+            "continuationEndpoint": {"continuationCommand": {"token": "comments-1"}}}}));
+        let details = parse(&open);
+        assert_eq!(details["comments_token"], "comments-1");
+        assert!(details.get("comments_notice").is_none());
+        let mut off = crate::comments::tests::watch_response(json!({"messageRenderer": {
+            "text": {"simpleText": "Comments are turned off."}}}));
+        off["engagementPanels"] = json!([]);
+        let details = parse(&off);
+        assert_eq!(details["comments_notice"], "Comments are turned off.");
+        assert!(details.get("comments_token").is_none());
     }
 
     #[test]

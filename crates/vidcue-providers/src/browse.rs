@@ -758,6 +758,51 @@ impl Browser {
             .await?;
         Ok(crate::watch_details::parse(&data))
     }
+    /// One page of a video's comments (see `crate::comments`). With `token` (a page's
+    /// `continuation`, or the `comments_token` from `watch_details`) this is one `next` request.
+    /// Without one, or when a first-page token for video `id` was refused (an expired token),
+    /// the watch response is fetched again for a fresh token. Disabled comments come back as an
+    /// empty page with YouTube's `notice`.
+    pub async fn comments(&self, id: Option<&str>, token: Option<&str>) -> Result<Value> {
+        if let Some(id) = id {
+            ensure!(
+                id.len() == 11
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
+                "Invalid video ID"
+            );
+        }
+        if let Some(token) = token {
+            ensure!(
+                crate::comments::valid_token(token),
+                "Invalid comments token"
+            );
+            let page = self
+                .post(false, "next", crate::comments::request(token))
+                .await;
+            match (page, id) {
+                (Ok(page), _) => return Ok(crate::comments::parse(&page)),
+                (Err(error), None) => return Err(error),
+                (Err(_), Some(_)) => {}
+            }
+        }
+        let id = id.context("Missing video ID or comments token")?;
+        let watch = self
+            .post(false, "next", crate::watch_details::request(id))
+            .await?;
+        let Some(token) = crate::comments::first_token(&watch) else {
+            let mut empty = json!({"comments": []});
+            if let Some(notice) = crate::comments::notice(&watch) {
+                empty["notice"] = notice.into();
+            }
+            return Ok(empty);
+        };
+        let page = self
+            .post(false, "next", crate::comments::request(&token))
+            .await?;
+        Ok(crate::comments::parse(&page))
+    }
     async fn watch_response(&self, music: bool, id: &str) -> Result<Value> {
         ensure!(
             id.len() == 11
@@ -1883,6 +1928,62 @@ mod request_tests {
         let video = browser.fetch(false, &query).await.unwrap();
         assert_eq!(video.items.len(), 1);
         assert_eq!(video.items[0].kind, MediaKind::Video);
+        task.abort();
+    }
+    #[tokio::test]
+    async fn comments_use_a_given_token_or_fetch_one_and_fall_back_when_it_is_refused() {
+        let posts = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let seen = posts.clone();
+        let (base, task) = crate::test_http::serve_request(move |request| {
+            if request.starts_with("GET") {
+                return (200, String::new(), br#"ytcfg.set({"INNERTUBE_CLIENT_VERSION":"fixture"});"#.to_vec());
+            }
+            assert!(request.starts_with("POST /youtubei/v1/next?"));
+            let body: Value = serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+            assert_eq!(body.pointer("/context/client/clientName").unwrap(), "WEB");
+            seen.lock().unwrap().push(body.clone());
+            let page = |id: &str, next: &str| json!({"onResponseReceivedEndpoints": [{"appendContinuationItemsAction": {"continuationItems": [
+                {"commentThreadRenderer": {"comment": {"commentRenderer": {"commentId": id, "authorText": {"simpleText": "A"}, "contentText": {"simpleText": "Text"}}}}},
+                {"continuationItemRenderer": {"continuationEndpoint": {"continuationCommand": {"token": next}}}}
+            ]}}]});
+            let data = match (body["videoId"].as_str(), body["continuation"].as_str()) {
+                (Some("aaaaaaaaaaa"), None) => crate::comments::tests::watch_response(json!({"continuationItemRenderer": {"continuationEndpoint": {"continuationCommand": {"token": "fresh"}}}})),
+                (Some("ccccccccccc"), None) => json!({"contents": {"twoColumnWatchNextResults": {"results": {"results": {"contents": [{"itemSectionRenderer": {"sectionIdentifier": "comment-item-section", "contents": [{"messageRenderer": {"text": {"simpleText": "Comments are turned off."}}}]}}]}}}}}),
+                (None, Some("fresh")) => page("c1", "page-2"),
+                (None, Some("page-2")) => page("c2", "page-3"),
+                (None, Some("expired")) => return (400, String::new(), br#"{"error":{"code":400,"status":"INVALID_ARGUMENT"}}"#.to_vec()),
+                other => panic!("unexpected next body {other:?}"),
+            };
+            (200, String::new(), data.to_string().into_bytes())
+        }).await;
+        let mut browser = Browser::new(client(), None, 0);
+        browser.origins = [base.clone(), base];
+        // No token: the watch response gives one, then the first page.
+        let first = browser.comments(Some("aaaaaaaaaaa"), None).await.unwrap();
+        assert_eq!(first["comments"][0]["id"], "c1");
+        assert_eq!(first["continuation"], "page-2");
+        // A continuation is one request with no video ID.
+        posts.lock().unwrap().clear();
+        let second = browser.comments(None, Some("page-2")).await.unwrap();
+        assert_eq!(second["comments"][0]["id"], "c2");
+        assert_eq!(posts.lock().unwrap().len(), 1);
+        assert!(posts.lock().unwrap()[0].get("videoId").is_none());
+        // A refused first-page token falls back to a fresh one for that video.
+        let recovered = browser
+            .comments(Some("aaaaaaaaaaa"), Some("expired"))
+            .await
+            .unwrap();
+        assert_eq!(recovered["comments"][0]["id"], "c1");
+        assert!(browser.comments(None, Some("expired")).await.is_err());
+        // Turned off: an empty page with YouTube's notice.
+        let off = browser.comments(Some("ccccccccccc"), None).await.unwrap();
+        assert_eq!(
+            off,
+            json!({"comments": [], "notice": "Comments are turned off."})
+        );
+        assert!(browser.comments(Some("bad"), None).await.is_err());
+        assert!(browser.comments(None, None).await.is_err());
+        assert!(browser.comments(None, Some("bad token")).await.is_err());
         task.abort();
     }
     #[tokio::test]

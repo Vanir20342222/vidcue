@@ -475,6 +475,76 @@ internal class YtuiViewModel(
                     ?.let(::updateCardInformation)
             }
     }
+    /** Comments for the playing video; see [CommentsState]. Nothing loads until asked. */
+    val comments = MutableStateFlow(CommentsState())
+    private var commentsJob: Job? = null
+
+    /** Drops another video's comments so they neither show nor stay in memory. */
+    fun clearComments(url: String?) {
+        if (comments.value.url == url.orEmpty()) return
+        commentsJob?.cancel()
+        comments.value = CommentsState()
+    }
+
+    /**
+     * The first comments page for [media], once per video; [retry] repeats a failed load. The
+     * watch details' token (when they have arrived) saves fetching the watch response again.
+     */
+    fun loadComments(media: JSONObject?, retry: Boolean = false) {
+        val url = media?.optString("url").orEmpty()
+        if (url.isBlank()) return
+        val current = comments.value
+        if (current.url == url && (!retry || current.error == null || current.items.isNotEmpty())) return
+        commentsJob?.cancel()
+        if (MediaBridge.offlineUi || player.value.value.optBoolean("offline")) {
+            comments.value = CommentsState(url, error = "Comments need a connection")
+            return
+        }
+        val details = watchDetails.value?.takeIf { it.first == url }?.second
+        val notice = details?.optString("comments_notice").orEmpty()
+        if (notice.isNotBlank()) {
+            comments.value = CommentsState(url, notice = notice)
+            return
+        }
+        comments.value = CommentsState(url, loading = true)
+        val token = details?.optString("comments_token")?.ifBlank { null }
+        commentsJob =
+            viewModelScope.launch {
+                val next =
+                    try {
+                        val page =
+                            RustRpc.objectCall("comments", "media" to media, "continuation" to token)
+                        CommentPages.first(url, page)
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        CommentsState(url, error = error.message ?: "Comments could not load")
+                    }
+                if (comments.value.url == url) comments.value = next
+            }
+    }
+
+    /** The next comments page, when there is one and nothing is loading; also retries a failed page. */
+    fun moreComments() {
+        val state = comments.value
+        val token = state.continuation ?: return
+        if (state.loading || commentsJob?.isActive == true) return
+        if (MediaBridge.offlineUi) return
+        comments.value = state.copy(loading = true, error = null)
+        commentsJob =
+            viewModelScope.launch {
+                val next =
+                    try {
+                        CommentPages.append(state, RustRpc.objectCall("comments", "continuation" to token))
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        state.copy(loading = false, error = error.message ?: "More comments could not load")
+                    }
+                if (comments.value.url == state.url) comments.value = next
+            }
+    }
+
     private fun updateCardInformation(media: JSONObject) {
         val raw = media.toString()
         if (raw == lastInformation && feeds.indices.all {
