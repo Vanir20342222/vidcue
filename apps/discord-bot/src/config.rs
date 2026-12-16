@@ -37,6 +37,11 @@ pub struct Config {
     pub golive_media: PathBuf,
     pub node: PathBuf,
     pub ytdlp: PathBuf,
+    /// YouTube account cookies for yt-dlp (`DCBOT_YOUTUBE_COOKIES`, Netscape format).
+    pub youtube_cookies: Option<PathBuf>,
+    /// Resolve with external yt-dlp first (`DCBOT_YTDLP_FIRST=1`), e.g. with a PO token
+    /// provider plugin installed next to it.
+    pub ytdlp_first: bool,
     pub ffmpeg: PathBuf,
     pub encoder_threads_1080: u32,
     pub encoder_threads_2160: u32,
@@ -116,6 +121,11 @@ impl Config {
             // A bare name is looked up on PATH; the deployed env file sets the absolute path.
             node: path("DCBOT_NODE", "node"),
             ytdlp: path("DCBOT_YTDLP", "/usr/local/bin/yt-dlp"),
+            youtube_cookies: std::env::var_os("DCBOT_YOUTUBE_COOKIES")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from),
+            ytdlp_first: std::env::var("DCBOT_YTDLP_FIRST")
+                .is_ok_and(|v| matches!(v.trim(), "1" | "true" | "yes")),
             ffmpeg: path("DCBOT_FFMPEG", "/usr/bin/ffmpeg"),
             encoder_threads_1080: threads("DCBOT_ENCODER_THREADS_1080", 12)?,
             encoder_threads_2160: threads("DCBOT_ENCODER_THREADS_2160", 18)?,

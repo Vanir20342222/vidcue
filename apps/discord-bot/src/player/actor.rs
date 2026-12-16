@@ -97,6 +97,8 @@ pub(super) struct Actor<B: AudioBackend> {
     /// Where the current item resumes while nothing plays it (rate limit, leave, restore).
     resume_at: Duration,
     retries: u32,
+    /// The current item already switched to another upload after its stream kept failing.
+    switched: bool,
     pending_pause: bool,
     voters: HashSet<u64>,
     votes_needed: usize,
@@ -146,6 +148,7 @@ impl<B: AudioBackend> Actor<B> {
             autoplaying: false,
             resume_at: Duration::ZERO,
             retries: 0,
+            switched: false,
             pending_pause: false,
             voters: HashSet::new(),
             votes_needed: 0,
@@ -547,6 +550,7 @@ impl<B: AudioBackend> Actor<B> {
         self.item_gen += 1;
         self.autoplaying = false;
         self.retries = 0;
+        self.switched = false;
         self.voters.clear();
         self.votes_needed = 0;
         self.segments.clear();
@@ -601,7 +605,7 @@ impl<B: AudioBackend> Actor<B> {
             self.load_gen,
         );
         tokio::spawn(async move {
-            let result = sources.playable(&entry.source, fresh).await;
+            let result = sources.playable(&entry, fresh).await;
             let _ = tx.send(Internal::Loaded {
                 generation,
                 start,
@@ -715,6 +719,7 @@ impl<B: AudioBackend> Actor<B> {
         }
         if repeat {
             self.retries = 0;
+            self.switched = false;
             self.voters.clear();
             self.sponsor_ignore_until = 0.0;
         } else {
@@ -1342,6 +1347,12 @@ impl<B: AudioBackend> Actor<B> {
             self.retries += 1;
             self.pending_pause = current.paused();
             // A fresh URL: the old one expired or was refused (403).
+            self.load(at, true).await;
+        } else if !self.switched && self.services.sources.avoid(&entry) {
+            // This upload keeps being refused here: play another upload of the song.
+            self.switched = true;
+            self.retries = 0;
+            self.pending_pause = current.paused();
             self.load(at, true).await;
         } else {
             self.announce(format!(

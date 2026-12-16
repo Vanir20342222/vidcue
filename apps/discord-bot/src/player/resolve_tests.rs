@@ -113,7 +113,7 @@ async fn native_success_is_probed_with_forwarded_headers_only_and_expired_urls_a
     let requests = seen.lock().unwrap().clone();
     assert_eq!(requests.len(), 1);
     let probe = requests[0].to_ascii_lowercase();
-    assert!(probe.contains("range: bytes=0-0"), "{probe}");
+    assert!(probe.contains("range: bytes=0-16383"), "{probe}");
     assert!(probe.contains("user-agent: fixture-agent/1"), "{probe}");
     assert!(!probe.contains("authorization"), "{probe}");
     assert!(!dir.path().join("args.txt").exists(), "no fallback");
@@ -175,13 +175,30 @@ async fn a_forbidden_or_gone_native_url_falls_back_to_external_ytdlp() {
             "--js-runtimes",
             "node:/opt/node-test/bin/node",
             "--format",
-            AUDIO_SELECTOR,
+            EXTERNAL_SELECTOR,
             "--",
             url.as_str(),
         ];
         assert_eq!(args, expected, "{status}");
         assert_eq!(seen.lock().unwrap().len(), 2, "both URLs probed ({status})");
     }
+}
+
+#[tokio::test]
+async fn ytdlp_first_uses_cookies_and_skips_the_native_extractor() {
+    let (base, _seen) = test_http::serve(|_| (206, b"x".to_vec())).await;
+    let dir = tempfile::tempdir().unwrap();
+    let external = info(&format!("{base}/external"));
+    // The native extractor would answer, but must not be asked.
+    let native = Scripted::new(vec![Ok(info(&format!("{base}/native")))]);
+    let cookies = dir.path().join("cookies.txt");
+    let resolver = resolver(native, fake_ytdlp(dir.path(), Some(&external), ""))
+        .with_youtube(Some(cookies.clone()), true);
+    let stream = resolver.resolve(ID, false, false).await.unwrap();
+    assert!(stream.url.ends_with("/external"));
+    let args = std::fs::read_to_string(dir.path().join("args.txt")).unwrap();
+    let args: Vec<&str> = args.lines().collect();
+    assert_eq!(&args[..2], ["--cookies", cookies.to_str().unwrap()]);
 }
 
 #[tokio::test]

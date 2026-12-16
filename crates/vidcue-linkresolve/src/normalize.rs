@@ -71,9 +71,16 @@ pub fn title_core(title: &str) -> String {
     if core.is_empty() { fold(&raw) } else { core }
 }
 
+/// Version labels that name the usual release, not another recording: "Radio Edit" is
+/// the version most uploads carry without saying so. Lengths still have to agree.
+static NEUTRAL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b((original|single|album|clean|explicit|main|short)\s+)?radio\s+(edit|version|mix|cut)\b|\b(single|album|original|remaster(ed)?|explicit|clean|main|mono|stereo|\d{4})\s+(version|edit)\b").unwrap()
+});
+
 /// Rendition words in the raw title (brackets included).
 pub fn renditions(title: &str) -> BTreeSet<&'static str> {
     let folded = fold(title);
+    let folded = NEUTRAL.replace_all(&folded, " ");
     RENDITION
         .iter()
         .filter(|(_, re)| re.is_match(&folded))
@@ -181,6 +188,26 @@ mod tests {
         ] {
             assert_eq!(title_core(raw), core, "{raw}");
         }
+    }
+
+    #[test]
+    fn release_labels_are_not_other_renditions() {
+        assert!(renditions("Cooler Than Me (Radio Edit)").is_empty());
+        assert!(renditions("For You (Original Radio Edit)").is_empty());
+        assert!(renditions("Song - Single Version").is_empty());
+        assert!(renditions("Song (2011 Version)").is_empty());
+        assert_eq!(
+            renditions("Waves (Robin Schulz Remix Radio Edit)")
+                .into_iter()
+                .collect::<Vec<_>>(),
+            ["remix"]
+        );
+        assert_eq!(
+            renditions("Song (Acoustic Version)")
+                .into_iter()
+                .collect::<Vec<_>>(),
+            ["acoustic", "version"]
+        );
     }
 
     #[test]

@@ -143,18 +143,20 @@ pub fn voice(
 }
 
 /// The resolver and catalogue behind `/play`.
-fn live_sources(config: &Config, catalog: &Catalog) -> anyhow::Result<Arc<LiveSources>> {
+pub(crate) fn live_sources(config: &Config, catalog: &Catalog) -> anyhow::Result<Arc<LiveSources>> {
     let visitor_catalog = catalog.clone();
     let resolver = Resolver::new(
         Arc::new(YtDlpRs),
         config.ytdlp.clone(),
         config.node.clone(),
         Box::new(move |music| visitor_catalog.visitor(music)),
-    )?;
+    )?
+    .with_youtube(config.youtube_cookies.clone(), config.ytdlp_first);
     Ok(Arc::new(LiveSources {
         catalog: catalog.clone(),
         resolver: Arc::new(resolver),
         library_root: config.global_library(),
+        bad_videos: Default::default(),
     }))
 }
 

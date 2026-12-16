@@ -41,8 +41,15 @@ pub enum LoadError {
 
 #[async_trait]
 pub trait Sources: Send + Sync + 'static {
-    /// A ready ffmpeg spec (from the start). `fresh` forces a new stream URL.
-    async fn playable(&self, source: &SourceRef, fresh: bool) -> Result<Playable, LoadError>;
+    /// A ready ffmpeg spec (from the start). `fresh` forces a new stream URL. When the
+    /// entry's own video cannot be played, another upload of the same song may be used;
+    /// `Playable::resolved` then names it.
+    async fn playable(&self, entry: &Entry, fresh: bool) -> Result<Playable, LoadError>;
+    /// The entry's stream keeps failing after it started: avoid its video from now on.
+    /// True when another upload of the song can be looked for.
+    fn avoid(&self, _entry: &Entry) -> bool {
+        false
+    }
     /// Autoplay continuation: the YouTube Music radio (`RDAMVM<id>`) or YouTube related videos.
     async fn related(&self, video_id: &str, music: bool) -> Vec<Entry>;
     /// SponsorBlock skip segments for these categories; empty on any failure.
@@ -314,36 +321,60 @@ pub struct LiveSources {
     pub catalog: Catalog,
     pub resolver: Arc<Resolver>,
     pub library_root: PathBuf,
+    /// Videos that failed to play here recently (blocked, removed, age-gated), so other
+    /// uploads of the same song are chosen instead.
+    pub bad_videos: BadVideos,
 }
 
-/// A resolved stream as an ffmpeg input: the User-Agent travels as `-user_agent`.
-pub fn spec_from_stream(stream: super::resolve::Stream) -> SourceSpec {
-    let mut user_agent = None;
-    let headers = stream
-        .headers
-        .into_iter()
-        .filter(|(k, v)| {
-            if k.eq_ignore_ascii_case("user-agent") {
-                user_agent = Some(v.clone());
-                false
-            } else {
-                true
-            }
-        })
-        .collect();
-    SourceSpec {
-        input: SourceInput::Url(stream.url),
-        start: Duration::ZERO,
-        headers,
-        user_agent,
-        input_is_opus: stream.opus,
-        gain_db: None,
+/// How many other uploads of a song are tried after one fails.
+const MAX_ALTERNATIVES: usize = 5;
+/// How long a failed video is avoided.
+const BAD_VIDEO_TTL: Duration = Duration::from_secs(12 * 3600);
+
+#[derive(Default)]
+pub struct BadVideos(std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>);
+
+impl BadVideos {
+    pub fn mark(&self, id: &str) {
+        let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        map.retain(|_, at| at.elapsed() < BAD_VIDEO_TTL);
+        map.insert(id.to_owned(), std::time::Instant::now());
+    }
+    pub fn contains(&self, id: &str) -> bool {
+        let map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        map.get(id).is_some_and(|at| at.elapsed() < BAD_VIDEO_TTL)
+    }
+    pub fn list(&self) -> Vec<String> {
+        let map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        map.iter()
+            .filter(|(_, at)| at.elapsed() < BAD_VIDEO_TTL)
+            .map(|(id, _)| id.clone())
+            .collect()
     }
 }
 
-#[async_trait]
-impl Sources for LiveSources {
-    async fn playable(&self, source: &SourceRef, fresh: bool) -> Result<Playable, LoadError> {
+/// Source metadata for a YouTube entry, to search for other uploads of the same song.
+pub fn track_of_entry(entry: &Entry, video_id: &str) -> vidcue_linkresolve::TrackMeta {
+    let artist = entry
+        .artist
+        .as_deref()
+        .and_then(|a| a.split('•').map(str::trim).find(|p| !p.is_empty()))
+        .map(vidcue_linkresolve::normalize::strip_channel)
+        .filter(|a| !a.is_empty());
+    vidcue_linkresolve::TrackMeta {
+        source: vidcue_linkresolve::Source::Youtube,
+        source_id: video_id.to_owned(),
+        title: entry.title.clone(),
+        artists: artist.into_iter().collect(),
+        duration_ms: entry.duration_ms,
+        url: super::links::watch_url(video_id, false),
+        ..Default::default()
+    }
+}
+
+impl LiveSources {
+    /// One source as it is, without looking for alternatives.
+    async fn direct(&self, source: &SourceRef, fresh: bool) -> Result<Playable, LoadError> {
         match source {
             SourceRef::Youtube { video_id, music } => {
                 let stream = self
@@ -361,33 +392,6 @@ impl Sources for LiveSources {
                     duration,
                     resolved: None,
                 })
-            }
-            SourceRef::Linked { meta } => {
-                let Some(links) = self.catalog.links() else {
-                    return Err(LoadError::Failed("music links are not set up".into()));
-                };
-                match links.match_track(None, meta).await {
-                    Matched::Youtube { video_id, .. } => {
-                        let source = SourceRef::Youtube {
-                            video_id,
-                            music: true,
-                        };
-                        let result = self.playable(&source, fresh).await;
-                        if matches!(result, Err(LoadError::Failed(_))) {
-                            // A removed or blocked video: match again next time.
-                            links.evict_match(meta).await;
-                        }
-                        result.map(|playable| Playable {
-                            resolved: Some(Box::new(source)),
-                            ..playable
-                        })
-                    }
-                    Matched::Direct(page) => {
-                        self.playable(&SourceRef::Page { url: page.url }, fresh)
-                            .await
-                    }
-                    Matched::Unresolved(reason) => Err(LoadError::Failed(reason)),
-                }
             }
             SourceRef::Page { url } => {
                 let stream =
@@ -421,6 +425,123 @@ impl Sources for LiveSources {
                     resolved: None,
                 })
             }
+            SourceRef::Linked { .. } => Err(LoadError::Failed("not matched yet".into())),
+        }
+    }
+
+    /// Match a track to YouTube (or SoundCloud) and play the first version that works,
+    /// skipping uploads that fail here.
+    async fn play_track(
+        &self,
+        meta: &vidcue_linkresolve::TrackMeta,
+        fresh: bool,
+        mut exclude: Vec<String>,
+    ) -> Result<Playable, LoadError> {
+        let Some(links) = self.catalog.links() else {
+            return Err(LoadError::Failed("music links are not set up".into()));
+        };
+        exclude.extend(self.bad_videos.list());
+        for _ in 0..=MAX_ALTERNATIVES {
+            let source = match links.match_track_excluding(None, meta, &exclude).await {
+                Matched::Youtube { video_id, .. } => SourceRef::Youtube {
+                    video_id,
+                    music: true,
+                },
+                Matched::Direct(page) => SourceRef::Page { url: page.url },
+                Matched::Unresolved(reason) => return Err(LoadError::Failed(reason)),
+            };
+            match self.direct(&source, fresh).await {
+                Ok(playable) => {
+                    return Ok(Playable {
+                        resolved: Some(Box::new(source)),
+                        ..playable
+                    });
+                }
+                Err(LoadError::RateLimited) => return Err(LoadError::RateLimited),
+                Err(LoadError::Failed(reason)) => {
+                    let Some(id) = source.video_id().map(str::to_owned) else {
+                        return Err(LoadError::Failed(reason));
+                    };
+                    tracing::info!(video_id = %id, "match failed to play, trying another: {reason}");
+                    self.bad_videos.mark(&id);
+                    links.evict_match(meta).await;
+                    exclude.push(id);
+                }
+            }
+        }
+        Err(LoadError::Failed(
+            "none of the versions found can be played here".into(),
+        ))
+    }
+}
+
+/// A resolved stream as an ffmpeg input: the User-Agent travels as `-user_agent`.
+pub fn spec_from_stream(stream: super::resolve::Stream) -> SourceSpec {
+    let mut user_agent = None;
+    let headers = stream
+        .headers
+        .into_iter()
+        .filter(|(k, v)| {
+            if k.eq_ignore_ascii_case("user-agent") {
+                user_agent = Some(v.clone());
+                false
+            } else {
+                true
+            }
+        })
+        .collect();
+    SourceSpec {
+        input: SourceInput::Url(stream.url),
+        start: Duration::ZERO,
+        headers,
+        user_agent,
+        input_is_opus: stream.opus,
+        gain_db: None,
+    }
+}
+
+#[async_trait]
+impl Sources for LiveSources {
+    async fn playable(&self, entry: &Entry, fresh: bool) -> Result<Playable, LoadError> {
+        match &entry.source {
+            SourceRef::Linked { meta } => self.play_track(meta, fresh, Vec::new()).await,
+            SourceRef::Youtube { video_id, .. }
+                if !entry.live && self.bad_videos.contains(video_id) =>
+            {
+                let meta = track_of_entry(entry, video_id);
+                self.play_track(&meta, fresh, vec![video_id.clone()]).await
+            }
+            SourceRef::Youtube { video_id, .. } if !entry.live => {
+                match self.direct(&entry.source, fresh).await {
+                    Err(LoadError::Failed(reason)) => {
+                        // Blocked here (sign-in, age gate, region) or removed: another
+                        // upload of the same song usually plays.
+                        tracing::info!(%video_id, "video failed, looking for another upload: {reason}");
+                        self.bad_videos.mark(video_id);
+                        let meta = track_of_entry(entry, video_id);
+                        self.play_track(&meta, fresh, vec![video_id.clone()])
+                            .await
+                            .map_err(|err| match err {
+                                LoadError::Failed(_) => LoadError::Failed(format!(
+                                    "{reason}; no other version of the song plays here either"
+                                )),
+                                other => other,
+                            })
+                    }
+                    other => other,
+                }
+            }
+            other => self.direct(other, fresh).await,
+        }
+    }
+
+    fn avoid(&self, entry: &Entry) -> bool {
+        match &entry.source {
+            SourceRef::Youtube { video_id, .. } if !entry.live => {
+                self.bad_videos.mark(video_id);
+                true
+            }
+            _ => false,
         }
     }
 
@@ -465,7 +586,7 @@ pub struct NoSources;
 
 #[async_trait]
 impl Sources for NoSources {
-    async fn playable(&self, _: &SourceRef, _: bool) -> Result<Playable, LoadError> {
+    async fn playable(&self, _: &Entry, _: bool) -> Result<Playable, LoadError> {
         Err(LoadError::Failed("no sources configured".into()))
     }
     async fn related(&self, _: &str, _: bool) -> Vec<Entry> {
