@@ -97,6 +97,8 @@ struct Harness {
     store: Store,
     players: Players<FakeBackend>,
     announced: mpsc::UnboundedReceiver<Announcement>,
+    /// Humans per voice channel, as the gateway cache would count them (unset = unknown).
+    humans: Arc<Mutex<HashMap<ChannelId, usize>>>,
 }
 
 impl Harness {
@@ -137,13 +139,26 @@ impl Harness {
             },
         );
         players.set_bot_user(BOT);
+        let humans: Arc<Mutex<HashMap<ChannelId, usize>>> = Arc::default();
+        let counts = humans.clone();
+        players.set_audience(Arc::new(move |_guild, channel| {
+            counts.lock().unwrap().get(&channel).copied()
+        }));
         Self {
             backend,
             sources,
             store,
             players,
             announced,
+            humans,
         }
+    }
+
+    /// `count` humans are now in `channel`; a member's voice state change tells the player.
+    fn set_humans(&self, channel: ChannelId, count: usize) {
+        self.humans.lock().unwrap().insert(channel, count);
+        self.players
+            .voice_state_update(GUILD, UserId::new(ALICE), Some(channel), None);
     }
 
     fn plays(&self) -> Vec<SourceSpec> {
@@ -794,4 +809,153 @@ async fn restore_never_replaces_an_active_queue() {
     let status = playing(&player, "Song a").await;
     assert_eq!(status.upcoming, 1);
     assert_eq!(h.plays().len(), 1, "the song was not restarted");
+}
+
+/// Starts song a in VOICE with one listener, and lets it play for 10 s.
+async fn listening(h: &Harness) -> PlayerHandle {
+    h.humans.lock().unwrap().insert(VOICE, 1);
+    let player = h.players.get(GUILD);
+    player.join(VOICE).await.unwrap();
+    player
+        .enqueue(songs(&["a", "b"], ALICE), Position::End, false)
+        .await
+        .unwrap();
+    playing(&player, "Song a").await;
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    h.backend.clear_calls();
+    player
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_empty_channel_pauses_leaves_and_resumes_when_someone_joins() {
+    let mut h = Harness::new(0, None).await;
+    let player = listening(&h).await;
+
+    h.set_humans(VOICE, 0);
+    wait_for(&player, |s| s.paused).await;
+    assert_eq!(h.backend.calls(), [Call::Control(TrackControl::Pause)]);
+
+    tokio::time::sleep(ALONE_GRACE + Duration::from_secs(1)).await;
+    let status = player.status().await.unwrap();
+    assert_eq!(status.phase, Phase::Idle);
+    assert_eq!(
+        h.backend.calls(),
+        [Call::Control(TrackControl::Pause), Call::Leave]
+    );
+    assert_eq!(
+        h.announcements(),
+        ["Everyone left, so I paused and left the voice channel. I'll be back when someone joins."]
+    );
+    assert_eq!(status.upcoming, 1, "the queue is kept");
+
+    // Someone in another channel does not bring the bot back.
+    h.set_humans(OTHER, 1);
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(player.status().await.unwrap().phase, Phase::Idle);
+
+    h.backend.clear_calls();
+    h.set_humans(VOICE, 1);
+    let status = playing(&player, "Song a").await;
+    assert!(!status.paused);
+    assert_eq!(status.phase, Phase::Ready);
+    let calls = h.backend.calls();
+    assert_eq!(calls[0], Call::Join(VOICE));
+    let Some(Call::Play(spec_at, _)) = calls.get(1).cloned() else {
+        panic!("{calls:?}");
+    };
+    assert!(
+        spec_at.start >= Duration::from_secs(10) && spec_at.start < Duration::from_secs(11),
+        "continues where it paused: {:?}",
+        spec_at.start
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_listener_back_within_the_grace_resumes_without_a_rejoin() {
+    let h = Harness::new(0, None).await;
+    let player = listening(&h).await;
+    h.set_humans(VOICE, 0);
+    wait_for(&player, |s| s.paused).await;
+    tokio::time::sleep(ALONE_GRACE / 2).await;
+    h.set_humans(VOICE, 1);
+    wait_for(&player, |s| !s.paused).await;
+    tokio::time::sleep(ALONE_GRACE * 2).await;
+    assert_eq!(player.status().await.unwrap().phase, Phase::Ready);
+    assert_eq!(
+        h.backend.calls(),
+        [
+            Call::Control(TrackControl::Pause),
+            Call::Control(TrackControl::Resume)
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_song_a_listener_paused_stays_paused_after_the_rejoin() {
+    let h = Harness::new(0, None).await;
+    let player = listening(&h).await;
+    player.op(Op::Pause).await.unwrap();
+    h.set_humans(VOICE, 0);
+    tokio::time::sleep(ALONE_GRACE + Duration::from_secs(1)).await;
+    assert_eq!(player.status().await.unwrap().phase, Phase::Idle);
+    h.set_humans(VOICE, 1);
+    let status = wait_for(&player, |s| {
+        s.phase == Phase::Ready && !s.loading && s.playing.is_some()
+    })
+    .await;
+    assert!(status.paused);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_empty_channel_with_nothing_queued_is_left_for_good() {
+    let mut h = Harness::new(0, None).await;
+    h.humans.lock().unwrap().insert(VOICE, 1);
+    let player = h.players.get(GUILD);
+    player.join(VOICE).await.unwrap();
+    h.set_humans(VOICE, 0);
+    tokio::time::sleep(ALONE_GRACE + Duration::from_secs(1)).await;
+    assert_eq!(player.status().await.unwrap().phase, Phase::Idle);
+    assert!(h.announcements().is_empty());
+    h.backend.clear_calls();
+    h.set_humans(VOICE, 1);
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(h.backend.calls().is_empty(), "nothing to come back for");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_24_7_guild_pauses_in_an_empty_channel_but_stays() {
+    let h = Harness::new(0, None).await;
+    h.store
+        .call(|conn| {
+            conn.execute(
+                "UPDATE guild_settings SET stay_24_7 = 1 WHERE guild_id = ?1",
+                rusqlite::params![GUILD.get() as i64],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let player = listening(&h).await;
+    h.set_humans(VOICE, 0);
+    wait_for(&player, |s| s.paused).await;
+    tokio::time::sleep(ALONE_GRACE * 4).await;
+    assert_eq!(player.status().await.unwrap().phase, Phase::Ready);
+    h.set_humans(VOICE, 1);
+    wait_for(&player, |s| !s.paused).await;
+    assert!(!h.backend.calls().contains(&Call::Leave));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_join_command_while_away_forgets_the_old_channel() {
+    let h = Harness::new(0, None).await;
+    let player = listening(&h).await;
+    h.set_humans(VOICE, 0);
+    tokio::time::sleep(ALONE_GRACE + Duration::from_secs(1)).await;
+    h.humans.lock().unwrap().insert(OTHER, 1);
+    player.join(OTHER).await.unwrap();
+    h.backend.clear_calls();
+    h.set_humans(VOICE, 1);
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(!h.backend.calls().contains(&Call::Join(VOICE)));
+    assert_eq!(player.status().await.unwrap().channel, Some(OTHER));
 }

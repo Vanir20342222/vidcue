@@ -71,6 +71,14 @@ impl Current {
     }
 }
 
+/// The channel the player left because everyone else did; it rejoins when someone returns.
+#[derive(Clone, Copy)]
+struct Away {
+    channel: ChannelId,
+    /// A listener had paused the song before the channel emptied: it stays paused.
+    paused: bool,
+}
+
 pub(super) struct Actor<B: AudioBackend> {
     guild: GuildId,
     backend: Arc<B>,
@@ -106,6 +114,14 @@ pub(super) struct Actor<B: AudioBackend> {
     sponsor_ignore_until: f64,
     autoplay: bool,
     idle_deadline: Option<Instant>,
+    audience: Arc<OnceLock<Audience>>,
+    /// Nobody but the bot is in its channel.
+    alone: bool,
+    /// The channel emptied: leave at this time unless someone comes back.
+    alone_deadline: Option<Instant>,
+    /// The player paused the song itself because the channel emptied.
+    alone_paused: bool,
+    away: Option<Away>,
     last_persist: Instant,
     volume: u16,
     epoch: Instant,
@@ -119,6 +135,7 @@ impl<B: AudioBackend> Actor<B> {
         policy: Policy,
         health: Arc<Health>,
         services: Services,
+        audience: Arc<OnceLock<Audience>>,
     ) -> Self {
         let (events_tx, events_rx) = mpsc::unbounded_channel();
         let (internal_tx, internal_rx) = mpsc::unbounded_channel();
@@ -158,6 +175,11 @@ impl<B: AudioBackend> Actor<B> {
             volume: settings.default_volume,
             settings,
             idle_deadline: None,
+            audience,
+            alone: false,
+            alone_deadline: None,
+            alone_paused: false,
+            away: None,
             last_persist: Instant::now(),
             epoch: Instant::now(),
             status_tx: watch::channel(Status {
@@ -220,6 +242,7 @@ impl<B: AudioBackend> Actor<B> {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             let idle = self.idle_deadline;
+            let alone = self.alone_deadline;
             tokio::select! {
                 // Backend events and gateway notices first, so a command sent after them sees
                 // their effect.
@@ -238,7 +261,14 @@ impl<B: AudioBackend> Actor<B> {
                         None => std::future::pending().await,
                     }
                 } => self.on_idle().await,
+                () = async move {
+                    match alone {
+                        Some(at) => tokio::time::sleep_until(at).await,
+                        None => std::future::pending().await,
+                    }
+                } => self.on_alone().await,
             }
+            self.check_audience().await;
             self.publish();
         }
         if self.watchdog.phase() != Phase::Idle {
@@ -337,6 +367,7 @@ impl<B: AudioBackend> Actor<B> {
     async fn on_command(&mut self, command: Command) {
         match command {
             Command::Join { channel, reply } => {
+                self.away = None;
                 let result = self.join(channel).await;
                 if result.is_ok() {
                     self.kick_off().await;
@@ -344,6 +375,7 @@ impl<B: AudioBackend> Actor<B> {
                 let _ = reply.send(result);
             }
             Command::Leave { reply } => {
+                self.away = None;
                 self.halt();
                 self.drive(Input::Leave).await;
                 self.persist();
@@ -382,6 +414,7 @@ impl<B: AudioBackend> Actor<B> {
                 let _ = reply.send(self.queue_view(page, page_size));
             }
             Command::Restore { channel, reply } => {
+                self.away = None;
                 let _ = reply.send(self.restore(channel).await);
                 self.persist();
             }
@@ -859,7 +892,10 @@ impl<B: AudioBackend> Actor<B> {
     async fn op(&mut self, op: Op) -> Reply<String> {
         match op {
             Op::Volume(percent) => self.set_volume(percent).await,
-            Op::Stop { leave } => self.stop(leave).await,
+            Op::Stop { leave } => {
+                self.away = None;
+                self.stop(leave).await
+            }
             Op::Pause | Op::Resume => self.pause(op == Op::Pause).await,
             Op::Skip { to } => {
                 let Some(done) = self.queue.current.clone() else {
@@ -1243,6 +1279,114 @@ impl<B: AudioBackend> Actor<B> {
             self.announce(format!(
                 "Left the voice channel after {minutes} min without music."
             ));
+        }
+    }
+
+    fn humans(&self, channel: ChannelId) -> Option<usize> {
+        self.audience
+            .get()
+            .and_then(|count| count(self.guild, channel))
+    }
+
+    /// After every event: pauses when the bot's channel empties (leaving after
+    /// [`ALONE_GRACE`] unless the guild is 24/7), resumes when someone returns, and rejoins
+    /// the channel it left once someone is back there.
+    async fn check_audience(&mut self) {
+        if let Some(away) = self.away {
+            if self.humans(away.channel).is_some_and(|n| n > 0) {
+                self.come_back(away).await;
+            }
+            return;
+        }
+        let Some(channel) = self.watchdog.channel() else {
+            self.alone = false;
+            self.alone_deadline = None;
+            self.alone_paused = false;
+            return;
+        };
+        if !self.ready() {
+            return;
+        }
+        let Some(humans) = self.humans(channel) else {
+            return;
+        };
+        if humans == 0 && !self.alone {
+            tracing::info!(guild = %self.guild, "voice channel emptied; pausing");
+            self.alone = true;
+            if !self.settings.stay_24_7 {
+                self.alone_deadline = Some(Instant::now() + ALONE_GRACE);
+            }
+            self.alone_paused = self.pause_for_absence(true).await;
+        } else if humans > 0 && self.alone {
+            self.alone = false;
+            self.alone_deadline = None;
+            if std::mem::take(&mut self.alone_paused) {
+                tracing::info!(guild = %self.guild, "a listener came back; resuming");
+                self.pause_for_absence(false).await;
+            }
+        }
+    }
+
+    /// Pauses (or resumes) whatever plays or loads; true when it changed something.
+    async fn pause_for_absence(&mut self, pause: bool) -> bool {
+        match self.current.as_ref() {
+            Some(current) if current.paused() != pause => self.pause_track(pause).await,
+            Some(_) => false,
+            None if self.loading && self.pending_pause != pause => {
+                self.pending_pause = pause;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The channel stayed empty for the grace period: leave it, keeping the queue and the
+    /// position, and come back when someone joins it.
+    async fn on_alone(&mut self) {
+        self.alone_deadline = None;
+        let Some(channel) = self.watchdog.channel() else {
+            return;
+        };
+        if !self.ready() || self.humans(channel) != Some(0) {
+            return;
+        }
+        let user_paused = !self.alone_paused
+            && self
+                .current
+                .as_ref()
+                .map_or(self.pending_pause, Current::paused);
+        self.alone = false;
+        self.alone_paused = false;
+        let resumable = self.queue.current.is_some() || !self.queue.upcoming.is_empty();
+        tracing::info!(guild = %self.guild, "voice channel stayed empty; leaving");
+        self.halt();
+        self.pending_pause = false;
+        self.drive(Input::Leave).await;
+        self.persist();
+        if resumable {
+            self.away = Some(Away {
+                channel,
+                paused: user_paused,
+            });
+            self.announce(
+                "Everyone left, so I paused and left the voice channel. I'll be back when someone joins.",
+            );
+        }
+    }
+
+    /// Someone joined the channel the player left: rejoin and continue where it stopped.
+    async fn come_back(&mut self, away: Away) {
+        self.away = None;
+        tracing::info!(guild = %self.guild, "a listener joined; rejoining voice");
+        match self.join(away.channel).await {
+            Ok(_) => {
+                if self.queue.current.is_some() {
+                    self.pending_pause = away.paused;
+                }
+                self.kick_off().await;
+                self.persist();
+            }
+            Err(text) => self.announce(text),
         }
     }
 
