@@ -67,7 +67,9 @@ pub fn router(state: WebState) -> Router {
 
 /// Public and minimal on purpose (plan C12): Kuma reaches it through the proxy.
 async fn healthz(State(state): State<WebState>) -> impl IntoResponse {
-    let voice = if state.health.gateway_connected() {
+    // "degraded" when the gateway is down or any guild's voice watchdog is failing; the
+    // response never says which guild.
+    let voice = if state.health.voice_ok() {
         "ok"
     } else {
         "degraded"

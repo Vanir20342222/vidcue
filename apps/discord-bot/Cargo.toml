@@ -17,9 +17,14 @@ serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 url.workspace = true
-# Voice (songbird) arrives in DC2; DC1 needs the gateway, cache and slash commands only.
-serenity = { version = "=0.12.5", default-features = false, features = ["builder", "cache", "client", "gateway", "model", "http", "utils", "rustls_backend"] }
+serenity = { version = "=0.12.5", default-features = false, features = ["builder", "cache", "client", "gateway", "model", "http", "utils", "voice", "rustls_backend"] }
 poise = "=0.7.1"
+# DAVE voice (plan C1). Pinned: the DC2 live gate qualifies exactly this release. libopus is
+# built bundled with cmake. No builtin-queue: the GuildPlayer actor owns the queue.
+songbird = { version = "=0.6.1", default-features = false, features = ["driver", "gateway", "serenity", "rustls", "tws"] }
+# songbird disables symphonia's defaults; the Ogg demuxer reads FfmpegSource's Ogg/Opus pipe.
+symphonia = { version = "0.5.5", default-features = false, features = ["ogg", "wav", "pcm"] }
+async-trait = "0.1"
 axum = "0.8"
 tower-http = { version = "0.6", features = ["trace", "set-header"] }
 rusqlite = { version = "0.31", features = ["bundled"] }
@@ -30,6 +35,8 @@ rand = "0.8"
 data-encoding = "2"
 
 [dev-dependencies]
+# Paused-clock actor tests (watchdog timeouts and delays without real waiting).
+tokio = { workspace = true, features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 tempfile.workspace = true

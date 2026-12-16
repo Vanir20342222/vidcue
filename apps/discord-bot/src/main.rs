@@ -1,11 +1,15 @@
 //! dcbot: Vidcue's Discord bot and guild dashboard (milestone track DC, see
 //! docs/discord-bot/PLAN.md). DC1 is the skeleton: config, database, `/ping`,
-//! `/dashboard` and `/healthz`.
+//! `/dashboard` and `/healthz`. DC2 adds DAVE voice: songbird behind `AudioBackend`, the
+//! guild player actor, the join watchdog, `/play-file` and `dcbot soak-voice`.
 
 mod config;
 mod db;
 mod discord;
 mod keys;
+mod library;
+mod player;
+mod soak;
 mod state;
 mod web;
 
@@ -45,6 +49,8 @@ enum Command {
     Register,
     /// Validate the environment and list which credentials are present (never their values).
     CheckConfig,
+    /// Live DAVE gate (plan DC2): repeat join, play a local file, leave; one JSON line per cycle.
+    SoakVoice(soak::SoakArgs),
 }
 
 #[tokio::main]
@@ -77,6 +83,11 @@ async fn main() -> anyhow::Result<()> {
             discord::register_once(&config, secrets.require_bot_token()?).await?;
         }
         Command::Serve => serve().await?,
+        Command::SoakVoice(args) => {
+            let config = Config::from_env()?;
+            let secrets = Secrets::load()?;
+            soak::run(config, secrets.require_bot_token()?, args).await?;
+        }
     }
     Ok(())
 }
