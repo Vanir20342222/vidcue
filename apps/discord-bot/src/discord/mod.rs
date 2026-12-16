@@ -203,6 +203,7 @@ pub async fn client(
                 tracing::info!(user = %ready.user.name, guilds = ready.guilds.len(), "gateway ready");
                 health.set_gateway_connected(true);
                 players.set_bot_user(ready.user.id);
+                players.set_audience(audience(ctx.cache.clone(), ready.user.id));
                 register_all(&ctx.http, &setup_config, &framework.options().commands).await;
                 let nowplaying = nowplaying::NowPlaying::new(ctx.http.clone());
                 let _ = link.set(crate::web::access::BotLink {
@@ -238,6 +239,18 @@ pub async fn client(
         .register_songbird_with(songbird)
         .await
         .context("build Discord client")
+}
+
+/// Humans in a voice channel, read from the gateway cache (see `perms::listeners`).
+fn audience(cache: Arc<serenity::Cache>, bot: serenity::UserId) -> crate::player::Audience {
+    Arc::new(move |guild, channel| {
+        let guild = cache.guild(guild)?;
+        let states = guild.voice_states.values().map(|s| {
+            let is_bot = s.user_id == bot || s.member.as_ref().is_some_and(|m| m.user.bot);
+            (s.user_id, s.channel_id, is_bot)
+        });
+        Some(perms::listeners(states, Some(channel)).len())
+    })
 }
 
 async fn forward_announcements(

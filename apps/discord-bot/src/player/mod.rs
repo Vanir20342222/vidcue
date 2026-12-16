@@ -4,7 +4,9 @@
 //! DC3 adds the persistent queue, stream resolution off the actor (results come back as
 //! internal events, so `/skip` works while a URL resolves), re-resolve-and-restart on track
 //! failure, seek, autoplay, SponsorBlock skipping, the idle-leave timer and restore after a
-//! restart. Every user-facing outcome is a short text the command layer shows as is.
+//! restart. When everyone leaves its channel the player pauses, leaves after
+//! [`ALONE_GRACE`] and rejoins to continue when someone comes back. Every user-facing
+//! outcome is a short text the command layer shows as is.
 
 pub mod backend;
 pub mod links;
@@ -58,6 +60,13 @@ const PERSIST_EVERY: Duration = Duration::from_secs(10);
 pub const QUEUE_PAGE: usize = 10;
 const NOTHING: &str = "Nothing is playing.";
 const NOT_IN_VOICE: &str = "I'm not in a voice channel yet; use /join first.";
+/// How long the bot waits in an emptied channel (paused) before it leaves. A listener whose
+/// connection blips comes back within this without a rejoin.
+pub const ALONE_GRACE: Duration = Duration::from_secs(30);
+
+/// Counts the humans (bots excluded) in a guild's voice channel, from the gateway cache.
+/// `None` when the guild is not cached; the players then never act on an empty channel.
+pub type Audience = Arc<dyn Fn(GuildId, ChannelId) -> Option<usize> + Send + Sync>;
 
 /// A user-facing refusal or failure. The text is safe to show in Discord.
 pub type Reply<T> = Result<T, String>;
@@ -404,6 +413,7 @@ pub struct Players<B: AudioBackend> {
     services: Services,
     players: Mutex<HashMap<GuildId, PlayerHandle>>,
     bot_user: OnceLock<UserId>,
+    audience: Arc<OnceLock<Audience>>,
 }
 
 impl<B: AudioBackend> Players<B> {
@@ -425,11 +435,18 @@ impl<B: AudioBackend> Players<B> {
             services,
             players: Mutex::new(HashMap::new()),
             bot_user: OnceLock::new(),
+            audience: Arc::default(),
         }
     }
 
     pub fn set_bot_user(&self, user: UserId) {
         let _ = self.bot_user.set(user);
+    }
+
+    /// Lets the players see who is in their channel: they pause and leave when it empties,
+    /// and come back when someone joins it again. Set once, when the gateway is ready.
+    pub fn set_audience(&self, audience: Audience) {
+        let _ = self.audience.set(audience);
     }
 
     pub fn bot_user(&self) -> Option<UserId> {
@@ -454,6 +471,7 @@ impl<B: AudioBackend> Players<B> {
             self.policy,
             self.health.clone(),
             self.services.clone(),
+            self.audience.clone(),
         );
         let status = actor.subscribe();
         tokio::spawn(actor.run(rx, notices_rx));
