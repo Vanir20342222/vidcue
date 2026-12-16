@@ -19,6 +19,7 @@ tokio.workspace = true
 url.workspace = true
 vidcue-core = { path = "../../crates/vidcue-core" }
 vidcue-providers = { path = "../../crates/vidcue-providers" }
+vidcue-linkresolve = { path = "../../crates/vidcue-linkresolve" }
 reqwest = { workspace = true, features = ["rustls-tls"] }
 # In-process YouTube extraction (plan C4 Path B); patched to vendor/yt-dlp-rs by the workspace.
 yt-dlp-rs = { git = "https://github.com/aagedal/yt-dlp-rs", rev = "f67d96bdf98c5b821d0c9bf6175d328a0fa8ceab" }

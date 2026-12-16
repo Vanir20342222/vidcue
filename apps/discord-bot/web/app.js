@@ -443,7 +443,7 @@ setInterval(tick, 500);
 let searchSource = "auto";
 let lastQuery = "";
 function viewSearch(main) {
-  const input = h("input", { type: "search", placeholder: "Songs, videos, links", value: lastQuery, "aria-label": "Search", autocomplete: "off" });
+  const input = h("input", { type: "search", placeholder: "Songs, or a YouTube / Spotify / Apple Music / Deezer link", value: lastQuery, "aria-label": "Search", autocomplete: "off" });
   const results = h("div.list", { id: "results" });
   const run = async () => {
     const q = input.value.trim();

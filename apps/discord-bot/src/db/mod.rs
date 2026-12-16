@@ -1,6 +1,7 @@
 //! SQLite storage (rusqlite, bundled with FTS5). [`Store`] is the single writer thread; DC3
 //! adds queue persistence and guild settings.
 
+pub mod links;
 mod migrate;
 pub mod queue;
 pub mod settings;

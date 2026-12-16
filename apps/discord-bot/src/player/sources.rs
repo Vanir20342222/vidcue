@@ -16,9 +16,12 @@ use super::links::valid_video_id;
 use super::queue::{AddedVia, Entry, SourceRef};
 use super::resolve::{ResolveError, Resolver};
 use super::source::{SourceInput, SourceSpec};
+use vidcue_linkresolve::{Matched, Resolver as LinkResolver};
 
 /// Pages followed when expanding a playlist link.
-const COLLECTION_PAGES: usize = 8;
+const COLLECTION_PAGES: usize = 64;
+/// How long a Spotify, Apple Music or Deezer import may take.
+const IMPORT_TIMEOUT: Duration = Duration::from_secs(150);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Playable {
@@ -82,10 +85,12 @@ pub enum SearchSource {
     Library,
 }
 
-/// Anonymous YouTube / YouTube Music catalogue (no session, account 0).
+/// Anonymous YouTube / YouTube Music catalogue (no session, account 0), plus the
+/// Spotify / Apple Music / Deezer / SoundCloud link importer when one is attached.
 #[derive(Clone)]
 pub struct Catalog {
     browser: Browser,
+    links: Option<Arc<LinkResolver>>,
 }
 
 impl Catalog {
@@ -93,7 +98,64 @@ impl Catalog {
         let client = vidcue_providers::http_client(None)?;
         Ok(Self {
             browser: Browser::new(client, None, 0),
+            links: None,
         })
+    }
+
+    /// Attach the link importer; its cache lives in the bot database.
+    pub fn with_links(
+        mut self,
+        cache: Arc<dyn vidcue_linkresolve::LinkCache>,
+        ytdlp: PathBuf,
+    ) -> anyhow::Result<Self> {
+        let http = vidcue_providers::http_client(None)?;
+        let config = vidcue_linkresolve::SourcesConfig {
+            ytdlp: Some(ytdlp),
+            ..Default::default()
+        };
+        self.links = Some(Arc::new(LinkResolver::new(
+            self.browser.clone(),
+            http,
+            cache,
+            config,
+        )));
+        Ok(self)
+    }
+
+    pub fn links(&self) -> Option<&Arc<LinkResolver>> {
+        self.links.as_ref()
+    }
+
+    /// Queue entries for a Spotify, Apple Music, Deezer, SoundCloud or Bandcamp link, with
+    /// a notice when the import was cut short. `None` when the text is not such a link.
+    pub async fn import(
+        &self,
+        text: &str,
+        requester: Option<u64>,
+    ) -> Option<Result<(Vec<Entry>, Option<String>), String>> {
+        let target = vidcue_linkresolve::classify(text)?;
+        if matches!(target, vidcue_linkresolve::LinkTarget::Youtube(_)) {
+            return None;
+        }
+        let Some(links) = &self.links else {
+            return Some(Err("Music links are not set up on this bot.".into()));
+        };
+        let collection =
+            match tokio::time::timeout(IMPORT_TIMEOUT, links.import_target(target)).await {
+                Err(_) => return Some(Err("That link took too long to load.".into())),
+                Ok(Err(err)) => {
+                    tracing::warn!("link import failed: {err}");
+                    return Some(Err(import_error(&err)));
+                }
+                Ok(Ok(collection)) => collection,
+            };
+        let notice = collection.truncation_notice();
+        let entries = collection
+            .tracks
+            .into_iter()
+            .map(|meta| entry_from_track(meta, requester))
+            .collect();
+        Some(Ok((entries, notice)))
     }
 
     pub fn visitor(&self, music: bool) -> Option<String> {
@@ -199,6 +261,52 @@ impl Catalog {
     }
 }
 
+/// User-facing text for a failed import.
+fn import_error(err: &vidcue_linkresolve::LinkError) -> String {
+    use vidcue_linkresolve::LinkError;
+    match err {
+        LinkError::NotFound(_) => "That link has no songs I can read (is it private?).".into(),
+        LinkError::RateLimited { retry_after } => format!(
+            "The music service is busy; try again in {} s.",
+            retry_after.as_secs().max(1)
+        ),
+        LinkError::Unsupported(reason) => {
+            let reason = reason.trim_end_matches('.');
+            let mut chars = reason.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}.", first.to_uppercase(), chars.as_str()),
+                None => "That link is not supported.".into(),
+            }
+        }
+        LinkError::Unavailable(_) | LinkError::Unauthorized(_) => {
+            "The music service did not answer; try again in a minute.".into()
+        }
+    }
+}
+
+/// A queue entry for an imported track: pages (SoundCloud, Bandcamp) play directly, the
+/// rest are matched to YouTube when they come up.
+pub fn entry_from_track(meta: vidcue_linkresolve::TrackMeta, requester: Option<u64>) -> Entry {
+    use vidcue_linkresolve::Source;
+    let artist = (!meta.artists.is_empty()).then(|| meta.artists.join(", "));
+    let source = match meta.source {
+        Source::SoundCloud | Source::Bandcamp | Source::Direct => SourceRef::Page {
+            url: meta.url.clone(),
+        },
+        _ => SourceRef::Linked { meta: meta.clone() },
+    };
+    Entry {
+        source,
+        title: meta.title,
+        artist,
+        duration_ms: meta.duration_ms,
+        artwork: meta.artwork.filter(|a| a.starts_with("https://")),
+        requester,
+        added_via: AddedVia::Slash,
+        live: false,
+    }
+}
+
 /// Production [`Sources`].
 pub struct LiveSources {
     pub catalog: Catalog,
@@ -244,6 +352,46 @@ impl Sources for LiveSources {
                         ResolveError::RateLimited => LoadError::RateLimited,
                         other => LoadError::Failed(other.to_string()),
                     })?;
+                let (live, duration) = (stream.live, stream.duration);
+                Ok(Playable {
+                    spec: spec_from_stream(stream),
+                    live,
+                    duration,
+                })
+            }
+            SourceRef::Linked { meta } => {
+                let Some(links) = self.catalog.links() else {
+                    return Err(LoadError::Failed("music links are not set up".into()));
+                };
+                match links.match_track(None, meta).await {
+                    Matched::Youtube { video_id, .. } => {
+                        let source = SourceRef::Youtube {
+                            video_id,
+                            music: true,
+                        };
+                        let result = self.playable(&source, fresh).await;
+                        if matches!(result, Err(LoadError::Failed(_))) {
+                            // A removed or blocked video: match again next time.
+                            links.evict_match(meta).await;
+                        }
+                        result
+                    }
+                    Matched::Direct(page) => {
+                        self.playable(&SourceRef::Page { url: page.url }, fresh)
+                            .await
+                    }
+                    Matched::Unresolved(reason) => Err(LoadError::Failed(reason)),
+                }
+            }
+            SourceRef::Page { url } => {
+                let stream =
+                    self.resolver
+                        .resolve_page(url, fresh)
+                        .await
+                        .map_err(|err| match err {
+                            ResolveError::RateLimited => LoadError::RateLimited,
+                            other => LoadError::Failed(other.to_string()),
+                        })?;
                 let (live, duration) = (stream.live, stream.duration);
                 Ok(Playable {
                     spec: spec_from_stream(stream),
@@ -322,6 +470,41 @@ impl Sources for NoSources {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn imported_tracks_become_linked_or_page_entries() {
+        use vidcue_linkresolve::{Source, TrackMeta};
+        let meta = TrackMeta {
+            source: Source::Spotify,
+            source_id: "0000000000000000000001".into(),
+            title: "Song".into(),
+            artists: vec!["A".into(), "B".into()],
+            duration_ms: Some(1000),
+            artwork: Some("http://insecure.invalid/a.jpg".into()),
+            url: "https://open.spotify.com/track/0000000000000000000001".into(),
+            ..TrackMeta::default()
+        };
+        let entry = entry_from_track(meta.clone(), Some(5));
+        assert_eq!(entry.artist.as_deref(), Some("A, B"));
+        assert_eq!(entry.artwork, None, "only HTTPS artwork");
+        assert_eq!(entry.source.kind(), "spotify");
+        assert_eq!(entry.source.link().as_deref(), Some(meta.url.as_str()));
+        let json = serde_json::to_string(&entry.source).unwrap();
+        assert_eq!(
+            serde_json::from_str::<SourceRef>(&json).unwrap(),
+            entry.source
+        );
+        let page = entry_from_track(
+            TrackMeta {
+                source: Source::SoundCloud,
+                url: "https://soundcloud.com/a/b".into(),
+                ..TrackMeta::default()
+            },
+            None,
+        );
+        assert_eq!(page.source.kind(), "soundcloud");
+        assert!(matches!(page.source, SourceRef::Page { .. }));
+    }
+
     use super::*;
 
     fn media(id: &str, kind: MediaKind) -> Media {

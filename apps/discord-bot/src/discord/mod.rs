@@ -162,7 +162,10 @@ pub async fn client(
     store: Store,
     link: crate::web::access::LinkCell,
 ) -> anyhow::Result<serenity::Client> {
-    let catalog = Catalog::new()?;
+    let catalog = Catalog::new()?.with_links(
+        Arc::new(crate::db::links::DbLinkCache::new(store.clone())),
+        config.ytdlp.clone(),
+    )?;
     let (announce_tx, announce_rx) = tokio::sync::mpsc::unbounded_channel();
     let services = Services {
         sources: live_sources(&config, &catalog)?,

@@ -23,7 +23,7 @@ use crate::player::sources::{Catalog, SearchSource};
 use crate::player::{Op, PlayerHandle, timeparse};
 
 /// Longest playlist expansion.
-const COLLECTION_LIMIT: usize = 200;
+const COLLECTION_LIMIT: usize = 5000;
 const SUGGEST_BUDGET: Duration = Duration::from_millis(2000);
 const SUGGEST_TTL: Duration = Duration::from_secs(300);
 const SUGGEST_CACHE: usize = 256;
@@ -244,13 +244,17 @@ pub fn library_entry(name: &str, requester: u64) -> Entry {
     }
 }
 
-/// What `/play query` means: a library file, a YouTube video or playlist link, or a search.
+/// Queue entries for a query, plus a notice to show with them (a cut-short import).
+pub type Resolved = (Vec<Entry>, Option<String>);
+
+/// What `/play query` means: a library file, a YouTube video or playlist link, a Spotify,
+/// Apple Music, Deezer, SoundCloud or Bandcamp link, or a search.
 pub async fn resolve_query(
     data: &Data,
     query: &str,
     source: SearchSource,
     requester: u64,
-) -> Result<Vec<Entry>, String> {
+) -> Result<Resolved, String> {
     resolve_query_with(&data.config, &data.catalog, query, source, requester).await
 }
 
@@ -261,7 +265,7 @@ pub async fn resolve_query_with(
     query: &str,
     source: SearchSource,
     requester: u64,
-) -> Result<Vec<Entry>, String> {
+) -> Result<Resolved, String> {
     let query = query.trim();
     if let Some(name) = query.strip_prefix(LIBRARY_PREFIX).or(match source {
         SearchSource::Library => Some(query),
@@ -272,7 +276,14 @@ pub async fn resolve_query_with(
             .await
             .map_err(|_| "Library lookup failed.".to_owned())?
             .map_err(|e| e.to_string())?;
-        return Ok(vec![library_entry(name, requester)]);
+        return Ok((vec![library_entry(name, requester)], None));
+    }
+    if let Some(imported) = catalog.import(query, Some(requester)).await {
+        let (entries, notice) = imported?;
+        if entries.is_empty() {
+            return Err("That link has no songs.".into());
+        }
+        return Ok((entries, notice));
     }
     let timeout = |secs| Duration::from_secs(secs);
     let mut entries = match classify(query) {
@@ -307,7 +318,10 @@ pub async fn resolve_query_with(
             "That playlist could not be loaded.".to_owned()
         })?,
         None if query.starts_with("http://") || query.starts_with("https://") => {
-            return Err("Only YouTube and YouTube Music links play for now.".into());
+            return Err(
+                "That site is not supported. Links from YouTube, Spotify, Apple Music, Deezer, SoundCloud and Bandcamp work."
+                    .into(),
+            );
         }
         None => tokio::time::timeout(timeout(15), catalog.search(query, source, None, 1))
             .await
@@ -323,7 +337,7 @@ pub async fn resolve_query_with(
     for entry in &mut entries {
         entry.requester = Some(requester);
     }
-    Ok(entries)
+    Ok((entries, None))
 }
 
 /// Whether `/play query` runs a network search (not a link or a library file).
@@ -334,6 +348,7 @@ fn searches_network(query: &str, source: Option<SearchSource>) -> bool {
         && !query.starts_with("http://")
         && !query.starts_with("https://")
         && classify(query).is_none()
+        && vidcue_linkresolve::classify(query).is_none()
 }
 
 /// Joins if needed, follows the guild's now-playing message in `channel`, and enqueues.
@@ -362,7 +377,10 @@ fn choice(title: &str, artist: Option<&str>) -> String {
 async fn autocomplete_play(ctx: Context<'_>, partial: &str) -> CreateAutocompleteResponse {
     let data = ctx.data();
     let partial = partial.trim().to_owned();
-    if partial.starts_with("http") || classify(&partial).is_some() {
+    if partial.starts_with("http")
+        || classify(&partial).is_some()
+        || vidcue_linkresolve::classify(&partial).is_some()
+    {
         let choices = (partial.len() <= 100)
             .then(|| serenity::AutocompleteChoice::new(partial.clone(), partial.clone()));
         return CreateAutocompleteResponse::new().set_choices(choices.into_iter().collect());
@@ -478,17 +496,19 @@ pub async fn play(
     ctx.defer().await?;
     let source = source.unwrap_or(SearchSource::Auto);
     let result = match resolve_query(ctx.data(), &query, source, user).await {
-        Ok(entries) => {
-            add(
-                ctx.data(),
-                &ctl,
-                ctx.channel_id(),
-                entries,
-                position,
-                shuffle.unwrap_or(false),
-            )
-            .await
-        }
+        Ok((entries, notice)) => add(
+            ctx.data(),
+            &ctl,
+            ctx.channel_id(),
+            entries,
+            position,
+            shuffle.unwrap_or(false),
+        )
+        .await
+        .map(|text| match notice {
+            Some(notice) => format!("{text}\n{notice}"),
+            None => text,
+        }),
         Err(text) => Err(text),
     };
     match result {

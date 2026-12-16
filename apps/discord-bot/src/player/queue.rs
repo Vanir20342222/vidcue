@@ -22,6 +22,14 @@ pub enum SourceRef {
     Local {
         name: String,
     },
+    /// A Spotify, Apple Music or Deezer track, matched to YouTube when it is about to play.
+    Linked {
+        meta: vidcue_linkresolve::TrackMeta,
+    },
+    /// A SoundCloud or Bandcamp page, played through external yt-dlp.
+    Page {
+        url: String,
+    },
 }
 
 impl SourceRef {
@@ -31,21 +39,34 @@ impl SourceRef {
             Self::Youtube { music: true, .. } => "ytmusic",
             Self::Youtube { music: false, .. } => "youtube",
             Self::Local { .. } => "local",
+            Self::Linked { meta } => match meta.source {
+                vidcue_linkresolve::Source::Spotify => "spotify",
+                vidcue_linkresolve::Source::Apple => "apple",
+                vidcue_linkresolve::Source::Deezer => "deezer",
+                vidcue_linkresolve::Source::Tidal => "tidal",
+                _ => "url",
+            },
+            Self::Page { url } if url.contains("soundcloud.com/") => "soundcloud",
+            Self::Page { .. } => "url",
         }
     }
 
     pub fn video_id(&self) -> Option<&str> {
         match self {
             Self::Youtube { video_id, .. } => Some(video_id),
-            Self::Local { .. } => None,
+            Self::Local { .. } | Self::Linked { .. } | Self::Page { .. } => None,
         }
     }
 
     /// A public link for `/grab` and the now-playing embed.
     pub fn link(&self) -> Option<String> {
-        self.video_id().map(|id| {
-            super::links::watch_url(id, matches!(self, Self::Youtube { music: true, .. }))
-        })
+        match self {
+            Self::Linked { meta } => Some(meta.url.clone()),
+            Self::Page { url } => Some(url.clone()),
+            _ => self.video_id().map(|id| {
+                super::links::watch_url(id, matches!(self, Self::Youtube { music: true, .. }))
+            }),
+        }
     }
 }
 
