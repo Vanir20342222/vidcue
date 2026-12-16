@@ -180,18 +180,21 @@ internal fun MoviesPage(vm: YtuiViewModel) {
             }
         if (!noticeSeen) item("notice") { AlphaNotice(MovieLibrary::acceptNotice) }
         if (detailLoading || detailError.isNotBlank()) item("title-status") {
-            Column(Modifier.padding(horizontal = MediaTokens.textInset)) {
-                Text(if (detailLoading) "Loading seasons and title details…" else detailError)
-                if (!detailLoading) Pill("Retry title", onClick = { detailRetry++ })
+            Column(Modifier.padding(horizontal = MediaTokens.textInset), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (detailLoading) MediaSpinner(Modifier.size(MediaTokens.iconLg))
+                else {
+                    ErrorLine(detailError, tag = "movie-title-error")
+                    SecondaryAction("Try again", glyph = Glyph.Refresh) { detailRetry++ }
+                }
             }
         }
         if (!browsing) {
             // While searching, results fill a poster grid directly under the field.
             item("results") {
-                if (searching) Text("Searching movies and series…", Modifier.padding(horizontal = MediaTokens.textInset))
+                if (searching) MediaSpinner(Modifier.padding(horizontal = MediaTokens.textInset).size(MediaTokens.iconLg))
                 if (searchError.isNotBlank()) {
-                    Text(searchError, Modifier.padding(horizontal = MediaTokens.textInset))
-                    Pill("Retry search", onClick = { searchRetry++ })
+                    ErrorLine(searchError, Modifier.padding(horizontal = MediaTokens.textInset), tag = "movie-search-error")
+                    SecondaryAction("Try again", Modifier.padding(horizontal = MediaTokens.textInset), glyph = Glyph.Refresh) { searchRetry++ }
                 }
                 if (results.isEmpty() && !searching && searchError.isBlank())
                     Text(
@@ -303,7 +306,7 @@ private fun AlphaNotice(accept: () -> Unit) {
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Pill("Got it", Modifier.align(Alignment.End), PillStyle.Tonal, onClick = accept)
+        SecondaryAction("Got it", Modifier.align(Alignment.End), action = accept)
     }
 }
 
@@ -355,18 +358,7 @@ private fun Hero(title: MovieTitle, resumeOf: Pair<MoviePick, MovieResume>?, onP
                     Brush.horizontalGradient(0f to Color.Black.copy(alpha = 0.45f), 0.7f to Color.Transparent)
                 )
         )
-        if (title.series)
-            Text(
-                "SERIES",
-                Modifier.align(Alignment.TopStart)
-                    .padding(14.dp)
-                    .clip(MediaTokens.chip)
-                    .background(Color.Black.copy(alpha = 0.45f))
-                    .padding(horizontal = 8.dp, vertical = 3.dp),
-                style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.4.sp),
-                fontWeight = FontWeight.Bold,
-                color = ink,
-            )
+        if (title.series) ArtworkBadge(false, "Series", Modifier.align(Alignment.TopStart).padding(8.dp))
         Column(
             Modifier.align(Alignment.BottomStart)
                 .padding(start = 18.dp, end = 18.dp, bottom = if (resume != null) 22.dp else 18.dp)
@@ -398,7 +390,7 @@ private fun Hero(title: MovieTitle, resumeOf: Pair<MoviePick, MovieResume>?, onP
                 Pill(
                     if (resumeOf != null) "Resume" else if (title.series) "Episodes" else "Play",
                     Modifier.testTag("movies-hero-play"),
-                    PillStyle.Primary,
+                    PillStyle.OnVideo,
                     glyph = Glyph.Play,
                     onClick = onPlay,
                 )
@@ -447,7 +439,7 @@ private fun HeroTag(text: String, glyph: Glyph?) {
 @Composable
 private fun Shelf(title: String, content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(title, Modifier.padding(horizontal = MediaTokens.textInset), style = MaterialTheme.typography.titleLarge)
+        ShelfHeading(title)
         LazyRow(
             contentPadding = PaddingValues(horizontal = MediaTokens.textInset),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -478,7 +470,7 @@ private fun PosterGrid(heading: String, titles: List<MovieTitle>, resume: Map<St
         Modifier.padding(horizontal = MediaTokens.textInset).testTag("movies-grid"),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Text(heading, style = MaterialTheme.typography.titleLarge)
+        ShelfHeading(heading, inset = 0.dp)
         for (row in titles.chunked(columns))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 for (t in row) {
@@ -541,7 +533,7 @@ private fun ContinueCard(pick: MoviePick, resume: MovieResume, onClick: () -> Un
             Box(
                 Modifier.fillMaxSize()
                     .clip(MediaTokens.medium)
-                    .background(Brush.verticalGradient(0.5f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.7f)))
+                    .background(MediaTokens.artScrim(0.5f))
             )
             ArtworkBadge(
                 false,
@@ -627,7 +619,7 @@ private fun DownloadsSection(
 ) {
     val context = LocalContext.current
     Column(Modifier.padding(horizontal = MediaTokens.textInset), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Downloads", style = MaterialTheme.typography.titleLarge)
+        ShelfHeading("Downloads", inset = 0.dp)
         for (t in transfers.values) TransferRow(t)
         for (d in downloads.values.sortedByDescending { it.savedAt })
             Row(
@@ -891,7 +883,7 @@ private fun MovieSheet(
         }
         // One full-width primary action (offline copy first), then the secondary actions.
         if (download != null)
-            Pill("Play download", Modifier.testTag("movie-play-offline"), PillStyle.Primary, glyph = Glyph.Play, fill = true) {
+            Pill("Play download", Modifier.testTag("movie-play-offline"), PillStyle.Inverse, glyph = Glyph.Play, fill = true) {
                 pauseAppPlayback(vm)
                 MoviePlayerActivity.offline(context, download)
             }
@@ -904,7 +896,7 @@ private fun MovieSheet(
                     else -> "Play"
                 },
                 Modifier.testTag("movie-play"),
-                PillStyle.Primary,
+                PillStyle.Inverse,
                 enabled = !checking,
                 glyph = Glyph.Play,
                 fill = true,
@@ -915,9 +907,9 @@ private fun MovieSheet(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             when {
                 download != null ->
-                    Pill("Remove", style = PillStyle.Destructive) { MovieLibrary.delete(pick.key) }
+                    QuietAction("Remove", destructive = true) { MovieLibrary.delete(pick.key) }
                 transfer != null && transfer.error.isEmpty() ->
-                    Pill("Cancel download", style = PillStyle.Quiet) { MovieLibrary.cancel(pick.key) }
+                    QuietAction("Cancel download") { MovieLibrary.cancel(pick.key) }
                 else ->
                     Pill("Download", Modifier.testTag("movie-download"), enabled = !checking, glyph = Glyph.Download) {
                         if (title.cinecat)
@@ -938,13 +930,7 @@ private fun MovieSheet(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         // Failures show beside the action that caused them, not below a long episode list.
-        if (checkError.isNotEmpty())
-            Text(
-                checkError,
-                Modifier.testTag("movie-error"),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.error,
-            )
+        if (checkError.isNotEmpty()) ErrorLine(checkError, tag = "movie-error")
         Text(title.synopsis, style = MaterialTheme.typography.bodyLarge)
         Text(
             "${title.credit} · ${title.license}",
@@ -974,9 +960,7 @@ private fun SheetBanner(title: MovieTitle, onDismiss: () -> Unit) {
             MoviePoster(title, Modifier.fillMaxSize(), shape = null)
             Box(
                 Modifier.fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(0.3f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.82f))
-                    )
+                    .background(MediaTokens.artScrim(0.3f))
             )
             Row(
                 Modifier.align(Alignment.BottomStart).padding(14.dp).fillMaxWidth(),
@@ -1252,14 +1236,14 @@ private fun StreamUrlPanel(vm: YtuiViewModel) {
             MediaChip("Video file", effectiveKind == "file") { kind = "file" }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Pill(if (checking) "Checking…" else "Play", style = PillStyle.Primary, enabled = valid && !checking, glyph = Glyph.Play, onClick = ::play)
+            Pill(if (checking) "Checking…" else "Play", style = PillStyle.Inverse, enabled = valid && !checking, glyph = Glyph.Play, onClick = ::play)
             Pill("Download", enabled = valid, glyph = Glyph.Download) {
                 MovieLibrary.download(key, label, listOf(source))
                 status = "Added to Downloads."
             }
         }
         if (url.isNotBlank() && !valid)
-            Text("Enter a full http(s) link.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            ErrorLine("Enter a full http(s) link.", tag = "movie-link-error")
         if (status.isNotEmpty())
             Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }

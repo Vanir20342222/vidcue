@@ -80,7 +80,7 @@ internal object PlaybackContexts {
                 "request" to if (finite) request else json("Related" to id),
                 "source_url" to media.url,
                 "source_id" to id,
-                "music" to (tab == 2 || media.kind == "song" || media.musicSource),
+                "music" to (tab == 2 || media.kind == "song" || media.musicSource || feed.music == true),
             )
             .apply { if (finite) put("items", JSONArray(feed.cards.take(500).map { it.value })) }
     }

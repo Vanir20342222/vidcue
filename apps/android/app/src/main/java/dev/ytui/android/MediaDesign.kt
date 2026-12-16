@@ -29,6 +29,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
@@ -70,15 +71,17 @@ internal object MediaTokens {
     val textInset = 16.dp
     val small = RoundedCornerShape(8.dp)
     val medium = RoundedCornerShape(12.dp)
-    /** Feed artwork: a softer radius than controls, so pictures read as objects. */
+    /** Feed, shelf and now-playing artwork: one radius for every picture larger than a row thumbnail. */
+    val feedArt = medium
+    /** Containers (setting groups, notices, transfer cards); not artwork. */
     val card = RoundedCornerShape(16.dp)
-    /** The mini player: a little tighter than cards, so its progress line can run along its edge. */
+    /** Floating bars at the bottom (dock, mini player, selection bar): tight enough for an edge progress line. */
     val miniPlayer = RoundedCornerShape(16.dp)
     /** Portrait watch-page video: flush with the top edge, rounded where it meets the page. */
     val cardBottom = RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp)
     val chip = RoundedCornerShape(12.dp)
     val menu = RoundedCornerShape(16.dp)
-    /** Navigation dock and mini player: a soft capsule. */
+    /** Tablet rail, panels and capsules that are not bottom bars; bottom bars use [miniPlayer]. */
     val dock = RoundedCornerShape(28.dp)
     val pill = RoundedCornerShape(50)
     val sheet = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
@@ -90,6 +93,18 @@ internal object MediaTokens {
     val sideSheetInset = 12.dp
     /** Small framed artwork inside rows and transfer chips. */
     val thumb = RoundedCornerShape(8.dp)
+    /** Row thumbnail widths: 16:9 video and square (music, playlists). Rows clip them with [thumb]. */
+    val rowThumbVideo = 104.dp
+    val rowThumbSquare = 56.dp
+    /** Elevation of everything that floats over content (dock, mini player, notices, selection bar). */
+    val floatingShadow = 14.dp
+    /** Icon sizes: badges, inline metadata and secondary row glyphs, rows and secondary controls, primary and navigation. */
+    val iconXs = 14.dp
+    val iconSm = 18.dp
+    val icon = 20.dp
+    val iconLg = 24.dp
+    /** Space after the last list row, above the floating bars' overlay. */
+    val listEnd = 24.dp
     /** Duration and live badges over artwork. */
     val badge = RoundedCornerShape(8.dp)
     /** The app's own mark (launcher art) wherever it appears in the interface. */
@@ -102,6 +117,11 @@ internal object MediaTokens {
     /** A deeper pink with readable contrast on Vidcue Light's pale background. */
     val brandAccentLight = Color(0xffd6336c)
     val videoScrim = Color.Black.copy(alpha = 0.72f)
+    /** Bottom scrim that keeps white text readable over any artwork. */
+    fun artScrim(from: Float = 0.4f): Brush =
+        Brush.verticalGradient(from to Color.Transparent, 1f to Color.Black.copy(alpha = 0.78f))
+    /** A muted violet mixed into the chrome wash where artwork gives no colour. */
+    val chromeWash = Color(0xFF6B5B95)
     /** Flat backing behind the native video transports: 3:1 for white glyphs over white video. */
     val videoChromeDisc = Color(0x8C0B0D10)
     /** Light hairline that gives glass discs and panels a lit edge. */
@@ -1312,9 +1332,9 @@ internal fun MediaListRow(
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         artwork(
-            Modifier.width(if (square) 56.dp else 104.dp)
+            Modifier.width(if (square) MediaTokens.rowThumbSquare else MediaTokens.rowThumbVideo)
                 .aspectRatio(if (square) 1f else 16f / 9f)
-                .clip(MediaTokens.small)
+                .clip(MediaTokens.thumb)
         )
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(

@@ -864,7 +864,7 @@ internal fun Panel(
     headerBack: (() -> Unit)? = null,
     headerBackTag: String = "",
     showHeader: Boolean = true,
-    /** A small line above the title ("PLAYING FROM PLAYLIST"). */
+    /** A small sentence-case line above the title ("Playing from playlist"). */
     caption: String? = null,
     /** A full-screen header reserves the right slot to centre its title; off when it has actions. */
     balanceTitle: Boolean = full,
@@ -933,8 +933,8 @@ internal fun Panel(
                     ) {
                         if (caption != null)
                             Text(
-                                caption.uppercase(),
-                                style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.sp),
+                                caption,
+                                style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                             )
@@ -1399,7 +1399,9 @@ private fun BrowsePane(
     val shelves =
         remember(feed.cards, tab, feed.request) {
             val searching = (feed.request as? JSONObject)?.has("Search") == true
-            if (tab !in 1..2 || searching) null
+            // Library playlists: a Music shelf (square covers) and a Videos shelf.
+            if (PlaylistCatalogs.splitsByCatalog(tab, feed.request)) PlaylistCatalogs.shelves(feed.cards)
+            else if (tab !in 1..2 || searching) null
             else
                 feed.cards
                     .groupBy {
@@ -1511,7 +1513,7 @@ private fun BrowsePane(
             refreshing && feed.loading,
             onRefresh = {
                 refreshing = true
-                vm.navigate(request = feed.request, remember = false)
+                vm.navigate(request = feed.request, remember = false, music = feed.music)
             },
             state = pullState,
             indicator = {
@@ -1593,11 +1595,11 @@ private fun BrowsePane(
                 state = grid,
                 contentPadding =
                     PaddingValues(
-                        start = if (tab in 2..3) 16.dp else 0.dp,
-                        end = if (tab in 2..3) 16.dp else 0.dp,
+                        start = if (tab in 2..3) MediaTokens.textInset else 0.dp,
+                        end = if (tab in 2..3) MediaTokens.textInset else 0.dp,
                         // A collection's wash starts right under the title row it continues.
                         top = headerSpace,
-                        bottom = 24.dp + LocalBottomOverlay.current,
+                        bottom = MediaTokens.listEnd + LocalBottomOverlay.current,
                     ),
                 horizontalArrangement = Arrangement.spacedBy(if (tab in 2..3) 12.dp else 8.dp),
                 // Lists of rows sit close together, as in music apps; cards and shelves breathe.
@@ -1644,11 +1646,8 @@ private fun BrowsePane(
                             if (needsAccount) Glyph.Account else Glyph.Offline,
                             if (needsAccount) "Sign in to see this" else "This page didn't load",
                             // The engine's account messages point at menus by name; on this
-                            // screen the button below is the way there.
-                            if (needsAccount)
-                                "Sign in to YouTube, or import a session from another browser, " +
-                                    "to open this page."
-                            else pageError,
+                            // screen the button below is the way there, so no detail is needed.
+                            if (needsAccount) "" else pageError,
                             // Lower on the page, not pinned under the header.
                             Modifier.padding(top = emptyStateTop),
                         ) {
@@ -1710,7 +1709,9 @@ private fun BrowsePane(
                             contentType = "shelf-head",
                         ) {
                             val songs = cards.all { it.isSongRow(tab) }
-                            val showAll = tab == 2 && !songs && cards.size > 2
+                            val showAll =
+                                (tab == 2 || PlaylistCatalogs.splitsByCatalog(tab, feed.request)) &&
+                                    !songs && cards.size > 2
                             ShelfHeading(
                                 heading,
                                 Modifier.testTag("shelf-$section"),
@@ -1768,7 +1769,13 @@ private fun BrowsePane(
                             ) {
                                 items(cards, key = { it.key }, contentType = { "shelf-card" }) { media ->
                                     // Large covers, as YouTube Music's shelves: two and a peek on a phone.
-                                    val shelfWidth = if (tab == 1) 272.dp else 176.dp
+                                    val shelfWidth =
+                                        when {
+                                            tab == 1 -> 272.dp
+                                            // Library video playlists keep a readable 16:9 cover.
+                                            tab == 0 && !PlaylistCatalogs.music(media) -> 240.dp
+                                            else -> 176.dp
+                                        }
                                     CompositionLocalProvider(
                                         LocalArtworkPixels provides with(density) { shelfWidth.roundToPx() }
                                     ) {
@@ -1938,14 +1945,9 @@ private fun BrowsePane(
                                 tab == 3 && feed.request == "Favorites" -> "No saved stations"
                                 else -> "Nothing here yet"
                             },
-                            // The title and the button say enough for search and saved stations.
+                            // The title and the button say enough; only an engine notice adds detail.
                             if (searchResults || (tab == 3 && feed.request == "Favorites")) ""
-                            else feed.notice
-                                ?: when (tab) {
-                                    3 -> "Search for a station, or browse by country or genre."
-                                    0 -> "What you save, like or add to a playlist appears here."
-                                    else -> "Search for something to watch, or sign in for a Home made for you."
-                                },
+                            else feed.notice ?: "",
                             Modifier.padding(top = emptyStateTop),
                         ) {
                             // The sheet it opens is "Browse stations"; the button matches the chip above.
@@ -2249,7 +2251,8 @@ internal fun Artwork(
     media: MediaCard,
     modifier: Modifier,
     enabled: Boolean = true,
-    shape: androidx.compose.ui.graphics.Shape = MediaTokens.small,
+    /** Row thumbnails keep [MediaTokens.thumb]; feed, shelf and hero artwork pass [MediaTokens.feedArt]. */
+    shape: androidx.compose.ui.graphics.Shape = MediaTokens.thumb,
 ) {
     val frame =
         modifier
@@ -2385,7 +2388,7 @@ private fun MediaRow(
     shelf: Boolean = false,
     openMenu: (MediaCard, Boolean) -> Unit,
 ) {
-    val square = tab in 2..3 || media.kind in setOf("album", "song", "station")
+    val square = tab in 2..3 || media.kind in setOf("album", "song", "station") || PlaylistCatalogs.music(media)
     // Feed videos sit inside a small side margin with rounded corners, the same treatment as
     // the cards in shelves, so a page never mixes square-cut and rounded artwork.
     val bleed = !square && !shelf
@@ -2421,7 +2424,7 @@ private fun MediaRow(
             if (current) PlayingBars(playing, Modifier.align(Alignment.TopStart))
             // Music's albums and mixes: a small play mark in the corner, as YouTube Music's,
             // so a card reads as playable without a caption.
-            else if (shelf && tab == 2 && media.collection)
+            else if (shelf && media.collection && (tab == 2 || PlaylistCatalogs.music(media)))
                 Box(
                     Modifier.align(Alignment.TopStart).padding(8.dp).size(24.dp)
                         .background(Color.Black.copy(alpha = 0.45f), CircleShape),
@@ -2640,9 +2643,10 @@ internal fun ActionSheetHeader(media: MediaCard, thumbnails: Boolean, square: Bo
     ) {
         Artwork(
             media,
-            Modifier.width(if (square) 64.dp else 112.dp).aspectRatio(if (square) 1f else 16f / 9f),
+            Modifier.width(if (square) MediaTokens.rowThumbSquare else MediaTokens.rowThumbVideo)
+                .aspectRatio(if (square) 1f else 16f / 9f),
             thumbnails,
-            shape = MediaTokens.medium,
+            shape = MediaTokens.thumb,
         )
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(
@@ -2679,7 +2683,7 @@ private fun WideMediaRow(
         horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Box(Modifier.fillMaxWidth(0.25f).aspectRatio(16f / 9f)) {
-            Artwork(media, Modifier.fillMaxSize().clickable { vm.play(media) }, thumbnails)
+            Artwork(media, Modifier.fillMaxSize().clickable { vm.play(media) }, thumbnails, shape = MediaTokens.feedArt)
             MediaDurationBadge(media, mobile, Modifier.align(Alignment.BottomEnd))
         }
         Column(
@@ -2768,7 +2772,7 @@ internal fun PlayerPane(
                 EmptyMediaState(
                     Glyph.Music,
                     "Nothing playing yet",
-                    "Choose a video, song or station to get started.",
+                    "",
                 )
                 return@Column
             }
@@ -2788,6 +2792,7 @@ internal fun PlayerPane(
                         MediaCard(player.media!!),
                         Modifier.fillMaxWidth().aspectRatio(16f / 9f),
                         config.optBoolean("thumbnails", true),
+                        shape = MediaTokens.feedArt,
                     )
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
@@ -2822,7 +2827,7 @@ internal fun PlayerPane(
                 player.value
                     .optString("error")
                     .takeUnless { it.isBlank() || it == "null" }
-                    ?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    ?.let { ErrorLine(it, tag = "player-error") }
             }
             if (player.preview) {
                 Text(
@@ -4006,7 +4011,7 @@ private fun AccountPanel(vm: YtuiViewModel, close: () -> Unit) {
             Pill(
                 "Sign in to YouTube",
                 Modifier.testTag("account-sign-in"),
-                PillStyle.Primary,
+                PillStyle.Inverse,
                 fill = true,
             ) {
                 vm.effect("login")
@@ -4211,7 +4216,7 @@ private fun QueuePanel(vm: YtuiViewModel, close: () -> Unit) {
             EmptyMediaState(
                 Glyph.Queue,
                 "Queue is empty",
-                "Add a video or song to play it next.",
+                "",
                 Modifier.testTag("queue-empty"),
             )
         else {
@@ -4332,7 +4337,7 @@ private fun HistoryPanel(vm: YtuiViewModel, close: () -> Unit) {
             EmptyMediaState(
                 Glyph.History,
                 "No history yet",
-                "Videos and songs you play appear here.",
+                "",
             )
         else
             LazyColumn(
@@ -4497,7 +4502,7 @@ private fun LyricsPanel(vm: YtuiViewModel, close: () -> Unit) {
             EmptyMediaState(
                 Glyph.Lyrics,
                 "No lyrics found",
-                "YouTube Music has no lyrics for this song. Search LRCLIB with an edited title and artist, or write your own.",
+                "Search LRCLIB or write your own.",
             ) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),

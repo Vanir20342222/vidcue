@@ -48,5 +48,11 @@ final class NetworkSettings {
     PlaybackCache.cancel();
   }
 
+  /** The default network changed: new routes for media requests and no stale preloads. */
+  static void routeChanged() {
+    revision.incrementAndGet();
+    PlaybackCache.cancel();
+  }
+
   private NetworkSettings() {}
 }

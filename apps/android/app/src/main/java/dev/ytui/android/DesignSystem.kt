@@ -365,7 +365,7 @@ internal fun Modifier.pressScale(source: InteractionSource, pressed: Float = 0.9
 }
 
 internal enum class PillStyle {
-    /** Ink-filled: the one main action on a screen. */
+    /** Accent-filled; reserved for onboarding. Main actions elsewhere use [Inverse] (see `Action`). */
     Primary,
     /** Raised neutral fill. */
     Tonal,
@@ -375,6 +375,8 @@ internal enum class PillStyle {
     Destructive,
     /** The page's ink (white on dark), for a main action that is not a playing state. */
     Inverse,
+    /** [Inverse] over video and artwork: white fill and black ink in every theme. */
+    OnVideo,
 }
 
 /** Shared pill button. Keeps a 48dp touch height; the visible pill can be shorter. */
@@ -396,6 +398,7 @@ internal fun Pill(
             // Translucent, as chips and tiles: it sits on a wash or a sheet without a grey hole.
             PillStyle.Tonal -> colors.onSurface.copy(alpha = 0.12f)
             PillStyle.Inverse -> colors.onBackground
+            PillStyle.OnVideo -> MediaTokens.videoInk
             else -> MediaTokens.transparent
         }
     val ink =
@@ -403,6 +406,7 @@ internal fun Pill(
             PillStyle.Primary -> colors.onPrimary
             PillStyle.Destructive -> colors.error
             PillStyle.Inverse -> colors.background
+            PillStyle.OnVideo -> Color.Black
             else -> colors.onSurface
         }
     val source = remember { MutableInteractionSource() }
@@ -414,7 +418,7 @@ internal fun Pill(
                 .then(if (fill) Modifier.fillMaxWidth() else Modifier)
                 .clip(MediaTokens.pill)
                 .background(
-                    if (enabled || (style != PillStyle.Primary && style != PillStyle.Inverse)) container
+                    if (enabled || (style != PillStyle.Primary && style != PillStyle.Inverse && style != PillStyle.OnVideo)) container
                     else container.copy(alpha = 0.28f)
                 )
                 .clickable(
@@ -431,7 +435,7 @@ internal fun Pill(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
         ) {
-            if (glyph != null) MediaIcon(glyph, Modifier.size(18.dp))
+            if (glyph != null) MediaIcon(glyph, Modifier.size(MediaTokens.iconSm))
             Text(
                 label,
                 style = MaterialTheme.typography.labelLarge,
@@ -791,6 +795,18 @@ internal fun GlyphBadge(glyph: Glyph, size: Dp = 64.dp, tint: Color = MaterialTh
     }
 }
 
+/** Inline error under a form, a player or a list; quiet, never an overlay. */
+@Composable
+internal fun ErrorLine(text: String?, modifier: Modifier = Modifier, tag: String = "sync-error") {
+    if (text.isNullOrBlank()) return
+    Text(
+        text,
+        modifier.fillMaxWidth().padding(horizontal = 4.dp).testTag(tag),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.error,
+    )
+}
+
 /** Header used inside sheets and settings pages; sentence case, no capitals. */
 @Composable
 internal fun GroupLabel(title: String, modifier: Modifier = Modifier) {
@@ -917,7 +933,7 @@ internal fun SheetClose(dismiss: () -> Unit) {
                 .indication(source, SoftIndication),
             contentAlignment = Alignment.Center,
         ) {
-            MediaIcon(Glyph.Close, Modifier.size(16.dp), MaterialTheme.colorScheme.onSurface)
+            MediaIcon(Glyph.Close, Modifier.size(MediaTokens.iconSm), MaterialTheme.colorScheme.onSurface)
         }
     }
 }

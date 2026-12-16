@@ -40,7 +40,7 @@ private val SIDEBAR_LIBRARY =
         Triple("Sleep timer", "sleep", Glyph.Sleep),
     )
 
-private val RowShape = RoundedCornerShape(12.dp)
+private val RowShape = MediaTokens.medium
 
 /**
  * Tablet navigation: a full-height floating sidebar beside the window's edge, with named destinations,
@@ -98,11 +98,10 @@ internal fun TabletSidebar(
                             .background(colors.outlineVariant)
                     )
                     Text(
-                        "YOUR ACTIVITY",
-                        Modifier.padding(start = 14.dp, bottom = 6.dp),
-                        style = MaterialTheme.typography.labelMedium,
+                        "Your activity",
+                        Modifier.padding(start = 12.dp, bottom = 4.dp),
+                        style = MaterialTheme.typography.titleSmall,
                         color = colors.onSurfaceVariant,
-                        letterSpacing = 1.sp,
                     )
                     SIDEBAR_LIBRARY.forEach { (title, name, glyph) ->
                         LibraryRow(title, glyph, "sidebar-$name") { openDialog(name) }
@@ -155,7 +154,7 @@ private fun Destination(
         @Composable {
             MediaIcon(
                 glyph,
-                Modifier.size(if (compact) 24.dp else 22.dp)
+                Modifier.size(MediaTokens.iconLg)
                     .pressScale(source, 0.9f)
                     .then(if (index == 0) Modifier.trackCentre { DownloadFlight.target = it } else Modifier)
                     .graphicsLayer {
@@ -194,9 +193,9 @@ private fun Destination(
         }
     else
         Row(
-            modifier.heightIn(min = 48.dp).clip(RowShape).background(fill).padding(horizontal = 14.dp),
+            modifier.heightIn(min = 48.dp).clip(RowShape).background(fill).padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             icon()
             Text(
@@ -219,15 +218,17 @@ private fun LibraryRow(title: String, glyph: Glyph, tag: String, open: () -> Uni
             .heightIn(min = 48.dp)
             .clip(RowShape)
             .clickable(source, LocalIndication.current, role = Role.Button, onClick = open)
-            .padding(horizontal = 14.dp)
+            .padding(horizontal = 12.dp)
             .testTag(tag),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        MediaIcon(glyph, Modifier.size(20.dp).pressScale(source, 0.9f), colors.onSurfaceVariant)
+        // The same icon size and type as the destinations above, in the quieter ink.
+        MediaIcon(glyph, Modifier.size(MediaTokens.iconLg).pressScale(source, 0.9f), colors.onSurfaceVariant)
         Text(
             title,
-            style = MaterialTheme.typography.bodyLarge,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Medium,
             color = colors.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

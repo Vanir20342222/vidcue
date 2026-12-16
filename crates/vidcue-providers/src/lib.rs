@@ -12,6 +12,7 @@ pub mod lyrics;
 pub mod movie_catalog;
 pub mod music_lyrics;
 pub mod paths;
+pub mod playlist_catalogs;
 pub mod radio;
 pub mod sponsorblock;
 pub mod watch;

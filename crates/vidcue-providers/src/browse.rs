@@ -155,6 +155,11 @@ impl Browser {
         None
     }
 
+    /// Points both clients at a loopback fixture server.
+    #[cfg(test)]
+    pub(crate) fn set_test_origins(&mut self, origin: &str) {
+        self.origins = [origin.into(), origin.into()];
+    }
     pub fn authenticated(&self) -> bool {
         self.session.is_some()
     }
@@ -234,7 +239,7 @@ impl Browser {
     async fn invalidate(&self, music: bool) {
         *(if music { &self.music } else { &self.web }).lock().await = None;
     }
-    async fn post(&self, music: bool, endpoint: &str, body: Value) -> Result<Value> {
+    pub(crate) async fn post(&self, music: bool, endpoint: &str, body: Value) -> Result<Value> {
         // A stale client version/visitor context can be rejected with 400/412.
         // Renew it once; never loop on authentication, consent, or rate limits.
         for attempt in 0..2 {
@@ -1202,6 +1207,8 @@ fn parse_lockup(r: &Value, music: bool) -> Option<Media> {
         .unwrap_or_default();
     let kind = r.get("contentType").and_then(Value::as_str).unwrap_or("");
     let collection = kind.contains("PLAYLIST");
+    // Lockups carry no Music page type; the list id (and the listing client) decide.
+    let catalog = collection.then(|| vidcue_core::playlist_catalog(id, None, music));
     // Modern WEB home/related cards put views and age in a second metadata row,
     // rather than the classic renderer's viewCountText/publishedTimeText fields.
     // Keep the server's localized labels instead of guessing numeric counts/dates.
@@ -1245,17 +1252,14 @@ fn parse_lockup(r: &Value, music: bool) -> Option<Media> {
         duration,
         thumbnail: thumb(r),
         thumbnails: thumbnails(r),
-        kind: if collection {
-            MediaKind::Playlist
-        } else if music {
-            MediaKind::Song
-        } else {
-            MediaKind::Video
+        kind: match catalog {
+            Some((kind, _)) => kind,
+            None if music => MediaKind::Song,
+            None => MediaKind::Video,
         },
-        url: if collection {
-            format!("https://www.youtube.com/playlist?list={id}")
-        } else {
-            format!("https://www.youtube.com/watch?v={id}")
+        url: match catalog {
+            Some((_, catalog)) => vidcue_core::playlist_url(id, catalog),
+            None => format!("https://www.youtube.com/watch?v={id}"),
         },
         browse_id: collection.then(|| format!("VL{id}")),
         channel_thumbnail: channel_avatar(r),
@@ -1276,6 +1280,21 @@ fn episode_video(browse_id: &str) -> Option<&str> {
             && id
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    })
+}
+/// YouTube Music's own name for the page a card opens (`MUSIC_PAGE_TYPE_PLAYLIST`,
+/// `MUSIC_PAGE_TYPE_ALBUM`, …), read from the same three links as the card's browse id.
+fn music_page_type(r: &Value) -> Option<&str> {
+    const CONFIG: &str = "/browseEndpoint/browseEndpointContextSupportedConfigs/browseEndpointContextMusicConfig/pageType";
+    [
+        "/navigationEndpoint",
+        "/title/runs/0/navigationEndpoint",
+        "/flexColumns/0/musicResponsiveListItemFlexColumnRenderer/text/runs/0/navigationEndpoint",
+    ]
+    .into_iter()
+    .find_map(|link| {
+        r.pointer(&format!("{link}{CONFIG}"))
+            .and_then(Value::as_str)
     })
 }
 fn parse_renderer(name: &str, r: &Value, music: bool) -> Option<Media> {
@@ -1428,34 +1447,35 @@ fn parse_renderer(name: &str, r: &Value, music: bool) -> Option<Media> {
         if vidcue_core::is_channel_id(id) {
             item.channel_id = id.into();
         }
-        item.kind = if id.starts_with("UC") {
-            if music {
+        if id.starts_with("UC") {
+            item.kind = if music {
                 MediaKind::Artist
             } else {
                 MediaKind::Channel
-            }
-        } else if id.starts_with("MPRE") {
-            MediaKind::Album
-        } else {
-            MediaKind::Playlist
-        };
-        item.url = if let Some(list) = id.strip_prefix("VL") {
-            format!("https://www.youtube.com/playlist?list={list}")
-        } else {
-            format!(
+            };
+            item.url = format!(
                 "https://{}/browse/{id}",
                 if music {
                     "music.youtube.com"
                 } else {
                     "www.youtube.com"
                 }
-            )
-        };
+            );
+        } else {
+            let (kind, catalog) = vidcue_core::playlist_catalog(id, music_page_type(r), music);
+            item.kind = kind;
+            item.url = if id.starts_with("VL") || id.starts_with("MPRE") {
+                vidcue_core::playlist_url(id, catalog)
+            } else {
+                format!("https://{}/browse/{id}", catalog.host())
+            };
+        }
     } else if let Some(id) = playlist {
+        let (kind, catalog) = vidcue_core::playlist_catalog(id, music_page_type(r), music);
         item.id = id.into();
-        item.kind = MediaKind::Playlist;
+        item.kind = kind;
         item.browse_id = Some(format!("VL{id}"));
-        item.url = format!("https://www.youtube.com/playlist?list={id}");
+        item.url = vidcue_core::playlist_url(id, catalog);
     } else if let Some(id) = video {
         item.id = id.into();
         item.kind = if music {
@@ -1867,6 +1887,108 @@ mod modern_tests {
         assert_eq!(page.items[0].title, "A modern card");
         assert_eq!(page.items[0].creator, "Creator");
         assert_eq!(page.continuation.as_deref(), Some("next"));
+    }
+
+    #[test]
+    fn library_playlists_carry_their_catalog_on_kind_and_host() {
+        let lockup = |id: &str| {
+            json!({"lockupViewModel":{"contentId":id,"contentType":"LOCKUP_CONTENT_TYPE_PLAYLIST",
+                "metadata":{"lockupMetadataViewModel":{"title":{"content":format!("List {id}")}}}}})
+        };
+        let data = json!({"contents":[
+            lockup("PLsyntheticuser"), lockup("LL"), lockup("WL"), lockup("LM"),
+            lockup("RDCLAK5uy_synthetic"), lockup("OLAK5uy_synthetic"),
+        ]});
+        let summary = |page: &Page| {
+            page.items
+                .iter()
+                .map(|m| {
+                    (
+                        m.id.clone(),
+                        m.kind,
+                        m.url.clone(),
+                        m.browse_id.clone().unwrap_or_default(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let www = |id: &str| format!("https://www.youtube.com/playlist?list={id}");
+        let music = |id: &str| format!("https://music.youtube.com/playlist?list={id}");
+        let row = |id: &str, kind, url: String| (id.to_owned(), kind, url, format!("VL{id}"));
+        assert_eq!(
+            summary(&parse_page(&data, false)),
+            [
+                row(
+                    "PLsyntheticuser",
+                    MediaKind::Playlist,
+                    www("PLsyntheticuser")
+                ),
+                row("LL", MediaKind::Playlist, www("LL")),
+                row("WL", MediaKind::Playlist, www("WL")),
+                row("LM", MediaKind::Playlist, music("LM")),
+                row(
+                    "RDCLAK5uy_synthetic",
+                    MediaKind::Playlist,
+                    music("RDCLAK5uy_synthetic")
+                ),
+                row(
+                    "OLAK5uy_synthetic",
+                    MediaKind::Album,
+                    music("OLAK5uy_synthetic")
+                ),
+            ]
+        );
+        // The same user playlist listed by YouTube Music opens there.
+        let page = parse_page(&json!({"contents":[lockup("PLsyntheticuser")]}), true);
+        assert_eq!(page.items[0].url, music("PLsyntheticuser"));
+
+        let two_row = |id: &str, page_type: Option<&str>| {
+            let mut endpoint = json!({"browseEndpoint":{"browseId":id}});
+            if let Some(page_type) = page_type {
+                endpoint["browseEndpoint"]["browseEndpointContextSupportedConfigs"] =
+                    json!({"browseEndpointContextMusicConfig":{"pageType":page_type}});
+            }
+            json!({"musicTwoRowItemRenderer":{"title":{"runs":[{"text":format!("Tile {id}")}]},
+                "navigationEndpoint":endpoint}})
+        };
+        let data = json!({"contents":[
+            two_row("VLPLsyntheticmusic", Some("MUSIC_PAGE_TYPE_PLAYLIST")),
+            two_row("VLPLsyntheticplain", None),
+            two_row("MPREb_synthetic", Some("MUSIC_PAGE_TYPE_ALBUM")),
+            two_row("VLLL", Some("MUSIC_PAGE_TYPE_PLAYLIST")),
+        ]});
+        let tiles = |music_client| {
+            parse_page(&data, music_client)
+                .items
+                .into_iter()
+                .map(|m| (m.kind, m.url))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            tiles(false),
+            [
+                (MediaKind::Playlist, music("PLsyntheticmusic")),
+                (MediaKind::Playlist, www("PLsyntheticplain")),
+                (
+                    MediaKind::Album,
+                    "https://music.youtube.com/browse/MPREb_synthetic".into()
+                ),
+                (MediaKind::Playlist, www("LL")),
+            ]
+        );
+        assert_eq!(
+            tiles(true)[1],
+            (MediaKind::Playlist, music("PLsyntheticplain"))
+        );
+        // The page type also counts when it sits on the title link.
+        let titled = json!({"contents":[{"musicTwoRowItemRenderer":{"title":{"runs":[{"text":"Tile",
+            "navigationEndpoint":{"browseEndpoint":{"browseId":"VLPLsyntheticmusic",
+                "browseEndpointContextSupportedConfigs":{"browseEndpointContextMusicConfig":
+                    {"pageType":"MUSIC_PAGE_TYPE_PLAYLIST"}}}}}]}}}]});
+        assert_eq!(
+            parse_page(&titled, false).items[0].url,
+            music("PLsyntheticmusic")
+        );
     }
 }
 

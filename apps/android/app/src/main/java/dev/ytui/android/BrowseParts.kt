@@ -113,7 +113,7 @@ internal fun SearchField(
                     .padding(start = 14.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                MediaIcon(Glyph.Search, Modifier.size(20.dp), colors.onSurfaceVariant)
+                MediaIcon(Glyph.Search, Modifier.size(MediaTokens.icon), colors.onSurfaceVariant)
                 Spacer(Modifier.width(12.dp))
                 Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                     if (query.isEmpty())
@@ -131,7 +131,7 @@ internal fun SearchField(
                     RoundIconButton(
                         Glyph.Close,
                         "Clear search",
-                        iconSize = 18.dp,
+                        iconSize = MediaTokens.iconSm,
                         tint = colors.onSurfaceVariant,
                         action = onClear,
                     )

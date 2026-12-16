@@ -211,6 +211,8 @@ internal data class FeedState(
     val failedRequest: Any? = null,
     val failedAppend: Boolean = false,
     val instantContent: Boolean = false,
+    /** Client override for this page (a Music collection opened outside the Music tab). */
+    val music: Boolean? = null,
 )
 
 @androidx.compose.runtime.Immutable
@@ -353,6 +355,18 @@ internal class YtuiViewModel(
     private val browsePage: suspend (Int, Any, Int) -> JSONObject = { index, request, offset ->
         RustRpc.objectCall("browse", "tab" to index, "request" to request, "offset" to offset)
     },
+    /** [browsePage] with an explicit client: true opens a page through YouTube Music. */
+    private val browseWithClient: suspend (Int, Any, Int, Boolean) -> JSONObject = { index, request, offset, music ->
+        RustRpc.objectCall(
+            "browse", "tab" to index, "request" to request, "offset" to offset, "music" to music,
+        )
+    },
+    /** Probes ambiguous library playlists once (Rust caches verdicts); returns the Music ids. */
+    private val resolvePlaylistCatalogs: suspend (List<String>) -> Set<String> = { ids ->
+        RustRpc.objectCall("playlist_catalogs", "ids" to JSONArray(ids)).optJSONArray("music")?.let { music ->
+            (0 until music.length()).map { music.optString(it) }.toSet()
+        }.orEmpty()
+    },
     clock: () -> Long = android.os.SystemClock::elapsedRealtime,
     private val pageDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val readHistory: suspend () -> List<MediaCard> = {
@@ -382,6 +396,8 @@ internal class YtuiViewModel(
         val continuation: String?,
         val notice: String?,
         val estimatedBytes: Int,
+        /** Library playlists whose catalog the engine has not judged yet. */
+        val pendingCatalogs: List<String> = emptyList(),
     )
 
     private suspend fun prepareFeedPage(
@@ -389,8 +405,9 @@ internal class YtuiViewModel(
         request: Any,
         offset: Int,
         cacheable: Boolean,
+        music: Boolean? = null,
     ): PreparedFeedPage {
-        val raw = browsePage(index, request, offset)
+        val raw = if (music != null) browseWithClient(index, request, offset, music) else browsePage(index, request, offset)
         return withContext(pageDispatcher) {
             val items = raw.optJSONArray("items")?.objects().orEmpty()
             // Size each card here, off the main thread, so later queue/history accounting
@@ -404,6 +421,9 @@ internal class YtuiViewModel(
                 continuation = raw.optString("continuation").takeUnless { it.isBlank() || it == "null" },
                 notice = raw.optString("notice").takeUnless { it.isBlank() || it == "null" },
                 estimatedBytes = if (cacheable) raw.toString().length * 2 else 0,
+                pendingCatalogs =
+                    raw.optJSONArray("catalog_pending")?.let { ids -> (0 until ids.length()).map { ids.optString(it) } }
+                        .orEmpty(),
             )
         }
     }
@@ -787,10 +807,13 @@ internal class YtuiViewModel(
         remember: Boolean = true,
         retry: Int = 0,
         autoPlay: Boolean = false,
+        music: Boolean? = null,
     ) {
         // Tab 0 (Library) loads the account's own feeds: playlists, liked, watch later, saved.
         if (index !in 0..3) return
         val previous = feeds[index].value
+        // More of a page keeps the client it was opened with.
+        val client = if (append) previous.music else music
         if (append && (previous.loading || previous.continuation == null)) return
         feedJobs[index]?.cancel()
         categoryJob?.cancel()
@@ -803,7 +826,7 @@ internal class YtuiViewModel(
                 !append &&
                 request != "Favorites" &&
                 (request as? JSONObject)?.has("SavedMedia") != true
-        val cacheKey = FeedKey(index, request.toString(), network)
+        val cacheKey = FeedKey(index, request.toString() + if (client == true) "#music" else "", network)
         // Refresh is explicit (pull-to-refresh / menu / retry). Re-tapping a chip
         // should keep its prepared content instead of invalidating it.
         if (
@@ -841,6 +864,7 @@ internal class YtuiViewModel(
                     generation = generation,
                     needsLoad = false,
                     instantContent = categoryNavigation || cached != null,
+                    music = client,
                 )
         // Publish prepared cards in the tap itself, before launching any coroutine.
         // Stale cards stay visible while the same key refreshes in the background.
@@ -857,18 +881,19 @@ internal class YtuiViewModel(
             viewModelScope.launch {
                 try {
                     val fetch: suspend () -> PreparedFeedPage = {
-                        prepareFeedPage(index, request, if (append) previous.cards.size else 0, cacheable)
+                        prepareFeedPage(index, request, if (append) previous.cards.size else 0, cacheable, client)
                     }
                     val page = if (cacheable) feedPages.load(cacheKey, fetch) else fetch()
                     if (feeds[index].value.generation != generation) return@launch
                     if (epoch != accountEpoch) return@launch
                     if (network != NetworkSettings.revision.get()) {
-                        navigate(index, request, append, remember = false)
+                        navigate(index, request, append, remember = false, music = client)
                         return@launch
                     }
                     feeds[index].value =
                         pageState(page, loading, previous, categoryNavigation, append)
                             .copy(scrollIndex = feeds[index].value.scrollIndex)
+                    if (page.pendingCatalogs.isNotEmpty()) judgePlaylists(index, generation, page.pendingCatalogs)
                     if (autoPlay && tab.value == index)
                         feeds[index].value.cards.firstOrNull { !it.collection && !it.live }?.let { play(it) }
                     if (!append && index == tab.value) preloadCategories(index)
@@ -888,6 +913,7 @@ internal class YtuiViewModel(
                             remember = false,
                             retry = retry,
                             autoPlay = autoPlay,
+                            music = client,
                         )
                     }
                     throw cancelled
@@ -913,10 +939,25 @@ internal class YtuiViewModel(
                                 remember = false,
                                 retry = retry + 1,
                                 autoPlay = autoPlay,
+                                music = client,
                             )
                     }
                 }
             }
+    }
+
+    /**
+     * Asks the engine which of [ids] are YouTube Music playlists (probed once each, then
+     * cached) and moves those cards to Music while the same page is still shown. A failed
+     * probe leaves them as video playlists.
+     */
+    private fun judgePlaylists(index: Int, generation: Long, ids: List<String>) {
+        viewModelScope.launch {
+            val music = runCatching { resolvePlaylistCatalogs(ids) }.getOrDefault(emptySet())
+            val feed = feeds[index].value
+            if (music.isEmpty() || feed.generation != generation) return@launch
+            feeds[index].value = feed.copy(cards = PlaylistCatalogs.withMusicVerdicts(feed.cards, music))
+        }
     }
 
     private fun pageState(
@@ -1021,6 +1062,7 @@ internal class YtuiViewModel(
             request = feed.failedRequest ?: feed.request,
             append = feed.failedAppend,
             remember = false,
+            music = feed.music,
         )
     }
 
@@ -1249,7 +1291,12 @@ internal class YtuiViewModel(
                 )
             else {
                 openedCollections[media.collectionId] = media
-                navigate(request = json("Collection" to media.collectionId))
+                // A Music playlist or album opens through YouTube Music on any tab, so its rows
+                // are songs that play in the music player.
+                navigate(
+                    request = json("Collection" to media.collectionId),
+                    music = PlaylistCatalogs.musicOverride(tab.value, media),
+                )
             }
             return
         }

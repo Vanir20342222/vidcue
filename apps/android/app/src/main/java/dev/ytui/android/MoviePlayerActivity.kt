@@ -509,7 +509,7 @@ private fun MovieOverlay(
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             QuietAction("Close", action = onClose)
-                            Pill("Try again", style = PillStyle.Primary, glyph = Glyph.Refresh) {
+                            Pill("Try again", style = PillStyle.OnVideo, glyph = Glyph.Refresh) {
                                 failure = ""
                                 onRetry()
                             }

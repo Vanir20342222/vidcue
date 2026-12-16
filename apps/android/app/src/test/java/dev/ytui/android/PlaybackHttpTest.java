@@ -65,4 +65,19 @@ public final class PlaybackHttpTest {
       client.dispatcher().executorService().shutdownNow();
     }
   }
+
+  @Test
+  public void addressesStartWithIpv4AndAlternateFamilies() throws Exception {
+    java.net.InetAddress v6a = java.net.InetAddress.getByName("2001:db8::1");
+    java.net.InetAddress v6b = java.net.InetAddress.getByName("2001:db8::2");
+    java.net.InetAddress v4a = java.net.InetAddress.getByName("192.0.2.1");
+    java.net.InetAddress v4b = java.net.InetAddress.getByName("192.0.2.2");
+    assertEquals(
+        java.util.Arrays.asList(v4a, v6a, v4b, v6b),
+        PlaybackHttp.ordered(java.util.Arrays.asList(v6a, v6b, v4a, v4b)));
+    // One family only (including IPv6-only DNS64 networks): unchanged.
+    java.util.List<java.net.InetAddress> v6only = java.util.Arrays.asList(v6a, v6b);
+    assertSame(v6only, PlaybackHttp.ordered(v6only));
+    assertEquals(4000, PlaybackHttp.newClient(null).build().connectTimeoutMillis());
+  }
 }
