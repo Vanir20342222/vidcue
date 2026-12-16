@@ -31,13 +31,22 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 
+/** A Library feed: its request on tab 0, and whether it loads through YouTube Music. */
+internal data class LibraryFeed(val request: String, val music: Boolean = false) {
+    /** Test tag suffix; the two Liked lists share a request. */
+    val tag: String
+        get() = if (music) "${request}Music" else request
+}
+
 /** Online Library sections and the feed each one loads (on tab 0). */
 internal val LIBRARY_FEEDS =
     linkedMapOf(
-        "YouTube playlists" to "Playlists",
-        "Liked" to "Liked",
-        "Watch later" to "WatchLater",
-        "Saved" to "Favorites",
+        "YouTube playlists" to LibraryFeed("Playlists"),
+        "Liked videos" to LibraryFeed("Liked"),
+        // Liked music (`LM`) next to Liked videos (`LL`): the same request through Music.
+        "Liked music" to LibraryFeed("Liked", music = true),
+        "Watch later" to LibraryFeed("WatchLater"),
+        "Saved" to LibraryFeed("Favorites"),
     )
 
 /** Offline sections and the name the offline page uses for each. */
@@ -69,7 +78,7 @@ internal fun LibraryPage(
             add("Downloads")
             add("Playlists")
             if (transfers > 0 || section == "Transfers") add("Transfers")
-            if (connected) addAll(listOf("YouTube playlists", "Liked", "Watch later"))
+            if (connected) addAll(listOf("YouTube playlists", "Liked videos", "Liked music", "Watch later"))
             add("Saved")
             add("History")
         }
@@ -81,9 +90,11 @@ internal fun LibraryPage(
     // Signing out leaves an account-only section; return to Downloads.
     LaunchedEffect(connected) { if (section !in sections) section = "Downloads" }
     LaunchedEffect(section) {
-        LIBRARY_FEEDS[section]?.let { request ->
-            if (vm.feeds[0].value.request.toString() != request || vm.feeds[0].value.generation == 0L)
-                vm.navigate(0, request, remember = false)
+        LIBRARY_FEEDS[section]?.let { feed ->
+            val music = feed.music.takeIf { it }
+            val shown = vm.feeds[0].value
+            if (shown.request.toString() != feed.request || shown.music != music || shown.generation == 0L)
+                vm.navigate(0, feed.request, remember = false, music = music)
         }
         if (section == "History") vm.loadHistory()
     }
@@ -95,7 +106,7 @@ internal fun LibraryPage(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             items(sections) { label ->
-                val tag = OFFLINE_SECTIONS[label] ?: LIBRARY_FEEDS[label] ?: label
+                val tag = OFFLINE_SECTIONS[label] ?: LIBRARY_FEEDS[label]?.tag ?: label
                 MediaChip(
                     if (label == "Transfers" && transfers > 0) "$label · $transfers" else label,
                     selected = section == label,
@@ -183,7 +194,8 @@ private fun LibraryOverview(
                     add(LibraryTile(Glyph.Playlist, "Playlists", playlists.size, Color(0xFF7B5CD6)))
                     if (connected) {
                         add(LibraryTile(Glyph.Library, "YouTube playlists", 0, Color(0xFFD9483B)))
-                        add(LibraryTile(Glyph.Save, "Liked", 0, Color(0xFFE0568F)))
+                        add(LibraryTile(Glyph.Save, "Liked videos", 0, Color(0xFFE0568F)))
+                        add(LibraryTile(Glyph.Music, "Liked music", 0, Color(0xFF3B7DD9)))
                         add(LibraryTile(Glyph.UpNext, "Watch later", 0, Color(0xFFD99A2B)))
                     }
                     add(LibraryTile(Glyph.Save, "Saved", 0, Color(0xFFD6336C)))

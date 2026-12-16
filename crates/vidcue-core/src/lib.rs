@@ -7,12 +7,14 @@ pub mod history;
 pub mod media;
 pub mod offline;
 pub mod playback_history;
+pub mod playlist_catalog;
 pub mod queue;
 pub mod schedule;
 pub mod shortcuts;
 pub mod watch;
 pub use config::*;
 pub use media::*;
+pub use playlist_catalog::{Catalog, known_playlist_catalog, playlist_catalog, playlist_url};
 pub use queue::*;
 
 /// Remote titles must never inject terminal control sequences.

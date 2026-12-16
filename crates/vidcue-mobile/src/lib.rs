@@ -68,6 +68,8 @@ pub struct Engine {
     lyrics: Mutex<HashMap<String, lyrics::Document>>,
     resolver: Arc<resolution::Resolver>,
     sync: sync_bridge::SyncHandle,
+    /// Music-or-video verdicts for ambiguous library playlists (`playlist_catalogs.json`).
+    playlist_catalogs: Arc<vidcue_providers::playlist_catalogs::PlaylistCatalogs>,
 }
 /// Android's theme picker: every shared built-in except "terminal", which only means
 /// "inherit the terminal's colours" on desktop. A saved "terminal" value still resolves.
@@ -132,6 +134,11 @@ impl Engine {
             playback_context: Mutex::new(None),
             lyrics: Mutex::new(read_json(&root.join("lyrics.json"))?.unwrap_or_default()),
             sync: sync_bridge::SyncHandle::new(root),
+            playlist_catalogs: Arc::new(
+                vidcue_providers::playlist_catalogs::PlaylistCatalogs::open(
+                    root.join("playlist_catalogs.json"),
+                ),
+            ),
         })
     }
     /// Starts background sync work (debounced pushes, retries, the server connection)
@@ -372,6 +379,8 @@ impl Engine {
             }
             "browse" => {
                 let query: BrowseRequest = serde_json::from_value(r["request"].clone())?;
+                // Library playlists whose catalog still needs a `playlist_catalogs` probe.
+                let mut pending_catalogs = Vec::new();
                 let tab = r["tab"].as_u64().unwrap_or(1);
                 let mut page = if matches!(
                     query,
@@ -404,7 +413,15 @@ impl Engine {
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .clone();
-                    browser.fetch(tab == 2, &query).await?
+                    // A Music collection opened from another tab (a library playlist) asks
+                    // for the Music client explicitly.
+                    let music = r["music"].as_bool().unwrap_or(tab == 2);
+                    let mut page = browser.fetch(music, &query).await?;
+                    if !music && matches!(query, BrowseRequest::Playlists | BrowseRequest::Library)
+                    {
+                        pending_catalogs = self.playlist_catalogs.apply(&mut page);
+                    }
+                    page
                 };
                 page.notice = page.notice.map(mobile_notice);
                 if sync_stores::filtered_feed(&query, tab)
@@ -416,7 +433,32 @@ impl Engine {
                     page.retained_bytes() <= 16 * 1024 * 1024,
                     "Feed response exceeds memory budget"
                 );
-                Ok(serde_json::to_value(page)?)
+                let mut value = serde_json::to_value(page)?;
+                if !pending_catalogs.is_empty() {
+                    value["catalog_pending"] = json!(pending_catalogs);
+                }
+                Ok(value)
+            }
+            // Probes ambiguous library playlists once through YouTube Music (bounded, cached by
+            // id) and returns which of `ids` are Music playlists.
+            "playlist_catalogs" => {
+                let ids: Vec<String> = serde_json::from_value(r["ids"].clone()).unwrap_or_default();
+                let ids: Vec<String> = ids
+                    .into_iter()
+                    .filter(|id| id.len() <= 128)
+                    .take(200)
+                    .collect();
+                let browser = self
+                    .browser
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                let verdicts = self.playlist_catalogs.resolve(&browser, &ids).await;
+                let music: Vec<&String> = ids
+                    .iter()
+                    .filter(|id| verdicts.get(*id) == Some(&vidcue_core::Catalog::Music))
+                    .collect();
+                Ok(json!({"music": music}))
             }
             "saved" => Ok(serde_json::to_value(
                 self.state
@@ -1894,6 +1936,23 @@ mod format_tests {
                     .is_ok()
             );
         }
+    }
+    #[tokio::test]
+    async fn library_playlist_verdicts_are_read_from_the_state_folder_without_network() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            temp.path().join("playlist_catalogs.json"),
+            br#"{"PLsyntheticmusic":"music","PLsyntheticvideo":"video"}"#,
+        )
+        .unwrap();
+        let engine = Engine::new(temp.path(), &temp.path().join("cache")).unwrap();
+        // Cached and id-decided playlists never reach the network (no session, no server).
+        let verdicts = engine
+            .request(json!({"op":"playlist_catalogs",
+                "ids":["PLsyntheticmusic","PLsyntheticvideo","LL","RDCLAK5uy_synthetic"]}))
+            .await
+            .unwrap();
+        assert_eq!(verdicts, json!({"music":["PLsyntheticmusic"]}));
     }
     #[tokio::test]
     async fn palettes_preview_every_built_in_theme() {

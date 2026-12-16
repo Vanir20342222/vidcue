@@ -1399,7 +1399,9 @@ private fun BrowsePane(
     val shelves =
         remember(feed.cards, tab, feed.request) {
             val searching = (feed.request as? JSONObject)?.has("Search") == true
-            if (tab !in 1..2 || searching) null
+            // Library playlists: a Music shelf (square covers) and a Videos shelf.
+            if (PlaylistCatalogs.splitsByCatalog(tab, feed.request)) PlaylistCatalogs.shelves(feed.cards)
+            else if (tab !in 1..2 || searching) null
             else
                 feed.cards
                     .groupBy {
@@ -1511,7 +1513,7 @@ private fun BrowsePane(
             refreshing && feed.loading,
             onRefresh = {
                 refreshing = true
-                vm.navigate(request = feed.request, remember = false)
+                vm.navigate(request = feed.request, remember = false, music = feed.music)
             },
             state = pullState,
             indicator = {
@@ -1710,7 +1712,9 @@ private fun BrowsePane(
                             contentType = "shelf-head",
                         ) {
                             val songs = cards.all { it.isSongRow(tab) }
-                            val showAll = tab == 2 && !songs && cards.size > 2
+                            val showAll =
+                                (tab == 2 || PlaylistCatalogs.splitsByCatalog(tab, feed.request)) &&
+                                    !songs && cards.size > 2
                             ShelfHeading(
                                 heading,
                                 Modifier.testTag("shelf-$section"),
@@ -1768,7 +1772,13 @@ private fun BrowsePane(
                             ) {
                                 items(cards, key = { it.key }, contentType = { "shelf-card" }) { media ->
                                     // Large covers, as YouTube Music's shelves: two and a peek on a phone.
-                                    val shelfWidth = if (tab == 1) 272.dp else 176.dp
+                                    val shelfWidth =
+                                        when {
+                                            tab == 1 -> 272.dp
+                                            // Library video playlists keep a readable 16:9 cover.
+                                            tab == 0 && !PlaylistCatalogs.music(media) -> 240.dp
+                                            else -> 176.dp
+                                        }
                                     CompositionLocalProvider(
                                         LocalArtworkPixels provides with(density) { shelfWidth.roundToPx() }
                                     ) {
@@ -2385,7 +2395,7 @@ private fun MediaRow(
     shelf: Boolean = false,
     openMenu: (MediaCard, Boolean) -> Unit,
 ) {
-    val square = tab in 2..3 || media.kind in setOf("album", "song", "station")
+    val square = tab in 2..3 || media.kind in setOf("album", "song", "station") || PlaylistCatalogs.music(media)
     // Feed videos sit inside a small side margin with rounded corners, the same treatment as
     // the cards in shelves, so a page never mixes square-cut and rounded artwork.
     val bleed = !square && !shelf
@@ -2421,7 +2431,7 @@ private fun MediaRow(
             if (current) PlayingBars(playing, Modifier.align(Alignment.TopStart))
             // Music's albums and mixes: a small play mark in the corner, as YouTube Music's,
             // so a card reads as playable without a caption.
-            else if (shelf && tab == 2 && media.collection)
+            else if (shelf && media.collection && (tab == 2 || PlaylistCatalogs.music(media)))
                 Box(
                     Modifier.align(Alignment.TopStart).padding(8.dp).size(24.dp)
                         .background(Color.Black.copy(alpha = 0.45f), CircleShape),
