@@ -291,7 +291,9 @@ fn access_restrictions_report_the_reason_instead_of_retrying_native_clients() {
             assert!(!error.contains("no eligible media formats"), "{error}");
             assert!(!error.contains("likely being blocked"), "{error}");
             assert!(!error.contains("private-session"), "{error}");
-            assert_eq!(proxy.requests.lock().unwrap().len(), 4);
+            // Quick visionos call, watch page, one more client: visionos already refused this
+            // video, so full acquisition does not ask it a second time.
+            assert_eq!(proxy.requests.lock().unwrap().len(), 3);
         }
     }
 }
@@ -398,6 +400,35 @@ fn restricted_direct_response_falls_back_to_watch_acquisition() {
     assert_eq!(requests.len(), 3, "requests: {requests:?}");
     assert!(requests[0].contains("/youtubei/v1/player"));
     assert!(requests[1].contains("/watch?"));
+}
+
+#[test]
+fn unplayable_direct_response_does_not_ask_visionos_again_in_full_acquisition() {
+    let proxy = site_proxy::SiteProxy::start("youtube-direct-fallback");
+    // Android's configuration: a JS runtime enables the default client list.
+    let info = recovery_downloader(&proxy, Some(FORMAT))
+        .extract_info_with_format(VIDEO, Some(FORMAT))
+        .unwrap_or_else(|error| panic!("{error}; requests={:?}", proxy.requests.lock().unwrap()));
+    assert_eq!(info.extra["ytui_playback_route"], "full");
+    let requests = proxy.requests.lock().unwrap();
+    let clients = proxy.clients.lock().unwrap();
+    assert_eq!(
+        clients.iter().filter(|client| *client == "101").count(),
+        1,
+        "visionos /player calls: {requests:?} {clients:?}"
+    );
+    assert!(clients.iter().any(|client| client == "7"), "{clients:?}");
+    assert!(requests[1].contains("/watch?"), "{requests:?}");
+    // Full-route per-step timings and the request count are reported.
+    for key in [
+        "ytui_webpage_ms",
+        "ytui_clients_ms",
+        "ytui_js_ms",
+        "ytui_fallback_ms",
+    ] {
+        assert!(info.extra[key].is_u64(), "{key}: {:?}", info.extra.get(key));
+    }
+    assert_eq!(info.extra["ytui_requests"], requests.len() as u64);
 }
 
 #[test]

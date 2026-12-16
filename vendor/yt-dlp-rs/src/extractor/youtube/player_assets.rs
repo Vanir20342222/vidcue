@@ -1,9 +1,11 @@
 //! Public versioned player assets only. No account responses, cookies or stream URLs live here.
+use super::player_disk;
 use crate::{Error, Result};
 use reqwest::blocking::Client;
 use std::{
     collections::HashMap,
     io::Read,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock, Weak},
     time::{Duration, Instant},
 };
@@ -19,7 +21,7 @@ impl Assets {
             .retain(|_, (at, _)| at.elapsed() < Duration::from_secs(6 * 3600));
         self.values.get(key).map(|(_, body)| body.clone())
     }
-    fn insert(&mut self, key: &str, body: Arc<String>) -> Result<()> {
+    fn insert(&mut self, key: &str, body: Arc<String>, age: Duration) -> Result<()> {
         if body.len() > MAX_ASSET {
             return Err(Error::UnsupportedYoutube(
                 "Player JavaScript exceeds memory budget".into(),
@@ -39,7 +41,9 @@ impl Assets {
             };
             self.values.remove(&oldest);
         }
-        self.values.insert(key.into(), (Instant::now(), body));
+        // A copy restored from disk keeps its original six-hour lifetime.
+        let at = Instant::now().checked_sub(age).unwrap_or_else(Instant::now);
+        self.values.insert(key.into(), (at, body));
         Ok(())
     }
 }
@@ -49,7 +53,16 @@ struct SharedAssets {
     flights: Mutex<HashMap<String, Weak<Mutex<()>>>>,
 }
 impl SharedAssets {
+    #[cfg(test)]
     fn get(&self, key: &str, load: impl FnOnce() -> Result<String>) -> Result<Arc<String>> {
+        self.get_aged(key, || load().map(|body| (body, Duration::ZERO)))
+    }
+    /// `load` returns the body and how old it already is.
+    fn get_aged(
+        &self,
+        key: &str,
+        load: impl FnOnce() -> Result<(String, Duration)>,
+    ) -> Result<Arc<String>> {
         if let Some(body) = self.assets.lock().expect("player assets").lookup(key) {
             return Ok(body);
         }
@@ -70,11 +83,12 @@ impl SharedAssets {
             return Ok(body);
         }
         // Independent versions/accounts never hold a global lock during network I/O.
-        let body = Arc::new(load()?);
+        let (body, age) = load()?;
+        let body = Arc::new(body);
         self.assets
             .lock()
             .expect("player assets")
-            .insert(key, body.clone())?;
+            .insert(key, body.clone(), age)?;
         Ok(body)
     }
 }
@@ -101,9 +115,33 @@ pub(super) fn get(client: &Client, url: &Url) -> Result<Arc<String>> {
         return fetch().map(Arc::new);
     }
     static CACHE: OnceLock<SharedAssets> = OnceLock::new();
-    CACHE
-        .get_or_init(SharedAssets::default)
-        .get(url.as_str(), fetch)
+    cached(
+        CACHE.get_or_init(SharedAssets::default),
+        crate::PLAYER_ASSET_DIR.get().map(PathBuf::as_path),
+        url,
+        fetch,
+    )
+}
+/// Memory first, then the optional disk copy, then the network. Coalescing
+/// covers all three, so one process never reads or downloads a version twice.
+fn cached(
+    cache: &SharedAssets,
+    dir: Option<&Path>,
+    url: &Url,
+    fetch: impl FnOnce() -> Result<String>,
+) -> Result<Arc<String>> {
+    cache.get_aged(url.as_str(), || {
+        if let Some((body, age)) =
+            dir.and_then(|dir| player_disk::read(dir, url.as_str(), MAX_ASSET))
+        {
+            return Ok((body, age));
+        }
+        let body = fetch()?;
+        if let Some(dir) = dir {
+            player_disk::write(dir, url.as_str(), &body, MAX_ASSET);
+        }
+        Ok((body, Duration::ZERO))
+    })
 }
 #[cfg(test)]
 mod tests {
@@ -152,6 +190,45 @@ mod tests {
             cache.get(&n.to_string(), || Ok("small".into())).unwrap();
         }
         assert!(cache.assets.lock().unwrap().values.len() <= 3);
+    }
+    #[test]
+    fn a_new_process_reuses_the_stored_player_without_downloading() {
+        let dir = tempfile::tempdir().unwrap();
+        let url =
+            Url::parse("https://www.youtube.com/s/player/12345678/player_ias.vflset/en_US/base.js")
+                .unwrap();
+        let mut downloads = 0;
+        let first = cached(&SharedAssets::default(), Some(dir.path()), &url, || {
+            downloads += 1;
+            Ok("var player = 1;".into())
+        })
+        .unwrap();
+        assert_eq!(&*first, "var player = 1;");
+        // A second "process": a new memory cache over the same directory.
+        let restarted = SharedAssets::default();
+        let second = cached(&restarted, Some(dir.path()), &url, || {
+            downloads += 1;
+            Ok("downloaded again".into())
+        })
+        .unwrap();
+        assert_eq!(&*second, "var player = 1;");
+        assert_eq!(downloads, 1);
+        // Without a directory nothing persists.
+        let memory_only = tempfile::tempdir().unwrap();
+        cached(&SharedAssets::default(), None, &url, || Ok("x".into())).unwrap();
+        assert_eq!(std::fs::read_dir(memory_only.path()).unwrap().count(), 0);
+        let mut later = 0;
+        cached(
+            &SharedAssets::default(),
+            Some(memory_only.path()),
+            &url,
+            || {
+                later += 1;
+                Ok("fresh".into())
+            },
+        )
+        .unwrap();
+        assert_eq!(later, 1);
     }
     #[test]
     fn slow_version_does_not_block_an_independent_version_and_duplicate_fetches_coalesce() {

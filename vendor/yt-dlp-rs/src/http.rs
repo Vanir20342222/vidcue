@@ -21,6 +21,10 @@ pub struct HttpOptions {
     /// `--socket-timeout` seconds for connect and each read/write; None or 0
     /// keeps the native defaults (15 s connect, 300 s operations).
     pub socket_timeout: Option<f64>,
+    /// Library-only: seconds for DNS, TCP and TLS setup. None inherits
+    /// `socket_timeout` (or the 15 s native default). A short value fails a
+    /// blackholed route quickly without shortening slow but live reads.
+    pub connect_timeout: Option<f64>,
     /// `--no-check-certificates`: accept invalid HTTPS certificates.
     pub no_check_certificates: bool,
     /// `--source-address`/`-4`/`-6`: client-side IP address to bind to.
@@ -39,6 +43,7 @@ pub struct HttpOptions {
 pub(crate) struct TransportConfig {
     pub(crate) proxy: ProxyConfig,
     timeout: Option<Duration>,
+    connect_timeout: Option<Duration>,
     insecure: bool,
     source_address: Option<IpAddr>,
     identity: Option<reqwest::Identity>,
@@ -59,6 +64,9 @@ impl TransportConfig {
             Some(timeout) => (timeout, timeout),
             None => (Duration::from_secs(15), Duration::from_secs(300)),
         };
+        // reqwest's blocking `timeout` bounds the send and each body read, not
+        // the whole body; `connect_timeout` covers DNS, TCP and TLS together.
+        let connect = self.connect_timeout.unwrap_or(connect);
         let mut builder = self
             .proxy
             .apply(builder)?
@@ -179,14 +187,22 @@ impl HttpOptions {
     }
 
     pub(crate) fn transport_config(&self) -> Result<TransportConfig> {
-        let timeout = match self.socket_timeout {
+        let seconds = |value: Option<f64>, message: &str| match value {
             // Upstream treats 0 as unset (`socket_timeout or 20`).
-            None | Some(0.0) => None,
+            None | Some(0.0) => Ok(None),
             Some(seconds) if seconds.is_finite() && seconds > 0.0 && seconds <= 86_400.0 => {
-                Some(Duration::from_secs_f64(seconds))
+                Ok(Some(Duration::from_secs_f64(seconds)))
             }
-            Some(_) => return Err(error("socket timeout must be a positive number of seconds")),
+            Some(_) => Err(error(message)),
         };
+        let timeout = seconds(
+            self.socket_timeout,
+            "socket timeout must be a positive number of seconds",
+        )?;
+        let connect_timeout = seconds(
+            self.connect_timeout,
+            "connect timeout must be a positive number of seconds",
+        )?;
         let source_address = self
             .source_address
             .as_deref()
@@ -199,6 +215,7 @@ impl HttpOptions {
         Ok(TransportConfig {
             proxy: ProxyConfig::parse(self.proxy.as_deref())?,
             timeout,
+            connect_timeout,
             insecure: self.no_check_certificates,
             source_address,
             identity: self.client_identity()?,
@@ -298,6 +315,86 @@ mod tests {
         assert_eq!(response.headers()["Content-Encoding"], "gzip");
         assert_eq!(response.bytes().unwrap().as_ref(), b"raw");
         server.join().unwrap();
+    }
+
+    fn client(connect: f64, socket: f64) -> reqwest::blocking::Client {
+        super::HttpOptions {
+            proxy: Some(String::new()),
+            connect_timeout: Some(connect),
+            socket_timeout: Some(socket),
+            ..Default::default()
+        }
+        .transport_config()
+        .unwrap()
+        .apply(reqwest::blocking::Client::builder())
+        .unwrap()
+        .build()
+        .unwrap()
+    }
+
+    #[test]
+    fn short_connect_timeout_ends_a_stalled_handshake_before_the_socket_timeout() {
+        // TCP is accepted but TLS never answers: only the connect budget can end it.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let (_socket, _) = listener.accept().unwrap();
+            let _ = released.recv_timeout(Duration::from_secs(20));
+        });
+        let started = std::time::Instant::now();
+        let error = client(0.5, 10.0)
+            .get(format!("https://{address}/"))
+            .send()
+            .unwrap_err();
+        let elapsed = started.elapsed();
+        release.send(()).unwrap();
+        server.join().unwrap();
+        assert!(error.is_timeout() || error.is_connect(), "{error}");
+        assert!(elapsed >= Duration::from_millis(400), "{elapsed:?}");
+        assert!(elapsed < Duration::from_millis(1500), "{elapsed:?}");
+        assert!(
+            super::HttpOptions {
+                connect_timeout: Some(-1.0),
+                ..Default::default()
+            }
+            .validate()
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn a_slow_but_live_body_is_not_cut_by_a_short_connect_budget() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                let mut byte = [0; 1];
+                assert_eq!(socket.read(&mut byte).unwrap(), 1);
+                head.push(byte[0]);
+            }
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\n")
+                .unwrap();
+            // 1.5 s in total, longer than both budgets, but no single read waits 1 s.
+            for byte in b"slow!" {
+                std::thread::sleep(Duration::from_millis(300));
+                socket.write_all(&[*byte]).unwrap();
+                socket.flush().unwrap();
+            }
+        });
+        let mut body = String::new();
+        client(0.5, 1.0)
+            .get(format!("http://{address}/"))
+            .send()
+            .unwrap()
+            .read_to_string(&mut body)
+            .unwrap();
+        server.join().unwrap();
+        assert_eq!(body, "slow!");
     }
 
     #[test]

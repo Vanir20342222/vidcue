@@ -36,6 +36,8 @@ struct Route {
 pub struct SiteProxy {
     pub url: String,
     pub requests: Arc<Mutex<Vec<String>>>,
+    /// `X-YouTube-Client-Name` of each request, in arrival order ("" when absent).
+    pub clients: Arc<Mutex<Vec<String>>>,
 }
 
 /// The fixture directory of a site.
@@ -176,8 +178,15 @@ fn respond<S: Read + Write>(
     routes: &HashMap<String, Vec<Route>>,
     url: &str,
     head: &str,
+    clients: &Mutex<Vec<String>>,
 ) {
     let headers = header_map(head);
+    clients.lock().unwrap().push(
+        headers
+            .get("x-youtube-client-name")
+            .cloned()
+            .unwrap_or_default(),
+    );
     let body = read_body(stream, &headers);
     let body = String::from_utf8_lossy(&body);
     let not_found = Route {
@@ -238,6 +247,7 @@ fn handle(
     routes: &HashMap<String, Vec<Route>>,
     config: &Arc<ServerConfig>,
     requests: &Mutex<Vec<String>>,
+    clients: &Mutex<Vec<String>>,
 ) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let Some(head) = read_head(&mut stream) else {
@@ -263,13 +273,13 @@ fn handle(
         let path = inner.split_whitespace().nth(1).unwrap_or("/").to_owned();
         let url = format!("https://{host}{path}");
         requests.lock().unwrap().push(url.clone());
-        respond(&mut tls, routes, &url, &inner);
+        respond(&mut tls, routes, &url, &inner, clients);
         tls.conn.send_close_notify();
         let _ = tls.flush();
     } else {
         requests.lock().unwrap().push(target.to_owned());
         let target = target.to_owned();
-        respond(&mut stream, routes, &target, &head);
+        respond(&mut stream, routes, &target, &head, clients);
     }
 }
 
@@ -291,14 +301,25 @@ impl SiteProxy {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let requests = Arc::new(Mutex::new(Vec::new()));
+        let clients = Arc::new(Mutex::new(Vec::new()));
         let recorded = requests.clone();
+        let named = clients.clone();
         thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { continue };
-                let (routes, config, recorded) = (routes.clone(), config.clone(), recorded.clone());
-                thread::spawn(move || handle(stream, &routes, &config, &recorded));
+                let (routes, config, recorded, named) = (
+                    routes.clone(),
+                    config.clone(),
+                    recorded.clone(),
+                    named.clone(),
+                );
+                thread::spawn(move || handle(stream, &routes, &config, &recorded, &named));
             }
         });
-        Self { url, requests }
+        Self {
+            url,
+            requests,
+            clients,
+        }
     }
 }

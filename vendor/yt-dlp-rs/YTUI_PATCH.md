@@ -35,3 +35,15 @@ advertised quality does not trigger VOD direct-format recovery. Initial playback
 audio playback, full reacquisition and alternative-client recovery are covered by
 the offline `mobile_playback` suite. Upcoming/post-live processing and live
 downloads remain unsupported; ordinary VOD/download extraction is unchanged.
+
+M9 VPN-latency follow-up (2026-12-16): `HttpOptions::connect_timeout` (library
+only) bounds DNS, TCP and TLS setup separately from `socket_timeout`, so a
+blackholed route fails fast while slow but live reads keep their budget. When a
+playback quick-path visionos response is answered but not playable, full
+acquisition skips visionos instead of asking it again (never emptying the client
+list). Playback reports per-step timings (`ytui_webpage_ms`, `ytui_clients_ms`,
+`ytui_js_ms`, `ytui_fallback_ms`) and the extraction request count
+(`ytui_requests`). `set_player_asset_cache_dir` adds an optional bounded disk copy
+of the same public, versioned `/s/player/` JavaScript (three files, 4 MiB each,
+six hours, atomic writes, URL re-checked on read). CLI/download behaviour is
+unchanged when these options are unset.

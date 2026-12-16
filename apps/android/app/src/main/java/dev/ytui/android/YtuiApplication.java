@@ -22,6 +22,7 @@ public final class YtuiApplication extends Application {
     super.onCreate();
     FirstFeedTiming.current.begin(android.os.Process.getStartElapsedRealtime());
     MediaBridge.attach(this);
+    NetworkRoutes.register(this);
     java.util.concurrent.CompletableFuture.runAsync(() -> {
       String failure;
       android.os.Trace.beginSection("Vidcue.engineInit");

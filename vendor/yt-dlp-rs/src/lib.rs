@@ -104,6 +104,15 @@ pub fn set_embedded_js_evaluator(evaluator: EmbeddedJsEvaluator) -> bool {
     EMBEDDED_JS.set(evaluator).is_ok()
 }
 
+/// Directory for the bounded on-disk copy of public, versioned YouTube player
+/// JavaScript (three versions, 4 MiB each, six hours). Unset keeps the cache in
+/// memory only. Set once per process, before the first extraction.
+pub(crate) static PLAYER_ASSET_DIR: std::sync::OnceLock<std::path::PathBuf> =
+    std::sync::OnceLock::new();
+pub fn set_player_asset_cache_dir(dir: std::path::PathBuf) -> bool {
+    PLAYER_ASSET_DIR.set(dir).is_ok()
+}
+
 use extractor::{Extractor, GenericHttp, Youtube};
 use reqwest::blocking::Client;
 use std::{

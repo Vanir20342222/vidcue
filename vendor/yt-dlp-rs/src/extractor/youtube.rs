@@ -7,6 +7,7 @@ pub(crate) mod dict;
 mod innertube;
 mod metadata;
 mod player_assets;
+mod player_disk;
 pub(crate) mod search;
 mod streams;
 mod subs;
@@ -279,10 +280,28 @@ struct JsSolver<'a> {
     player_url: Option<String>,
     video_id: &'a str,
     failure: Option<&'static str>,
+    /// Player JS download plus solving, for playback timing reports.
+    elapsed: std::time::Duration,
 }
 
 impl streams::Solver for JsSolver<'_> {
     fn solve(
+        &mut self,
+        n: &std::collections::BTreeSet<String>,
+        sig: &std::collections::BTreeSet<usize>,
+    ) -> (
+        std::collections::HashMap<String, String>,
+        std::collections::HashMap<usize, Vec<usize>>,
+    ) {
+        let started = std::time::Instant::now();
+        let solved = self.solve_challenges(n, sig);
+        self.elapsed += started.elapsed();
+        solved
+    }
+}
+
+impl JsSolver<'_> {
+    fn solve_challenges(
         &mut self,
         n: &std::collections::BTreeSet<String>,
         sig: &std::collections::BTreeSet<usize>,
@@ -388,6 +407,7 @@ impl streams::Solver for JsSolver<'_> {
 }
 
 /// Upstream `_real_extract` over every requested client's player response.
+/// `skip` names clients that already answered "not playable" for this video.
 fn extract_clients(
     client: &Client,
     url: &Url,
@@ -395,12 +415,27 @@ fn extract_clients(
     runtime: Option<&challenge::Runtime>,
     translated_manual: bool,
     playback: Option<&str>,
+    skip: &[&str],
 ) -> Result<VideoInfo> {
     crate::screen::screen(&format!(
         "[youtube] Extracting URL: {}",
         crate::screen::extracting_url(&format!("https://www.youtube.com/watch?v={id}"))
     ));
-    let mut acquired = watch::acquire(client, id, runtime)?;
+    let mut acquired = watch::acquire(client, id, runtime, skip)?;
+    let timings = acquired.timings;
+    // Playback reports where a slow full acquisition spent its time.
+    let timed = |mut info: VideoInfo, fallback_ms: u64| {
+        if playback.is_some() {
+            for (name, ms) in [
+                ("ytui_webpage_ms", timings.webpage_ms),
+                ("ytui_clients_ms", timings.clients_ms),
+                ("ytui_fallback_ms", fallback_ms),
+            ] {
+                info.extra.insert(name.into(), ms.into());
+            }
+        }
+        info
+    };
     let parse = |acquired: &watch::Acquired| {
         let info = extract_acquired(
             client,
@@ -418,16 +453,19 @@ fn extract_clients(
         }
     };
     let error = match parse(&acquired) {
-        Ok(info) => return Ok(info),
+        Ok(info) => return Ok(timed(info, 0)),
         Err(error) => error,
     };
     // A missing/unsolved stream can be client-specific. Only playback opts in:
     // keep CLI/download acquisition and explicit client choices unchanged.
     if playback.is_some() && recoverable_formats(&error) {
+        let fallback_at = std::time::Instant::now();
         for name in watch::playback_fallback_clients() {
             if watch::acquire_playback_fallback(client, id, name, &mut acquired)? {
                 match parse(&acquired) {
-                    Ok(info) => return Ok(info),
+                    Ok(info) => {
+                        return Ok(timed(info, fallback_at.elapsed().as_millis() as u64));
+                    }
                     // Retain the original cause (e.g. an unavailable Android
                     // isolate), rather than replacing it with an empty catalog.
                     Err(next) if recoverable_formats(&next) => {}
@@ -533,9 +571,11 @@ fn extract_acquired(
         player_url: acquired.player_url.clone(),
         video_id: id,
         failure: None,
+        elapsed: std::time::Duration::ZERO,
     };
     let streams = streams::extract(&context, &acquired.responses, &mut solver)?;
     let manifest_ms = streams.manifest_ms;
+    let js_ms = solver.elapsed.as_millis() as u64;
     let mut formats = Vec::new();
     let mut manifest_formats = streams
         .manifest_formats
@@ -716,6 +756,7 @@ fn extract_acquired(
     if playback {
         info.extra
             .insert("ytui_manifest_ms".into(), manifest_ms.into());
+        info.extra.insert("ytui_js_ms".into(), js_ms.into());
     }
     let mut keys: Vec<String> = Vec::new();
     for (key, value) in dict {
@@ -759,7 +800,7 @@ impl Extractor for Youtube {
         crate::screen::set_extractor("youtube");
         let page = Url::parse(&format!("https://www.youtube.com/watch?v={id}"))?;
         let _ = page;
-        let info = extract_clients(client, url, &id, None, false, None)?;
+        let info = extract_clients(client, url, &id, None, false, None, &[])?;
         Ok(Some(info))
     }
 }
@@ -896,6 +937,8 @@ impl Extractor for ConfiguredYoutube {
         crate::screen::set_extractor("youtube");
         let page = Url::parse(&format!("https://www.youtube.com/watch?v={id}"))?;
         let _ = page;
+        let requests_before = crate::screen::extraction_requests();
+        let mut skip: &[&str] = &[];
         if !self.playback_skip_direct
             && let Some(format) = self.playback_format.as_deref()
         {
@@ -970,11 +1013,22 @@ impl Extractor for ConfiguredYoutube {
                     info.extra.insert("ytui_player_ms".into(), player_ms.into());
                     info.extra
                         .insert("ytui_playback_route".into(), "direct".into());
+                    info.extra.insert(
+                        "ytui_requests".into(),
+                        crate::screen::extraction_requests()
+                            .wrapping_sub(requests_before)
+                            .into(),
+                    );
                     return Ok(Some(info));
                 }
                 // A second request cannot fix a rate limit. Keep Retry-After.
                 Err(error) if watch::rate_limited(&error) => return Err(error),
-                Err(_) => {} // restricted/missing/challenged formats use full acquisition
+                // visionos answered and refused this video (often a bot check on
+                // a flagged VPN exit); asking it again only adds a round trip.
+                Err(Error::UnsupportedYoutube(reason)) if reason == watch::DIRECT_UNPLAYABLE => {
+                    skip = &["visionos"];
+                }
+                Err(_) => {} // missing/challenged formats use full acquisition
             }
         }
         let mut info = extract_clients(
@@ -984,10 +1038,17 @@ impl Extractor for ConfiguredYoutube {
             self.runtime.as_ref(),
             self.include_translated_subtitles,
             self.playback_format.as_deref(),
+            skip,
         )?;
         if self.playback_format.is_some() {
             info.extra
                 .insert("ytui_playback_route".into(), "full".into());
+            info.extra.insert(
+                "ytui_requests".into(),
+                crate::screen::extraction_requests()
+                    .wrapping_sub(requests_before)
+                    .into(),
+            );
         }
         Ok(Some(info))
     }
