@@ -3,6 +3,7 @@ pub mod auth;
 pub mod browse;
 pub mod cache;
 pub mod cinecat;
+pub mod comments;
 mod diagnostic;
 pub mod formats;
 pub mod http;
