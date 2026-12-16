@@ -27,7 +27,7 @@ use crate::player::{Op, PlayerHandle, Status, timeparse};
 
 pub type ApiResult = Result<Response, Response>;
 
-fn err(status: StatusCode, text: &str) -> Response {
+pub(crate) fn err(status: StatusCode, text: &str) -> Response {
     (status, Json(json!({ "error": text }))).into_response()
 }
 
@@ -98,7 +98,7 @@ pub async fn guard<'a>(
 }
 
 #[derive(Serialize)]
-struct EntryJson {
+pub(crate) struct EntryJson {
     index: Option<usize>,
     title: String,
     artist: Option<String>,
@@ -114,7 +114,12 @@ struct EntryJson {
     autoplay: bool,
 }
 
-fn entry_json(link: &BotLink, guild: GuildId, index: Option<usize>, e: &Entry) -> EntryJson {
+pub(crate) fn entry_json(
+    link: &BotLink,
+    guild: GuildId,
+    index: Option<usize>,
+    e: &Entry,
+) -> EntryJson {
     EntryJson {
         index,
         title: e.title.clone(),
@@ -358,11 +363,11 @@ pub async fn op(
         .map_err(|t| err(StatusCode::BAD_REQUEST, &t))
 }
 
-fn ok(text: &str) -> Response {
+pub(crate) fn ok(text: &str) -> Response {
     Json(json!({ "ok": true, "text": text })).into_response()
 }
 
-async fn join_if_needed(ctx: &Ctx<'_>) -> Result<(), Response> {
+pub(crate) async fn join_if_needed(ctx: &Ctx<'_>) -> Result<(), Response> {
     let a = &ctx.access;
     let (target, needs_join) =
         crate::discord::voice::play_target(a.voice, a.bot_channel, a.voice_kind)
@@ -693,6 +698,64 @@ pub async fn put_settings(
     // The running player keeps its own autoplay flag; follow the saved value.
     let _ = ctx.player.op(Op::Autoplay(Some(autoplay))).await;
     Ok(ok("Saved."))
+}
+
+#[derive(Deserialize)]
+pub struct HistoryQuery {
+    #[serde(default)]
+    page: usize,
+}
+
+/// Recently played songs, newest first, each once, with a reference that plays it again.
+pub async fn history(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    Path(guild): Path<u64>,
+    Query(q): Query<HistoryQuery>,
+) -> ApiResult {
+    let ctx = guard(&state, &headers, guild, false).await?;
+    let page = q.page.min(50);
+    let rows = state
+        .store
+        .call(move |conn| crate::db::queue::history_page(conn, guild, page, 60))
+        .await
+        .map_err(|error| {
+            tracing::warn!(guild, %error, "history read failed");
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Could not load the history.",
+            )
+        })?;
+    let mut seen = std::collections::HashSet::new();
+    let items: Vec<Value> = rows
+        .into_iter()
+        .filter_map(|row| {
+            let source = row.source?;
+            let entry = Entry {
+                source,
+                title: row.title,
+                artist: row.artist,
+                duration_ms: None,
+                artwork: row.artwork,
+                requester: row.requester,
+                added_via: AddedVia::Slash,
+                live: false,
+            };
+            let reference = play_ref(&entry);
+            seen.insert(reference.clone()).then(|| {
+                json!({
+                    "title": entry.title,
+                    "artist": entry.artist,
+                    "artwork": entry.artwork.as_deref().and_then(|a| artwork_url(a, false)),
+                    "ref": reference,
+                    "kind": entry.source.kind(),
+                    "played_at_ms": row.played_at_ms,
+                    "requester": entry.requester.map(|id| requester_name(ctx.link, ctx.access.guild, id)),
+                })
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "items": items, "page": page })).into_response())
 }
 
 #[derive(Deserialize)]

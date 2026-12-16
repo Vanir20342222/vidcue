@@ -150,6 +150,9 @@ async fn pages_are_one_shell_without_inline_script() {
         ("/static/app.js", "text/javascript"),
         ("/static/app.css", "text/css"),
         ("/static/icon.svg", "image/svg+xml"),
+        ("/static/manifest.webmanifest", "application/manifest+json"),
+        ("/static/icon-192.png", "image/png"),
+        ("/static/icon-512.png", "image/png"),
     ] {
         let response = get_path(router(state(false)), path).await;
         assert_eq!(response.status(), StatusCode::OK, "{path}");
@@ -169,6 +172,8 @@ async fn api_needs_a_session_and_writes_need_csrf() {
         "/api/me",
         "/api/g/100000000000000001/state",
         "/api/g/100000000000000001/settings",
+        "/api/g/100000000000000001/playlists",
+        "/api/g/100000000000000001/playlists/1",
     ] {
         let response = get_path(router(st.clone()), path).await;
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
@@ -256,6 +261,18 @@ async fn api_needs_a_session_and_writes_need_csrf() {
         r.status(),
         StatusCode::SERVICE_UNAVAILABLE,
         "passes CSRF, bot not connected"
+    );
+    // Playlist writes take the same CSRF check.
+    let create = Request::post("/api/g/100000000000000001/playlists")
+        .header(header::COOKIE, &cookie)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"name":"x","from":"empty"}"#))
+        .unwrap();
+    let r = router(st.clone()).oneshot(create).await.unwrap();
+    assert_eq!(
+        r.status(),
+        StatusCode::FORBIDDEN,
+        "playlist create without CSRF"
     );
 }
 

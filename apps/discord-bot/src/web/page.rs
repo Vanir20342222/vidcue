@@ -7,6 +7,9 @@ use axum::response::{Html, IntoResponse, Response};
 const APP_JS: &str = include_str!("../../web/app.js");
 const APP_CSS: &str = include_str!("../../web/app.css");
 const ICON_SVG: &str = include_str!("../../web/icon.svg");
+const MANIFEST: &str = include_str!("../../web/manifest.webmanifest");
+const ICON_192: &[u8] = include_bytes!("../../web/icon-192.png");
+const ICON_512: &[u8] = include_bytes!("../../web/icon-512.png");
 
 /// Cache-busting query for the assets (they are also served with `no-cache`).
 const ASSET_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -22,6 +25,11 @@ pub async fn shell() -> Html<String> {
 <meta name="theme-color" content="#0b0b0f">
 <title>Vidcue</title>
 <link rel="icon" href="/static/icon.svg">
+<link rel="manifest" href="/static/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/static/icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="stylesheet" href="/static/app.css?v={ASSET_VERSION}">
 <script type="module" src="/static/app.js?v={ASSET_VERSION}"></script>
 </head>
@@ -54,7 +62,7 @@ pub fn escape(s: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-fn asset(kind: &'static str, body: &'static str) -> Response {
+fn asset(kind: &'static str, body: impl IntoResponse) -> Response {
     (
         [
             (header::CONTENT_TYPE, kind),
@@ -75,6 +83,18 @@ pub async fn app_css() -> Response {
 
 pub async fn icon() -> Response {
     asset("image/svg+xml", ICON_SVG)
+}
+
+pub async fn manifest() -> Response {
+    asset("application/manifest+json", MANIFEST)
+}
+
+pub async fn icon_192() -> Response {
+    asset("image/png", ICON_192)
+}
+
+pub async fn icon_512() -> Response {
+    asset("image/png", ICON_512)
 }
 
 #[cfg(test)]

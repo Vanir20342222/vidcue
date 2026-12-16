@@ -60,6 +60,7 @@ impl Sources for FakeSources {
             spec: spec(&id),
             live,
             duration: (!live).then_some(Duration::from_secs(180)),
+            resolved: None,
         })
     }
 

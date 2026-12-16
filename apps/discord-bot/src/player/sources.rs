@@ -28,6 +28,8 @@ pub struct Playable {
     pub spec: SourceSpec,
     pub live: bool,
     pub duration: Option<Duration>,
+    /// What an imported item turned out to be (its YouTube match), so the queue can keep it.
+    pub resolved: Option<Box<SourceRef>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -357,6 +359,7 @@ impl Sources for LiveSources {
                     spec: spec_from_stream(stream),
                     live,
                     duration,
+                    resolved: None,
                 })
             }
             SourceRef::Linked { meta } => {
@@ -374,7 +377,10 @@ impl Sources for LiveSources {
                             // A removed or blocked video: match again next time.
                             links.evict_match(meta).await;
                         }
-                        result
+                        result.map(|playable| Playable {
+                            resolved: Some(Box::new(source)),
+                            ..playable
+                        })
                     }
                     Matched::Direct(page) => {
                         self.playable(&SourceRef::Page { url: page.url }, fresh)
@@ -397,6 +403,7 @@ impl Sources for LiveSources {
                     spec: spec_from_stream(stream),
                     live,
                     duration,
+                    resolved: None,
                 })
             }
             SourceRef::Local { name } => {
@@ -411,6 +418,7 @@ impl Sources for LiveSources {
                     spec: SourceSpec::file(path),
                     live: false,
                     duration: None,
+                    resolved: None,
                 })
             }
         }
