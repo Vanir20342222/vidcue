@@ -404,6 +404,8 @@ fn play_ref(e: &Entry) -> String {
             music: false,
         } => format!("https://www.youtube.com/watch?v={video_id}"),
         SourceRef::Local { name } => format!("{}{name}", music::LIBRARY_PREFIX),
+        SourceRef::Linked { meta } => meta.url.clone(),
+        SourceRef::Page { url } => url.clone(),
     }
 }
 
@@ -495,11 +497,12 @@ pub async fn enqueue(
     let source = search_source(body.source.as_deref());
     let is_search = source != SearchSource::Library
         && !query.starts_with(music::LIBRARY_PREFIX)
-        && !query.starts_with("https://");
+        && !query.starts_with("https://")
+        && vidcue_linkresolve::classify(query).is_none();
     if is_search && !state.limiter.try_acquire(user) {
         return Err(err(StatusCode::TOO_MANY_REQUESTS, "Slow down a little."));
     }
-    let mut entries =
+    let (mut entries, notice) =
         music::resolve_query_with(&state.config, &ctx.link.catalog, query, source, user)
             .await
             .map_err(|t| err(StatusCode::BAD_REQUEST, &t))?;
@@ -512,7 +515,10 @@ pub async fn enqueue(
         .enqueue(entries, position, body.shuffle)
         .await
         .map_err(|t| err(StatusCode::BAD_REQUEST, &t))?;
-    Ok(ok(&text))
+    Ok(ok(&match notice {
+        Some(notice) => format!("{text} {notice}"),
+        None => text,
+    }))
 }
 
 #[derive(Serialize, Deserialize)]

@@ -9495,8 +9495,32 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "vidcue-core",
+ "vidcue-linkresolve",
  "vidcue-providers",
  "yt-dlp-rs",
+]
+
+[[package]]
+name = "vidcue-linkresolve"
+version = "0.2.0-alpha.20"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "data-encoding",
+ "futures-util",
+ "httpdate",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "strsim 0.11.1",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "unicode-normalization",
+ "url",
+ "vidcue-core",
+ "vidcue-providers",
 ]
 
 [[package]]

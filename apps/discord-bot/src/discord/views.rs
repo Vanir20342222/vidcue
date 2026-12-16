@@ -244,7 +244,7 @@ pub async fn lyrics(data: &Data, status: Option<&Status>, query: Option<&str>) -
         (None, Some(entry)) => (
             match &entry.source {
                 SourceRef::Youtube { video_id, .. } => Some(video_id.clone()),
-                SourceRef::Local { .. } => None,
+                _ => None,
             },
             entry.title.clone(),
             entry.artist.clone().unwrap_or_default(),

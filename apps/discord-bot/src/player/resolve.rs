@@ -444,6 +444,40 @@ impl Resolver {
             }
             Err(message) => return Err(ResolveError::Failed(sanitize(&message))),
         };
+        self.remember(key, &stream);
+        Ok(stream)
+    }
+
+    /// The audio stream of a SoundCloud or Bandcamp page, through external yt-dlp.
+    pub async fn resolve_page(&self, url: &str, fresh: bool) -> Result<Stream, ResolveError> {
+        if !url.starts_with("https://") {
+            return Err(ResolveError::Failed("not an HTTPS page".into()));
+        }
+        let key = format!("page:{url}");
+        if fresh {
+            self.cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&key);
+        } else if let Some(stream) = self.cached(&key) {
+            return Ok(stream);
+        }
+        let _slot = self
+            .slots
+            .acquire()
+            .await
+            .map_err(|_| ResolveError::Failed("resolver closed".into()))?;
+        let node = self.node().await;
+        let stream = match self.external(url, node.as_deref()).await {
+            Ok(stream) => stream,
+            Err(message) if rate_limited(&message) => return Err(ResolveError::RateLimited),
+            Err(message) => return Err(ResolveError::Failed(sanitize(&message))),
+        };
+        self.remember(key, &stream);
+        Ok(stream)
+    }
+
+    fn remember(&self, key: String, stream: &Stream) {
         let ttl = if stream.live {
             MAX_TTL
         } else {
@@ -455,7 +489,6 @@ impl Resolver {
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(key, (stream.clone(), Instant::now() + ttl));
         }
-        Ok(stream)
     }
 
     /// yt-dlp-rs, then a one-byte probe of the chosen URL (a 403 here is fallback-eligible).

@@ -1,0 +1,31 @@
+[package]
+name = "vidcue-linkresolve"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+vidcue-core = { path = "../vidcue-core" }
+vidcue-providers = { path = "../vidcue-providers" }
+reqwest = { workspace = true, features = ["rustls-tls"] }
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+url.workspace = true
+thiserror = "2"
+async-trait = "0.1"
+futures-util = "0.3"
+unicode-normalization = "0.1.26"
+strsim = "0.11"
+regex = "1"
+data-encoding = "2"
+httpdate = "1"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[dev-dependencies.tokio]
+workspace = true
+features = ["test-util"]
