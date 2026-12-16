@@ -1,0 +1,8 @@
+# Development credentials and keys for dcbot: never commit them (public repository).
+# Keep a development credentials directory outside the checkout when you can.
+discord-bot-token
+discord-oauth-client-secret
+secret.key
+secret.key.*
+.secret.key.tmp.*
+.dev-credentials/

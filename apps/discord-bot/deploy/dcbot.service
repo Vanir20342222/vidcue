@@ -1,0 +1,56 @@
+[Unit]
+Description=Vidcue Discord bot and dashboard (dcbot)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=dcbot
+Group=dcbot
+# Joined now so the DC6 Go Live sidecar sockets (group dcbot-ipc) work without a unit change.
+SupplementaryGroups=dcbot-ipc
+EnvironmentFile=/etc/dcbot/dcbot.env
+# Root-only files handed to the service without making them readable to the dcbot user.
+LoadCredential=discord-bot-token:/etc/dcbot/discord-bot-token
+LoadCredential=discord-oauth-client-secret:/etc/dcbot/discord-oauth-client-secret
+LoadCredential=secret.key:/etc/dcbot/secret.key
+ExecStart=/usr/local/bin/dcbot serve
+Restart=on-failure
+RestartSec=5
+
+# Resource limits (the container also runs ffmpeg encoders from DC2/DC6 on).
+MemoryMax=3G
+TasksMax=512
+LimitNOFILE=8192
+
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/dcbot
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+# Node (yt-dlp-rs JS challenges) needs W+X pages for V8's JIT (plan C11).
+MemoryDenyWriteExecute=no
+RemoveIPC=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+# @resources stays allowed: x264/ffmpeg may set priority and CPU affinity (plan C11).
+SystemCallFilter=~@privileged
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,35 @@
+[package]
+name = "vidcue-discord-bot"
+description = "Vidcue Discord bot (dcbot): music commands and a guild dashboard for a few private servers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "dcbot"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+url.workspace = true
+# Voice (songbird) arrives in DC2; DC1 needs the gateway, cache and slash commands only.
+serenity = { version = "=0.12.5", default-features = false, features = ["builder", "cache", "client", "gateway", "model", "http", "utils", "rustls_backend"] }
+poise = "=0.7.1"
+axum = "0.8"
+tower-http = { version = "0.6", features = ["trace", "set-header"] }
+rusqlite = { version = "0.31", features = ["bundled"] }
+clap = { version = "4", features = ["derive", "env"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+rand = "0.8"
+data-encoding = "2"
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+tempfile.workspace = true
