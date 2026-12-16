@@ -389,6 +389,35 @@ fn requested_clients(js_available: bool) -> Vec<&'static str> {
     ordered
 }
 
+/// Playback-only phase durations of the full acquisition, in milliseconds.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Timings {
+    /// The watch page download.
+    pub webpage_ms: u64,
+    /// Player-URL discovery plus every requested client's `/player` call.
+    pub clients_ms: u64,
+}
+
+/// The quick path's rejection when its visionos response was answered but not
+/// playable (bot check, sign-in, unavailable). Repeating visionos cannot help.
+pub(super) const DIRECT_UNPLAYABLE: &str = "direct player response is not playable";
+
+/// Drop clients that already failed for this video, but never all of them: a
+/// JS-less configuration may have no other `/player` client to ask.
+fn without_skipped(clients: Vec<&'static str>, skip: &[&str]) -> Vec<&'static str> {
+    if clients
+        .iter()
+        .any(|client| !skip.contains(client) && *client != WEBPAGE_CLIENT)
+    {
+        clients
+            .into_iter()
+            .filter(|client| !skip.contains(client))
+            .collect()
+    } else {
+        clients
+    }
+}
+
 /// The acquisition result `_real_extract` continues with.
 pub(super) struct Acquired {
     pub webpage: String,
@@ -398,6 +427,7 @@ pub(super) struct Acquired {
     /// first), for metadata.
     pub player_responses: Vec<Value>,
     pub player_url: Option<String>,
+    pub timings: Timings,
 }
 
 /// Extra native clients are a bounded, lazy recovery for playback only. Honor
@@ -462,16 +492,20 @@ pub(super) fn acquire_playback_fallback(
     Ok(true)
 }
 
-/// `_initial_extract` for an anonymous session.
+/// `_initial_extract` for an anonymous session. `skip` names clients that
+/// already failed for this video (see [`without_skipped`]).
 pub(super) fn acquire(
     client: &Client,
     video_id: &str,
     runtime: Option<&challenge::Runtime>,
+    skip: &[&str],
 ) -> Result<Acquired> {
     let webpage_url = Url::parse(&format!(
         "https://www.youtube.com/watch?v={video_id}&bpctr=9999999999&has_verified=1"
     ))?;
+    let webpage_at = std::time::Instant::now();
     let webpage = super::super::download_webpage(client, &webpage_url, "youtube", video_id)?;
+    let webpage_ms = webpage_at.elapsed().as_millis() as u64;
     let web = innertube::client(WEBPAGE_CLIENT).expect("web client");
     let mut webpage_ytcfg = extract_ytcfg(&webpage);
     if webpage_ytcfg.is_empty() {
@@ -491,7 +525,8 @@ pub(super) fn acquire(
         &INITIAL_PLAYER_RESPONSE,
         &format!("{WEBPAGE_CLIENT} client initial player response"),
     );
-    let clients = requested_clients(runtime.is_some());
+    let clients = without_skipped(requested_clients(runtime.is_some()), skip);
+    let clients_at = std::time::Instant::now();
 
     let mut player_responses: Vec<Value> = Vec::new();
     let mut rejected_responses: Vec<Value> = Vec::new();
@@ -610,6 +645,7 @@ pub(super) fn acquire(
             ));
         }
     }
+    let clients_ms = clients_at.elapsed().as_millis() as u64;
     if player_responses.is_empty()
         && let Some(error) = super::playability_error(&rejected_responses)
     {
@@ -641,6 +677,10 @@ pub(super) fn acquire(
         responses,
         player_responses,
         player_url: player_url_found,
+        timings: Timings {
+            webpage_ms,
+            clients_ms,
+        },
     })
 }
 
@@ -688,6 +728,13 @@ pub(super) fn acquire_direct(client: &Client, video_id: &str, visitor: &str) -> 
 
 fn direct_response(video_id: &str, response: Value) -> Result<Acquired> {
     if response
+        .pointer("/playabilityStatus/status")
+        .and_then(Value::as_str)
+        .is_some_and(|status| status != "OK")
+    {
+        return Err(super::unsupported(DIRECT_UNPLAYABLE));
+    }
+    if response
         .pointer("/videoDetails/videoId")
         .and_then(Value::as_str)
         != Some(video_id)
@@ -714,6 +761,7 @@ fn direct_response(video_id: &str, response: Value) -> Result<Acquired> {
                 .map_or(0, |elapsed| elapsed.as_secs() as i64),
         }],
         player_url: None,
+        timings: Timings::default(),
     })
 }
 
@@ -751,5 +799,32 @@ mod direct_tests {
         let mut response = valid;
         response["streamingData"] = Value::Null;
         assert!(direct_response("BaW_jenozKc", response).is_err());
+    }
+
+    #[test]
+    fn unplayable_direct_answers_are_distinguished_and_skips_never_empty_the_clients() {
+        let denied = json!({"playabilityStatus":{"status":"LOGIN_REQUIRED"}});
+        assert!(matches!(
+            direct_response("BaW_jenozKc", denied),
+            Err(Error::UnsupportedYoutube(reason)) if reason == DIRECT_UNPLAYABLE
+        ));
+        let missing = json!({"videoDetails":{"videoId":"BaW_jenozKc"},
+            "playabilityStatus":{"status":"OK"}});
+        assert!(matches!(
+            direct_response("BaW_jenozKc", missing),
+            Err(Error::UnsupportedYoutube(reason)) if reason != DIRECT_UNPLAYABLE
+        ));
+        assert_eq!(
+            without_skipped(DEFAULT_CLIENTS.to_vec(), &["visionos"]),
+            ["tv_samsung", "web"]
+        );
+        assert_eq!(
+            without_skipped(DEFAULT_JSLESS_CLIENTS.to_vec(), &["visionos"]),
+            ["visionos"]
+        );
+        assert_eq!(
+            without_skipped(vec!["visionos", "web"], &["visionos"]),
+            ["visionos", "web"]
+        );
     }
 }

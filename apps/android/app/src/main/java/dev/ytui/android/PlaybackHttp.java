@@ -2,7 +2,12 @@ package dev.ytui.android;
 
 import androidx.media3.datasource.HttpDataSource;
 import androidx.media3.datasource.okhttp.OkHttpDataSource;
+import java.net.Inet4Address;
+import java.net.InetAddress;
 import java.net.ProxySelector;
+import java.net.UnknownHostException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -10,6 +15,7 @@ import java.util.concurrent.TimeUnit;
 import okhttp3.Call;
 import okhttp3.ConnectionPool;
 import okhttp3.CookieJar;
+import okhttp3.Dns;
 import okhttp3.OkHttpClient;
 
 /** One connection pool per routing/account epoch; headers always belong to the request factory. */
@@ -34,7 +40,10 @@ final class PlaybackHttp {
     OkHttpClient.Builder builder =
         new OkHttpClient.Builder()
             .connectionPool(new ConnectionPool(8, 5, TimeUnit.MINUTES))
-            .connectTimeout(8, TimeUnit.SECONDS)
+            // A dead route (common for one address family on a VPN) fails fast and the
+            // next address is tried; slow but live reads keep the read timeout.
+            .connectTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .dns(PlaybackHttp::lookup)
             .readTimeout(12, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(false)
@@ -42,6 +51,29 @@ final class PlaybackHttp {
             .cookieJar(CookieJar.NO_COOKIES);
     if (proxy != null) builder.proxySelector(proxy);
     return builder;
+  }
+
+  static final int CONNECT_TIMEOUT_SECONDS = 4;
+
+  private static List<InetAddress> lookup(String host) throws UnknownHostException {
+    return ordered(Dns.SYSTEM.lookup(host));
+  }
+
+  /**
+   * IPv4 first, then alternating families. OkHttp 4 tries addresses one after another, so a VPN
+   * that publishes AAAA records but drops IPv6 would otherwise cost a connect timeout per IPv6
+   * address. IPv6-only networks (DNS64) return no IPv4 address and are unaffected.
+   */
+  static List<InetAddress> ordered(List<InetAddress> addresses) {
+    List<InetAddress> v4 = new ArrayList<>(), v6 = new ArrayList<>();
+    for (InetAddress address : addresses) (address instanceof Inet4Address ? v4 : v6).add(address);
+    if (v4.isEmpty() || v6.isEmpty()) return addresses;
+    List<InetAddress> out = new ArrayList<>(addresses.size());
+    for (int i = 0; i < Math.max(v4.size(), v6.size()); i++) {
+      if (i < v4.size()) out.add(v4.get(i));
+      if (i < v6.size()) out.add(v6.get(i));
+    }
+    return out;
   }
 
   static HttpDataSource.Factory factory(Map<String, String> headers) {

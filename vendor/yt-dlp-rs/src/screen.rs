@@ -222,9 +222,20 @@ pub(crate) fn set_extractor(name: &'static str) {
     EXTRACTOR.with(|extractor| extractor.set(name));
 }
 
+thread_local! {
+    /// Extraction requests sent from this thread, for playback timing reports.
+    static EXTRACTION_REQUESTS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// A running count of this thread's extraction requests; callers diff two reads.
+pub(crate) fn extraction_requests() -> u64 {
+    EXTRACTION_REQUESTS.with(Cell::get)
+}
+
 /// Upstream `_request_webpage`: sleep before every extraction request but the
 /// first, announcing it like `[EXTRACTOR] Sleeping SECONDS seconds ...`.
 pub(crate) fn before_extraction_request() {
+    EXTRACTION_REQUESTS.with(|count| count.set(count.get().wrapping_add(1)));
     if !FIRST_REQUEST_DONE.swap(true, Ordering::Relaxed) {
         return;
     }
