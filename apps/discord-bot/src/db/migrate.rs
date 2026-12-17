@@ -10,6 +10,10 @@ const MIGRATIONS: &[(u32, &str)] = &[
         2,
         include_str!("../../migrations/0002_playlist_artwork.sql"),
     ),
+    (
+        3,
+        include_str!("../../migrations/0003_history_listened.sql"),
+    ),
 ];
 
 pub const LATEST_VERSION: u32 = MIGRATIONS[MIGRATIONS.len() - 1].0;

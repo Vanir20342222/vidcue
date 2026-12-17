@@ -404,7 +404,7 @@ mod dc3 {
         let conn = fresh();
         for (i, id) in ["a", "b", "a", "c"].iter().enumerate() {
             let entry = test_entry(id, Some(USER));
-            q::add_history(&conn, G, &entry, i == 1, i as i64).unwrap();
+            q::add_history(&conn, G, &entry, i == 1, None, i as i64).unwrap();
         }
         let page = q::history_page(&conn, G, 0, 2).unwrap();
         assert_eq!(
@@ -441,7 +441,7 @@ mod dc3 {
         let store = super::super::Store::in_memory();
         for i in 0..20 {
             store.submit("history", move |conn| {
-                q::add_history(conn, G, &test_entry("a", None), false, i)?;
+                q::add_history(conn, G, &test_entry("a", None), false, None, i)?;
                 Ok(())
             });
         }

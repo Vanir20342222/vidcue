@@ -71,6 +71,12 @@ impl Current {
     }
 }
 
+/// How far a track got, in milliseconds, capped at its length (the position estimate runs
+/// slightly ahead of the audio).
+fn listened_ms(position: Duration, duration: Option<Duration>) -> u64 {
+    millis(duration.map_or(position, |d| position.min(d)))
+}
+
 /// The channel the player left because everyone else did; it rejoins when someone returns.
 #[derive(Clone, Copy)]
 struct Away {
@@ -726,12 +732,22 @@ impl<B: AudioBackend> Actor<B> {
         }
     }
 
-    /// Records a finished item in the history table.
+    /// Records a finished item in the history table, with how far the playing track got.
     fn finished(&self, entry: &Entry, skipped: bool) {
+        let listened = self
+            .current
+            .as_ref()
+            .map(|current| listened_ms(current.position(), current.duration));
+        self.record_finished(entry, skipped, listened);
+    }
+
+    /// Records a finished item; `listened_ms` feeds the dashboard's listening time and is
+    /// `None` when nothing was playing (a load failure).
+    fn record_finished(&self, entry: &Entry, skipped: bool, listened: Option<u64>) {
         if let Some(store) = &self.services.store {
             let (guild, entry, now) = (self.guild.get(), entry.clone(), unix_ms());
             store.submit("history", move |conn| {
-                crate::db::queue::add_history(conn, guild, &entry, skipped, now)
+                crate::db::queue::add_history(conn, guild, &entry, skipped, listened, now)
             });
         }
     }
@@ -1474,8 +1490,9 @@ impl<B: AudioBackend> Actor<B> {
         let Some(entry) = self.queue.current.clone() else {
             return;
         };
+        let listened = Some(listened_ms(at, current.duration));
         if !premature {
-            self.finished(&entry, false);
+            self.record_finished(&entry, false, listened);
             self.next_item(true).await;
             self.persist();
             return;
@@ -1503,7 +1520,7 @@ impl<B: AudioBackend> Actor<B> {
                 "Skipped {}: the stream kept failing.",
                 bold(&entry.title)
             ));
-            self.finished(&entry, true);
+            self.record_finished(&entry, true, listened);
             // Never looped back: an item that keeps failing would be retried forever.
             self.queue.drop_current();
             self.next_item(false).await;

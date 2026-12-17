@@ -32,6 +32,7 @@ const ICONS = {
   trash: "M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z",
   back: "M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z",
   link: "M3.9 12a3.1 3.1 0 013.1-3.1h4V7H7a5 5 0 000 10h4v-1.9H7A3.1 3.1 0 013.9 12zM8 13h8v-2H8v2zm9-6h-4v1.9h4a3.1 3.1 0 010 6.2h-4V17h4a5 5 0 000-10z",
+  stats: "M5 9.2h3V19H5V9.2zM10.6 5h2.8v14h-2.8V5zm5.6 8H19v6h-2.8v-6z",
   sync: "M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46A7.93 7.93 0 0020 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74A7.93 7.93 0 004 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z",
 };
 
@@ -198,7 +199,7 @@ async function route() {
   }
   if (guild !== S.guild) await openGuild(guild);
   if (!S.data) return;
-  S.tab = ["player", "search", "library", "playlists", "settings"].includes(tab) ? tab : "player";
+  S.tab = ["player", "search", "library", "playlists", "stats", "settings"].includes(tab) ? tab : "player";
   if (S.tab !== "playlists") S.openPlaylist = null;
   renderShell();
 }
@@ -282,7 +283,7 @@ function position() {
 
 function renderShell() {
   const d = S.data;
-  const tabs = [["player", "note", "Now playing"], ["search", "search", "Search"], ["library", "library", "Library"], ["playlists", "playlist", "Playlists"], ["settings", "settings", "Settings"]];
+  const tabs = [["player", "note", "Now playing"], ["search", "search", "Search"], ["library", "library", "Library"], ["playlists", "playlist", "Playlists"], ["stats", "stats", "Stats"], ["settings", "settings", "Settings"]];
   const sidebar = h("nav.sidebar", { "aria-label": "Sections" },
     h("a.side-guild", { href: "/", "data-nav": "", title: d.guild.name }, guildIcon(d.guild)),
     ...tabs.map(([t, ic, label]) =>
@@ -293,7 +294,7 @@ function renderShell() {
   );
   const main = h("main.view");
   S.view = { main };
-  ({ player: viewPlayer, search: viewSearch, library: viewLibrary, playlists: viewPlaylists, settings: viewSettings })[S.tab](main);
+  ({ player: viewPlayer, search: viewSearch, library: viewLibrary, playlists: viewPlaylists, stats: viewStats, settings: viewSettings })[S.tab](main);
   $("#app").replaceChildren(h("div.shell", {}, sidebar, main), capsule());
   for (const k of Object.keys(keys)) delete keys[k];
   updateLive();
@@ -746,6 +747,207 @@ function uploadOne(f, progress) {
     form.append("file", f, f.name);
     xhr.send(form);
   });
+}
+
+// ---------- stats ----------
+
+const RANGES = [["30d", "30 days"], ["90d", "90 days"], ["365d", "Year"], ["all", "All time"]];
+const SOURCE_NAMES = { youtube: "YouTube", ytmusic: "YouTube Music", local: "Library", spotify: "Spotify", apple: "Apple Music", deezer: "Deezer", tidal: "Tidal", soundcloud: "SoundCloud", url: "Links", radio: "Radio" };
+const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+let statsRange = "30d", statsMetric = "time";
+try { statsRange = localStorage.getItem("statsRange") || statsRange; statsMetric = localStorage.getItem("statsMetric") || statsMetric; } catch { /* storage blocked */ }
+
+const num = (n) => Math.round(n).toLocaleString();
+// Listening time: "48 min", "12.5 h", "1,204 h".
+function hours(ms) {
+  const h = (ms || 0) / 3600000;
+  if (h < 1) return `${Math.round(h * 60)} min`;
+  return `${h < 10 ? h.toFixed(1) : num(h)} h`;
+}
+// Bucket label in the viewer's time (the server aligned buckets to their midnight).
+function bucketLabel(ms, bucket, long) {
+  const d = new Date(ms);
+  if (bucket === "month") return d.toLocaleDateString(undefined, { month: long ? "long" : "short", year: "numeric" });
+  const day = d.toLocaleDateString(undefined, { day: "numeric", month: "short", ...(long ? { year: "numeric" } : {}) });
+  return bucket === "week" && long ? `Week of ${day}` : day;
+}
+// "12% more than the 30 days before" style change, or null without a comparable period.
+function change(now, before) {
+  if (before == null || !before) return null;
+  const pct = Math.round(((now - before) / before) * 100);
+  if (pct === 0) return h("span.delta", { text: "Same as before" });
+  return h("span.delta", { text: `${pct > 0 ? "▲" : "▼"} ${Math.abs(pct)}%`, title: "Compared with the period before" });
+}
+
+function viewStats(main) {
+  const body = h("div.stats");
+  const tabs = h("div.tabs", { role: "tablist", "aria-label": "Period" }, ...RANGES.map(([k, label]) =>
+    h("button.tab" + (statsRange === k ? ".active" : ""), { type: "button", role: "tab", "aria-selected": String(statsRange === k), on: { click: () => {
+      statsRange = k;
+      try { localStorage.setItem("statsRange", k); } catch { /* storage blocked */ }
+      tabs.querySelectorAll(".tab").forEach((t, i) => { const on = RANGES[i][0] === k; t.classList.toggle("active", on); t.setAttribute("aria-selected", String(on)); });
+      load();
+    } } }, label)));
+  main.append(h("div.section-head", {}, h("h2", { text: "Stats" })), tabs, body);
+  let seq = 0;
+  const load = async () => {
+    const mine = ++seq;
+    body.classList.add("loading");
+    try {
+      const r = await api(`/api/g/${S.guild}/stats?range=${statsRange}&tz=${-new Date().getTimezoneOffset()}`);
+      if (mine !== seq || !body.isConnected) return;
+      renderStats(body, r);
+    } catch (e) {
+      if (mine === seq) fill(body, h("div.empty-note", { text: e.message }));
+    }
+    body.classList.remove("loading");
+  };
+  load();
+}
+
+function renderStats(body, r) {
+  const t = r.totals, p = r.previous;
+  if (!t.plays) {
+    return fill(body, h("div.empty-note", {}, icon("stats"), h("span", { text: "Nothing played in this period. Songs appear here once they finish or are skipped." })));
+  }
+  const skipRate = t.plays ? Math.round((100 * t.skipped) / t.plays) : 0;
+  const tile = (value, label, delta) => h("div.stat", {}, h("div.stat-v", { text: value }), h("div.stat-l", {}, h("span", { text: label }), delta));
+  const since = r.listened_since_ms;
+  const partial = since == null ? "Listening time is recorded for songs played from this version on."
+    : since > r.from_ms ? `Listening time counts songs played since ${new Date(since).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" })}.` : null;
+  fill(body,
+    h("section.stats-hero", {},
+      h("div.hero-num", {},
+        h("div.big", { text: hours(t.listened_ms) }),
+        h("div.hero-sub", {}, h("span", { text: "listened" }), change(t.listened_ms, p && p.listened_ms))),
+      h("div.stat-row", {},
+        tile(num(t.plays), "songs played", change(t.plays, p && p.plays)),
+        tile(num(t.unique_songs), "different songs", change(t.unique_songs, p && p.unique_songs)),
+        tile(num(t.listeners), t.listeners === 1 ? "listener" : "listeners", change(t.listeners, p && p.listeners)),
+        tile(`${skipRate}%`, "skipped", null))),
+    timelineChart(r),
+    partial && h("p.footnote", { text: partial }),
+    h("div.stats-grid", {},
+      h("section", {}, h("h3", { text: "Top songs" }), topSongs(r.top_songs)),
+      h("section", {}, h("h3", { text: "Top artists" }), barList(r.top_artists.map((a) => ({ name: a.name, plays: a.plays, ms: a.listened_ms }))))),
+    h("section", {}, h("h3", { text: "When the server listens" }), heatmap(r.heatmap)),
+    h("div.stats-grid", {},
+      h("section", {}, h("h3", { text: "Who added the music" }), barList(r.listeners.map((l) => ({ name: l.autoplay ? "Autoplay" : l.name, plays: l.plays, ms: l.listened_ms, muted: l.autoplay })))),
+      h("section", {}, h("h3", { text: "Where it came from" }), barList(r.sources.map((s) => ({ name: SOURCE_NAMES[s.name] || s.name, plays: s.plays, ms: s.listened_ms }))))),
+  );
+}
+
+// Bars per day/week/month with a recessive grid, a hover tooltip and a table view.
+function timelineChart(r) {
+  const pts = r.timeline.map(([start, plays, ms]) => ({ start, plays, ms }));
+  const wrap = h("section.timeline");
+  const draw = () => {
+    const metric = statsMetric;
+    const val = (q) => (metric === "time" ? q.ms / 3600000 : q.plays);
+    const show = (q) => (metric === "time" ? hours(q.ms) : `${num(q.plays)} ${q.plays === 1 ? "song" : "songs"}`);
+    const max = Math.max(...pts.map(val), 0);
+    const step = niceStep(max / 3);
+    const top = Math.max(step * 3, step);
+    const toggle = h("div.seg", { role: "group", "aria-label": "Measure" }, ...[["time", "Hours"], ["plays", "Songs"]].map(([k, label]) =>
+      h("button" + (metric === k ? ".on" : ""), { type: "button", "aria-pressed": String(metric === k), on: { click: () => {
+        statsMetric = k;
+        try { localStorage.setItem("statsMetric", k); } catch { /* storage blocked */ }
+        draw();
+      } } }, label)));
+    const tableBtn = h("button.link-btn", { type: "button", "aria-expanded": "false", text: "Table" });
+    const grid = h("div.grid-lines", { "aria-hidden": "true" }, ...[3, 2, 1, 0].map((i) =>
+      h("div", {}, h("span", { text: metric === "time" ? `${fmtNum(step * i)} h` : fmtNum(step * i) }))));
+    const tip = h("div.tip", { role: "status" });
+    const bars = h("div.bars", { style: `grid-template-columns: repeat(${pts.length}, minmax(0, 1fr)); gap: ${pts.length > 60 ? 1 : 2}px` },
+      ...pts.map((q) => {
+        const pct = top ? (100 * val(q)) / top : 0;
+        return h("div.col", { tabindex: "0", "aria-label": `${bucketLabel(q.start, r.bucket, true)}: ${show(q)}`, "data-tip": "" },
+          h("div.bar" + (pct > 0 ? "" : ".zero"), { style: `height: ${pct > 0 ? Math.max(pct, 1.5) : 0}%` }));
+      }));
+    const showTip = (col) => {
+      const i = [...bars.children].indexOf(col);
+      if (i < 0) return;
+      const q = pts[i];
+      fill(tip, h("b", { text: bucketLabel(q.start, r.bucket, true) }), h("span", { text: hours(q.ms) }), h("span", { text: `${num(q.plays)} ${q.plays === 1 ? "song" : "songs"}` }));
+      bars.querySelectorAll(".col.hot").forEach((c) => c.classList.remove("hot"));
+      col.classList.add("hot");
+      tip.classList.add("show");
+      const box = bars.getBoundingClientRect(), c = col.getBoundingClientRect();
+      const x = c.left + c.width / 2 - box.left;
+      tip.style.left = `${Math.min(Math.max(x, 70), box.width - 70)}px`;
+    };
+    const hide = () => { tip.classList.remove("show"); bars.querySelectorAll(".col.hot").forEach((c) => c.classList.remove("hot")); };
+    bars.addEventListener("pointermove", (e) => { const col = e.target.closest(".col"); if (col) showTip(col); });
+    bars.addEventListener("pointerleave", hide);
+    bars.addEventListener("focusin", (e) => { const col = e.target.closest(".col"); if (col) showTip(col); });
+    bars.addEventListener("focusout", hide);
+    const mid = pts[Math.floor((pts.length - 1) / 2)];
+    const axis = h("div.x-axis", { "aria-hidden": "true" },
+      h("span", { text: bucketLabel(pts[0].start, r.bucket) }),
+      pts.length > 2 && h("span", { text: bucketLabel(mid.start, r.bucket) }),
+      pts.length > 1 && h("span", { text: bucketLabel(pts[pts.length - 1].start, r.bucket) }));
+    const table = h("div.table-wrap.hidden", {}, h("table", {},
+      h("thead", {}, h("tr", {}, h("th", { text: r.bucket === "month" ? "Month" : r.bucket === "week" ? "Week of" : "Day" }), h("th", { text: "Listened" }), h("th", { text: "Songs" }))),
+      h("tbody", {}, ...pts.slice().reverse().map((q) => h("tr", {}, h("td", { text: bucketLabel(q.start, r.bucket, true) }), h("td", { text: hours(q.ms) }), h("td", { text: num(q.plays) }))))));
+    tableBtn.addEventListener("click", () => {
+      const open = table.classList.toggle("hidden") === false;
+      tableBtn.setAttribute("aria-expanded", String(open));
+      tableBtn.textContent = open ? "Chart" : "Table";
+      plot.classList.toggle("hidden", open);
+    });
+    const plot = h("div.plot", {}, grid, bars, tip);
+    fill(wrap, h("div.chart-head", {}, toggle, tableBtn), plot, h("div.x-wrap", {}, axis), table);
+  };
+  draw();
+  return wrap;
+}
+
+// 1, 2 or 5 × a power of ten at or above `x`.
+function niceStep(x) {
+  if (!(x > 0)) return 1;
+  const p = 10 ** Math.floor(Math.log10(x));
+  const f = x / p;
+  return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * p;
+}
+const fmtNum = (n) => (n < 10 && n % 1 ? n.toFixed(1) : num(n));
+
+function topSongs(songs) {
+  const can = S.data.me.can_add;
+  return h("ol.list.ranked", {}, ...songs.map((s, i) => h("li.row.rank-row" + (can && s.ref ? ".clickable" : ""), { on: { click: (ev) => { if (can && s.ref && !ev.target.closest("button")) enqueue(s.ref); } } },
+    h("span.rank", { text: String(i + 1) }),
+    art(s.artwork, "thumb"),
+    h("div.t", {}, h("div.t1", { text: s.title }), h("div.t2", { text: s.artist || "" })),
+    h("div.count", {}, h("b", { text: num(s.plays) }), h("span", { text: s.plays === 1 ? "play" : "plays" })),
+  )));
+}
+
+// Name, a proportional bar and the figure; a share of the leader, not of the total.
+function barList(items) {
+  if (!items.length) return h("div.empty-note", { text: "Nothing yet." });
+  const max = Math.max(...items.map((x) => x.plays));
+  return h("ol.bar-list", {}, ...items.map((x) => h("li" + (x.muted ? ".muted" : ""), { title: `${x.name}: ${num(x.plays)} plays, ${hours(x.ms)}` },
+    h("div.bl-top", {}, h("span.bl-name", { text: x.name }), h("span.bl-val", { text: num(x.plays) })),
+    h("div.bl-track", {}, h("div", { style: `width: ${Math.max((100 * x.plays) / max, 1.5)}%` })))));
+}
+
+// Weekday × hour of plays, five steps of one hue (zero is its own empty step).
+function heatmap(grid) {
+  const max = Math.max(...grid.flat());
+  const level = (v) => (v === 0 ? 0 : Math.min(5, 1 + Math.floor((4 * v) / Math.max(max, 1))));
+  const busiest = (() => {
+    let best = [0, 0, -1];
+    grid.forEach((row, d) => row.forEach((v, hr) => { if (v > best[2]) best = [d, hr, v]; }));
+    return best;
+  })();
+  const hourName = (hr) => new Date(2000, 0, 1, hr).toLocaleTimeString(undefined, { hour: "numeric" });
+  const table = h("div.heat", { role: "table", "aria-label": "Songs played by weekday and hour" },
+    h("div.heat-row.heat-hours", { role: "row", "aria-hidden": "true" }, h("span"), ...Array.from({ length: 24 }, (_, hr) => h("span", { text: hr % 6 === 0 ? hourName(hr) : "" }))),
+    ...grid.map((row, d) => h("div.heat-row", { role: "row" },
+      h("span.heat-day", { role: "rowheader", text: WEEKDAYS[d] }),
+      ...row.map((v, hr) => h("span.cell.l" + level(v), { role: "cell", title: `${WEEKDAYS[d]} ${hourName(hr)}: ${num(v)} ${v === 1 ? "song" : "songs"}`, "aria-label": `${WEEKDAYS[d]} ${hourName(hr)}: ${num(v)}` })))));
+  const legend = h("div.heat-legend", { "aria-hidden": "true" }, h("span", { text: "Fewer" }), ...[0, 1, 2, 3, 4, 5].map((l) => h("span.cell.l" + l)), h("span", { text: "More" }));
+  const note = busiest[2] > 0 ? h("p.footnote", { text: `Busiest: ${WEEKDAYS[busiest[0]]}s around ${hourName(busiest[1])}.` }) : null;
+  return h("div", {}, h("div.heat-scroll", {}, table), h("div.heat-foot", {}, note, legend));
 }
 
 // ---------- settings ----------
