@@ -110,3 +110,49 @@ foundation. Behaviour and API usage are unchanged. Only `apps/discord-bot/web/ap
 The harness now launches Chromium with a mouse pointer (`--blink-settings` hover and pointer
 types). Before this, headless Chromium reported `(hover: none)` on desktop too, so earlier
 screenshots showed every row action.
+
+# Pass 4 (playlist edits by id, phone Now playing, dialogs, outside pages)
+
+## Changes
+- **Fix: playlist edits address items by id.** The server leaves out playlist items whose
+  source kind this build cannot read, so list positions did not match database offsets. Moving
+  or removing a song could then hit the wrong one. `GET …/playlists/{id}` now returns each item's
+  row id as `item`. `POST …/remove` takes `{item}` and `POST …/move` takes
+  `{item, before}` (`before` is the row id it now precedes, or `null` for the end). The old
+  position bodies are refused with 422. Session, CSRF and creator-or-DJ checks are unchanged.
+  `/playlist remove <n>` now counts only the songs `/playlist show` lists. New tests:
+  `db::playlists::tests::unknown_items_do_not_shift_edits` (a playlist holding an unreadable
+  item) and a web test that the position bodies are refused.
+- **Phone Now playing.** Two icons pinned to the top switch between Now playing and Up next
+  (with a count). Videos play on a 16:9 stage without blurred bands, and square covers stay
+  square. Controls sit above the dock without scrolling. Up next starts with the current song,
+  and tapping it goes back. A long list offers Back to top. Drag handles take touches over
+  44 px.
+- **Playlist header.** The collage is larger (300 px), and a colour band made from the lead
+  cover sits behind it. Count and length are icon stats instead of a sentence.
+- **Settings.** The groups fill two columns on wide screens. The Save bar docks above the
+  capsule, and the page reserves room under the last row so the bar never covers a setting.
+- **Dialogs.** One in-page dialog replaces `confirm()` and the two-step prompts: an icon, a
+  title, the fields, one confirm button and a close icon. It is a centred card on wide screens
+  and a bottom sheet on phones. Escape and the backdrop cancel, Tab stays inside, and focus
+  returns to the button that opened it. Import is one form (link and name). Delete is a red
+  confirmation.
+- **Outside pages.** Login, the server picker, no servers, and the server-rendered login-error
+  page share a backdrop: a tilted wall of generated covers under a vignette. Server tiles are
+  large, and servers without an icon get a generated tile. The error page is still static and
+  escaped, with no script or inline style. A test covers this.
+- **Search "All".** Songs show as rows beside the top result, and videos as a 16:9 shelf below.
+  A video top result fills its card, with the title on a dark fade.
+
+## Checks
+| Check | Result |
+| --- | --- |
+| `node --check apps/discord-bot/web/app.js` | pass |
+| `cargo test -p vidcue-discord-bot --locked` | 196 passed, 1 ignored |
+| `cargo clippy -p vidcue-discord-bot --all-targets -- -D warnings` | clean |
+| `cargo fmt --check` | clean |
+| Harness, 37 desktop and 35 phone shots | no console errors, CSP violations or overflow |
+| New harness behaviour checks | pass: phone panes switch, transport above the dock, current-song row leads back, Back to top, 44 px drag hit area, 16:9 video stage; All splits into Songs and Videos and a video top result fills its card; remove by item id takes the chosen row; import is one two-field form with a focus trap; Escape closes and returns focus; Enter creates; delete uses the in-page dialog; Save bar leaves the last setting uncovered |
+
+The harness mock now addresses playlist rows by item id, with a gap in the ids. Its "All"
+search returns songs and videos.

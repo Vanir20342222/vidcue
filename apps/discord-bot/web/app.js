@@ -60,6 +60,9 @@ const ICONS = {
   minus: { s: "M5 12h14" },
   shield: { s: "M12 3l7.5 3v5.5c0 4.6-3.2 8.3-7.5 9.5-4.3-1.2-7.5-4.9-7.5-9.5V6z", f: "M12 8.5a2 2 0 1 1 0 4 2 2 0 1 1 0-4zM8.5 16.2c.5-1.7 1.9-2.7 3.5-2.7s3 1 3.5 2.7c-1 .9-2.2 1.5-3.5 1.9-1.3-.4-2.5-1-3.5-1.9z" },
   vote: { s: "M7 11v9M7 11l3.6-7.2a1.9 1.9 0 0 1 3.4 1.5L13 10h5.3a2 2 0 0 1 2 2.4l-1.4 6A2 2 0 0 1 17 20H7M3.5 11H7v9H3.5z" },
+  queue: { s: "M4 6h16M4 11h16M4 16h9M17 14.5v6l4.5-3z" },
+  clock: { s: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0zM12 7v5l3 2" },
+  alert: { s: "M12 8v5M12 16.5h.01M10.3 3.9 2.6 17.5A2 2 0 0 0 4.3 20.5h15.4a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" },
   live: { s: "M7.8 7.8a6 6 0 0 0 0 8.4M16.2 7.8a6 6 0 0 1 0 8.4M5 5a10 10 0 0 0 0 14M19 5a10 10 0 0 1 0 14", f: "M14 12a2 2 0 1 1-4 0 2 2 0 1 1 4 0z" },
 };
 
@@ -220,11 +223,10 @@ function sheet(e, items) {
   bg.querySelector(".sheet-item").focus();
 }
 
-function guildIcon(g, cls = "guild-icon") {
-  const box = h("div." + cls);
-  if (g.icon) box.append(h("img", { src: `https://cdn.discordapp.com/icons/${g.id}/${g.icon}.png?size=128`, alt: "" }));
-  else box.textContent = (g.name || "?").trim().charAt(0).toUpperCase();
-  return box;
+// A server's icon, or a generated tile (hue and letter from its name) when it has none.
+function guildIcon(g, cls = "guild-icon", size = 128) {
+  if (!g.icon) return genTile(g.name, cls);
+  return h("div." + cls, {}, h("img", { src: `https://cdn.discordapp.com/icons/${g.id}/${g.icon}.png?size=${size}`, alt: "", referrerpolicy: "no-referrer" }));
 }
 
 function avatar(user) {
@@ -385,11 +387,18 @@ async function route() {
   renderShell();
 }
 
+// The backdrop of the pages outside a server: a tilted wall of generated covers under a
+// colour wash (the same markup as the server-rendered message page, see page.rs).
+function mosaic() {
+  return h("div.mosaic", { "aria-hidden": "true" }, Array.from({ length: 18 }, () => h("i")));
+}
+
 function landing(app) {
   const next = encodeURIComponent(location.pathname === "/" ? "/" : location.pathname);
   setWash(null);
+  document.title = "Vidcue";
   app.replaceChildren(
-    h("main.center", {}, h("div.hero-card", {},
+    h("main.stage", {}, mosaic(), h("div.hero-card", {},
       h("img.logo", { src: "/static/icon.svg", alt: "" }),
       h("h1", { text: "Vidcue" }),
       h("a.btn.primary.lg", { href: `/login?next=${next}` }, icon("login"), "Log in with Discord"),
@@ -400,13 +409,16 @@ function landing(app) {
 function picker(app) {
   closeEvents();
   S.guild = null; S.data = null; setWash(null);
-  const tiles = S.guilds.map((g) => h("a.guild-tile", { href: `/g/${g.id}`, "data-nav": "", title: g.name }, guildIcon(g), h("span", { text: g.name })));
+  document.title = "Vidcue";
+  const tiles = S.guilds.map((g) => h("a.guild-tile", { href: `/g/${g.id}`, "data-nav": "", title: g.name }, guildIcon(g, "guild-icon", 256), h("span", { text: g.name })));
+  const top = h("header.stage-top", {}, h("img.logo.sm", { src: "/static/icon.svg", alt: "" }), h("span.spacer"), avatar(S.me), logoutButton(false));
   app.replaceChildren(
-    h("main.center", {}, h("div.hero-card.wide", {},
-      h("img.logo.sm", { src: "/static/icon.svg", alt: "" }),
+    h("main.stage.picker-page", {}, mosaic(), top,
       tiles.length ? h("nav.picker", { "aria-label": "Servers" }, tiles)
-        : h("div.msg", {}, h("p", { text: "You are not in a server that uses this bot." }), logoutButton(true)),
-    )),
+        : h("div.empty-state.stage-empty", {},
+          h("span.empty-icon", {}, icon("servers")),
+          h("h3", { text: "No servers with Vidcue yet" }),
+          logoutButton(true))),
   );
 }
 
@@ -497,12 +509,38 @@ function renderShell() {
 // ---------- player view ----------
 
 // Now Playing: artwork and controls on the left (sticky on wide screens), Up next on the right.
+// Phones show one pane at a time (Now playing or Up next), switched by two icons on top.
+let npPane = "now";
 function viewPlayer(main) {
-  main.append(h("div.np-layout", {},
+  const layout = h("div.np-layout" + (npPane === "queue" ? ".pane-queue" : ""));
+  const seg = h("div.np-seg", { role: "tablist", "aria-label": "View" },
+    [["now", "nowPlaying", "Now playing"], ["queue", "queue", "Up next"]].map(([k, ic, label]) =>
+      h("button.seg", { type: "button", role: "tab", id: "seg-" + k, "aria-label": label, title: label, "aria-selected": String(npPane === k), on: { click: () => showPane(k) } },
+        icon(ic), k === "queue" ? h("span.count", { id: "seg-count" }) : null)));
+  layout.append(seg,
     h("section.np", { id: "np", "aria-label": "Now playing" }),
     h("section.upnext", { "aria-labelledby": "qhead" },
+      h("button.qnow.hidden", { type: "button", id: "qnow", title: "Now playing", on: { click: () => showPane("now") } }),
       h("div.section-head", {}, h("h2", { id: "qhead", text: "Up next" }), h("div.head-acts", { id: "qactions" })),
-      h("div.list", { id: "queue" }))));
+      h("div.list", { id: "queue" })));
+  main.append(layout, toTop());
+}
+
+function showPane(k) {
+  npPane = k;
+  const layout = $(".np-layout");
+  if (!layout) return;
+  layout.classList.toggle("pane-queue", k === "queue");
+  for (const b of layout.querySelectorAll(".np-seg .seg")) b.setAttribute("aria-selected", String(b.id === "seg-" + k));
+  window.scrollTo(0, 0);
+}
+
+// A round button that appears once the page is scrolled a screen down and goes back to the top.
+function toTop() {
+  const b = iconBtn("chevronUp", "Back to top", () => window.scrollTo({ top: 0, behavior: "smooth" }), { cls: "to-top" });
+  const sync = () => { if (!b.isConnected) return window.removeEventListener("scroll", sync); b.classList.toggle("show", window.scrollY > innerHeight * 0.8); };
+  window.addEventListener("scroll", sync, { passive: true });
+  return b;
 }
 
 function largeArt(e) {
@@ -636,7 +674,16 @@ function renderQueue() {
   if (!list) return;
   const d = S.data, me = d.me;
   if (S.dragging) return; // redrawn when the drag ends
-  if (!changed("queue", [d.queue, me, d.player.autoplay, !!d.player.now])) return;
+  const now = d.player.now;
+  if (!changed("queue", [d.queue, me, d.player.autoplay, now && [now.title, now.artist, now.artwork]])) return;
+  // Up next on phones starts with the current song, which leads back to Now playing.
+  const qnow = $("#qnow");
+  if (qnow) {
+    qnow.classList.toggle("hidden", !now);
+    if (now) fill(qnow, art(now.artwork, "thumb"), trackText({ ...now, requester: null, autoplay: false }), h("span.eq", { "aria-hidden": "true" }, h("i"), h("i"), h("i")));
+  }
+  const segCount = $("#seg-count");
+  if (segCount) segCount.textContent = d.queue.length ? String(d.queue.length) : "";
   // With nothing playing and nothing queued, the start shelves take the whole page.
   list.closest(".upnext").classList.toggle("hidden", !d.player.now && !d.queue.length);
   const head = $("#qhead");
@@ -747,29 +794,60 @@ function startDrag(ev, el, list, onDrop) {
 }
 
 async function saveQueue() {
-  const name = await askText("Save queue as playlist", "Playlist name");
-  if (!name) return;
+  const v = await dialog({ icon: "save", title: "Save queue", ok: "Save", okIcon: "save", fields: [NAME_FIELD()] });
+  if (!v) return false;
   try {
-    const r = await api(`/api/g/${S.guild}/playlists`, { json: { name, from: "queue" } });
+    const r = await api(`/api/g/${S.guild}/playlists`, { json: { name: v.name, from: "queue" } });
     toast(r.text);
-  } catch (e) { toast(e.message, true); }
+    return true;
+  } catch (e) { toast(e.message, true); return false; }
 }
 
-// A small in-page dialog for one line of text; resolves to the text or null.
-function askText(title, placeholder, value = "") {
+const NAME_FIELD = (value = "") => ({ name: "name", icon: "playlists", placeholder: "Playlist name", value, max: 60 });
+
+// The one dialog: an icon and a title, optional fields, one confirm button and a close icon.
+// A centred card on wide screens, a bottom sheet on phones. Escape and the backdrop cancel,
+// Tab stays inside, and focus goes back to the button that opened it. Resolves to the field
+// values ({ name: "…" }) or to {} for a plain confirmation, and to null when cancelled.
+function dialog({ icon: ic, title, fields = [], ok = "OK", okIcon = "check", danger = false }) {
   return new Promise((resolve) => {
-    const input = h("input", { type: "text", placeholder, value, maxlength: "500", "aria-label": placeholder });
-    const close = (result) => { overlay.remove(); resolve(result); };
-    const submit = () => { const v = input.value.trim(); if (v) close(v); };
-    const overlay = h("div.modal-bg", { on: { click: (e) => { if (e.target === overlay) close(null); } } },
-      h("form.modal", { on: { submit: (e) => { e.preventDefault(); submit(); } } },
-        h("h3", { text: title }), input,
-        h("div.form-actions", {},
-          h("button.btn", { type: "button", on: { click: () => close(null) } }, "Cancel"),
-          h("button.btn.primary", { type: "submit" }, "OK"))));
-    overlay.addEventListener("keydown", (e) => { if (e.key === "Escape") close(null); });
-    document.body.append(overlay);
-    input.focus();
+    const opener = document.activeElement;
+    const inputs = fields.map((f) => h("input", { type: "text", name: f.name, placeholder: f.placeholder, value: f.value || "", maxlength: String(f.max || 500), "aria-label": f.placeholder, autocomplete: "off", spellcheck: "false", enterkeyhint: "done" }));
+    let done = false;
+    const close = (result) => {
+      if (done) return;
+      done = true;
+      bg.classList.add("out");
+      setTimeout(() => bg.remove(), 160);
+      if (opener && opener.isConnected && opener.focus) opener.focus();
+      resolve(result);
+    };
+    const submit = (e) => {
+      e.preventDefault();
+      const out = {};
+      for (const input of inputs) out[input.name] = input.value.trim();
+      const empty = inputs.find((input) => !out[input.name]);
+      if (empty) { empty.focus(); empty.closest(".dlg-field").classList.add("shake"); setTimeout(() => empty.closest(".dlg-field").classList.remove("shake"), 400); return; }
+      close(out);
+    };
+    const form = h("form.dlg" + (danger ? ".danger" : ""), { role: "dialog", "aria-modal": "true", "aria-labelledby": "dlg-title", novalidate: true, on: { submit } },
+      h("div.dlg-head", {},
+        h("span.dlg-icon", {}, icon(ic)),
+        h("h3", { id: "dlg-title", text: title }),
+        iconBtn("close", "Close", () => close(null), { cls: "dlg-close" })),
+      fields.length ? h("div.dlg-fields", {}, fields.map((f, i) => h("label.dlg-field", {}, icon(f.icon || "edit"), inputs[i]))) : null,
+      h("button.btn.primary.dlg-ok", { type: "submit" }, icon(okIcon), ok));
+    const bg = h("div.dlg-bg", { on: { click: (e) => { if (e.target === bg) close(null); } } }, form);
+    bg.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") { e.preventDefault(); close(null); return; }
+      if (e.key !== "Tab") return;
+      const stops = [...form.querySelectorAll("button, input")].filter((el) => !el.disabled);
+      const first = stops[0], last = stops[stops.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    });
+    document.body.append(bg);
+    (inputs[0] || form.querySelector(".dlg-ok")).focus();
   });
 }
 
@@ -891,6 +969,16 @@ function resultsView(items) {
       h("div.tr-acts", {},
         h("button.icon-btn.play", { type: "button", title: playing ? "Play next" : "Play", "aria-label": playing ? "Play next" : "Play", disabled: !can, on: { click: async (ev) => { const b = ev.currentTarget; if (await add(playing ? "next" : "end")) confirmed(b); } } }, icon("play")),
         addQ)));
+  // "All" mixes songs and videos: songs as rows beside the top result, videos as a 16:9 shelf.
+  const songs = more.filter((e) => e.kind !== "youtube"), videos = more.filter((e) => e.kind === "youtube");
+  if (searchSource === "auto" && songs.length && videos.length) {
+    return [
+      h("div.results-top", {}, card,
+        h("section.side", {}, h("div.section-head", {}, h("h2", { text: "Songs" })), h("div.list", {}, songs.slice(0, 4).map((e) => row(e))))),
+      songs.length > 4 ? h("div.list.more-songs", {}, songs.slice(4).map((e) => row(e))) : null,
+      shelf("Videos", videos.map(songTile), ".wide.videos"),
+    ];
+  }
   const wide = mostlyVideo(more) ? ".wide-thumbs" : "";
   return [
     h("div.results-top", {}, card, more.length ? h("div.list.side" + wide, {}, more.slice(0, 4).map((e) => row(e))) : null),
@@ -940,16 +1028,14 @@ function viewPlaylists(main) {
   if (S.openPlaylist) return viewPlaylist(main, S.openPlaylist);
   const grid = h("div.cards");
   const create = async (from) => {
-    let link;
-    if (from === "link") {
-      link = await askText("Import a playlist", "Spotify, Apple Music, Deezer or YouTube link");
-      if (!link) return;
-    }
-    const name = await askText(from === "queue" ? "Save queue as playlist" : "New playlist", "Playlist name");
-    if (!name) return;
+    if (from === "queue") { if (await saveQueue()) load(); return; }
+    const v = from === "link"
+      ? await dialog({ icon: "link", title: "Import playlist", ok: "Import", okIcon: "add", fields: [{ name: "link", icon: "link", placeholder: "Spotify, Apple Music, Deezer or YouTube link" }, NAME_FIELD()] })
+      : await dialog({ icon: "playlists", title: "New playlist", ok: "Create", okIcon: "add", fields: [NAME_FIELD()] });
+    if (!v) return;
     toast(from === "link" ? "Importing…" : "Saving…");
     try {
-      const r = await api(`/api/g/${S.guild}/playlists`, { json: { name, from, link } });
+      const r = await api(`/api/g/${S.guild}/playlists`, { json: { name: v.name, from, link: v.link } });
       toast(r.text);
       load();
     } catch (e) { toast(e.message, true); }
@@ -1019,21 +1105,25 @@ async function viewPlaylist(main, id) {
       return el;
     });
     fill(list, rows);
-    setWash((p.covers && p.covers[0]) || p.artwork);
+    const lead = (p.covers && p.covers[0]) || p.artwork;
+    setWash(lead);
     fill(body,
       h("section.pl-head", {},
+        h("div.pl-band", { "aria-hidden": "true" }, lead ? art(lead, "pl-band-art", true) : genTile(p.name, "pl-band-art")),
         collage(p, "pl-art", true),
         h("div.pl-meta", {},
           h("h1.pl-title", { text: p.name }),
-          h("div.pl-sub", { text: `${p.tracks} songs, ${dur(p.duration_ms)}` }),
+          h("div.pl-stats", {},
+            h("span.stat", { title: `${p.tracks} songs` }, icon("note"), String(p.tracks)),
+            p.duration_ms ? h("span.stat", { title: "Length" }, icon("clock"), dur(p.duration_ms)) : null),
           h("div.np-actions", {},
             h("button.icon-btn.play.xl", { type: "button", title: "Play", "aria-label": "Play", disabled: !can || !p.tracks, on: { click: () => play({}) } }, icon("play")),
             iconBtn("shuffle", "Shuffle", () => play({ shuffle: true }), { disabled: !can || !p.tracks }),
             iconBtn("playNext", "Play next", () => play({ position: "next" }), { disabled: !can || !p.tracks }),
-            p.can_edit ? iconBtn("add", "Add songs", async () => { const q = await askText("Add to playlist", "Song name or link"); if (q) { toast("Adding…"); post("add", { query: q }); } }) : null,
-            p.can_edit ? iconBtn("edit", "Rename", async () => { const n = await askText("Rename playlist", "Playlist name", p.name); if (n) post("rename", { name: n }); }) : null,
+            p.can_edit ? iconBtn("add", "Add songs", async () => { const v = await dialog({ icon: "add", title: "Add songs", ok: "Add", okIcon: "add", fields: [{ name: "query", icon: "search", placeholder: "Song or link" }] }); if (v) { toast("Adding…"); post("add", v); } }) : null,
+            p.can_edit ? iconBtn("edit", "Rename", async () => { const v = await dialog({ icon: "edit", title: "Rename", ok: "Save", fields: [NAME_FIELD(p.name)] }); if (v) post("rename", v); }) : null,
             p.can_edit ? iconBtn("trash", "Delete playlist", async () => {
-              if (!confirm(`Delete “${p.name}”?`)) return;
+              if (!(await dialog({ icon: "trash", title: `Delete “${p.name}”?`, ok: "Delete", okIcon: "trash", danger: true }))) return;
               try { const x = await api(`/api/g/${S.guild}/playlists/${id}`, { method: "DELETE" }); toast(x.text); back(); }
               catch (e) { toast(e.message, true); }
             }) : null),
@@ -1405,7 +1495,11 @@ async function viewSettings(main) {
   const s = r.settings, ro = !r.editable;
   let saved = JSON.stringify(s);
   const bar = h("div.save-bar.hidden");
-  const dirty = () => bar.classList.toggle("hidden", JSON.stringify(s) === saved);
+  const dirty = () => {
+    const clean = JSON.stringify(s) === saved;
+    bar.classList.toggle("hidden", clean);
+    main.classList.toggle("has-save", !clean);
+  };
   const set = (key, v) => { s[key] = v; dirty(); };
 
   const toggle = (key) => h("label.switch", {}, h("input", { type: "checkbox", checked: !!s[key], on: { change: (e) => set(key, e.target.checked) } }), h("span"));
@@ -1474,7 +1568,7 @@ async function viewSettings(main) {
       avatar(S.me), h("span.who", { text: S.me.name }),
       S.guilds && S.guilds.length > 1 ? h("a.btn", { href: "/", "data-nav": "", title: "Switch server" }, guildIcon(g, "guild-icon xs"), h("span.guild-name", { text: g.name })) : null,
       logoutButton(false)),
-    groups,
+    h("div.set-groups", {}, groups),
     ro ? null : bar);
 }
 
