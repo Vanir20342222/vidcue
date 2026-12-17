@@ -111,6 +111,8 @@ pub(crate) struct EntryJson {
     link: Option<String>,
     live: bool,
     requester: Option<String>,
+    /// The requester's user id, so the page can offer listeners "remove" on their own songs only.
+    requester_id: Option<String>,
     autoplay: bool,
 }
 
@@ -131,6 +133,7 @@ pub(crate) fn entry_json(
         link: e.source.link(),
         live: e.live,
         requester: e.requester.map(|id| requester_name(link, guild, id)),
+        requester_id: e.requester.map(|id| id.to_string()),
         autoplay: e.added_via == AddedVia::Autoplay,
     }
 }

@@ -40,3 +40,35 @@ foundation. Behaviour and API usage are unchanged. Only `apps/discord-bot/web/ap
 
 ## Not verified
 - Not checked on a real phone or with a signed-in Discord session.
+
+# Pass 2 (content views)
+
+## Changes
+- **Listeners.** Listeners no longer see greyed-out DJ controls. Now playing shows a vote-skip
+  button with a vote-count badge, plus read-only loop and autoplay marks. The capsule shows only
+  vote-skip, or Join when the bot is idle. Queue rows have no drag handle or Play next button,
+  and Remove appears only on the listener's own songs. `EntryJson` gains `requester_id` for
+  this, and the server already enforces the same rule. Read-only settings show plain values
+  ("DJ", "On", "5 min") with a lock icon in the header instead of disabled controls.
+- **Capsule.** It is hidden on Now playing on desktop too, because that view has the full transport.
+- **Nothing playing.** A search pill and a Join button, then artwork shelves for Recently played
+  and Playlists. One tap queues a song or plays a playlist. The wash takes the colour of the
+  first recent cover.
+- **Search.** When the search is empty, Recently played is a horizontal shelf with arrows on desktop.
+  Results open with a top-result card (large artwork, white play button, add to queue) next
+  to the next four songs. The rest follow as rows. The source chips are pills. "No results"
+  shows a centred icon, the query and chips for the other sources.
+- **Library.** It has a header with a file count, a compact filter and A–Z or Artist sorting, with
+  letter or artist sections. Each file shows a generated cover (a hue from its name), its
+  title with the "Artist - " prefix or folder split off, and a format badge. The dashed box is
+  gone. Upload is a white icon button. Dragging files onto the view shows a full-view drop
+  overlay, and a floating tray shows the current file, its count and progress.
+
+## Checks
+| Check | Result |
+| --- | --- |
+| `node --check apps/discord-bot/web/app.js` | pass |
+| `cargo test -p vidcue-discord-bot --locked web` | 24 passed |
+| `cargo clippy -p vidcue-discord-bot --locked --all-targets -- -D warnings` | clean |
+| Harness, 26 shots at 1440×900 and 390×844 | no console errors, CSP violations or overflow |
+| New harness behaviour checks | pass: listeners get vote-skip only and Remove on their own songs only; read-only settings have no disabled controls; the library groups by artist; dragging files in shows the overlay; dropping a file uploads it |
