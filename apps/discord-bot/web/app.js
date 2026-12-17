@@ -1,52 +1,76 @@
 // Vidcue dashboard. Renders from /api/*; live updates arrive as server-sent events.
 // Server text is only ever placed with textContent (never innerHTML).
 
+// One icon set on a 24 px grid: `s` paths are 2 px round strokes, `f` paths are filled,
+// `c` paths are strokes in the surface colour (cut-outs on solid shapes). Navigation icons
+// come in pairs: grey outline when idle, solid white when selected.
 const ICONS = {
-  play: "M8 5v14l11-7z",
-  pause: "M6 19h4V5H6v14zm8-14v14h4V5h-4z",
-  next: "M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z",
-  prev: "M6 6h2v12H6zm3.5 6l8.5 6V6z",
-  stop: "M6 6h12v12H6z",
-  shuffle: "M10.59 9.17L5.41 4 4 5.41l5.17 5.17 1.42-1.41zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.46 20 9.5V4h-5.5zm.33 9.41l-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04-3.13-3.13z",
-  repeat: "M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z",
-  repeatOne: "M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4zm-4-2V9h-1l-2 1v1h1.5v4H13z",
-  infinity: "M18.6 6.62c-1.44 0-2.8.56-3.77 1.53L12 10.66 10.48 12h.01L7.8 14.39c-.64.64-1.49.99-2.4.99-1.87 0-3.39-1.51-3.39-3.38S3.53 8.62 5.4 8.62c.91 0 1.76.35 2.44 1.03l1.13 1 1.51-1.34L9.22 8.2C8.2 7.18 6.84 6.62 5.4 6.62 2.42 6.62 0 9.04 0 12s2.42 5.38 5.4 5.38c1.44 0 2.8-.56 3.77-1.53l2.83-2.5.01.01L13.52 12h-.01l2.69-2.39c.64-.64 1.49-.99 2.4-.99 1.87 0 3.39 1.51 3.39 3.38s-1.52 3.38-3.39 3.38c-.9 0-1.76-.35-2.44-1.03l-1.14-1.01-1.51 1.34 1.27 1.12c1.02 1.01 2.37 1.57 3.82 1.57 2.98 0 5.4-2.41 5.4-5.38s-2.42-5.37-5.4-5.37z",
-  volume: "M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z",
-  note: "M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z",
-  search: "M15.5 14h-.79l-.28-.27A6.47 6.47 0 0016 9.5 6.5 6.5 0 109.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z",
-  library: "M20 2H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-2 5h-3v5.5a2.5 2.5 0 01-5 0 2.5 2.5 0 012.5-2.5c.57 0 1.08.19 1.5.51V5h4v2zM4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6z",
-  settings: "M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 00.12-.61l-1.92-3.32a.49.49 0 00-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.48.48 0 00-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.49.49 0 00-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 00-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6a3.6 3.6 0 110-7.2 3.6 3.6 0 010 7.2z",
-  add: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z",
-  playNext: "M3 6h12v2H3zm0 4h12v2H3zm0 4h8v2H3zm13 0v-3l5 4-5 4v-3z",
-  close: "M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z",
-  up: "M7.41 15.41L12 10.83l4.59 4.58L18 14l-6-6-6 6z",
-  down: "M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6z",
-  upload: "M9 16h6v-6h4l-7-7-7 7h4zm-4 2h14v2H5z",
-  logout: "M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5zM4 5h8V3H4c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h8v-2H4V5z",
-  headset: "M12 1a9 9 0 00-9 9v7c0 1.66 1.34 3 3 3h3v-8H5v-2c0-3.87 3.13-7 7-7s7 3.13 7 7v2h-4v8h3c1.66 0 3-1.34 3-3v-7a9 9 0 00-9-9z",
-  swap: "M16 17.01V10h-2v7.01h-3L15 21l4-3.99h-3zM9 3L5 6.99h3V14h2V6.99h3L9 3z",
-  playlist: "M15 6H3v2h12V6zm0 4H3v2h12v-2zM3 16h8v-2H3v2zM17 6v8.18c-.31-.11-.65-.18-1-.18-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3V8h3V6h-5z",
-  save: "M17 3H5a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2V7l-4-4zm-5 16a3 3 0 110-6 3 3 0 010 6zm3-10H5V5h10v4z",
-  edit: "M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 000-1.41l-2.34-2.34a1 1 0 00-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z",
-  drag: "M3 15h18v-2H3v2zm0 4h18v-2H3v2zm0-8h18V9H3v2zm0-6v2h18V5H3z",
-  trash: "M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z",
-  back: "M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z",
-  link: "M3.9 12a3.1 3.1 0 013.1-3.1h4V7H7a5 5 0 000 10h4v-1.9H7A3.1 3.1 0 013.9 12zM8 13h8v-2H8v2zm9-6h-4v1.9h4a3.1 3.1 0 010 6.2h-4V17h4a5 5 0 000-10z",
-  stats: "M5 9.2h3V19H5V9.2zM10.6 5h2.8v14h-2.8V5zm5.6 8H19v6h-2.8v-6z",
-  sync: "M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46A7.93 7.93 0 0020 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74A7.93 7.93 0 004 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z",
+  // transport (solid)
+  play: { f: "M8 5.6v12.8a1 1 0 0 0 1.52.85l10.4-6.4a1 1 0 0 0 0-1.7L9.52 4.75A1 1 0 0 0 8 5.6z" },
+  pause: { f: "M7 5h2.5a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zm7.5 0H17a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1h-2.5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z" },
+  next: { f: "M5 6.6v10.8a1 1 0 0 0 1.56.83l8-5.4a1 1 0 0 0 0-1.66l-8-5.4A1 1 0 0 0 5 6.6zM17.25 5h1a.75.75 0 0 1 .75.75v12.5a.75.75 0 0 1-.75.75h-1a.75.75 0 0 1-.75-.75V5.75a.75.75 0 0 1 .75-.75z" },
+  prev: { f: "M19 6.6v10.8a1 1 0 0 1-1.56.83l-8-5.4a1 1 0 0 1 0-1.66l8-5.4A1 1 0 0 1 19 6.6zM6.75 5h-1a.75.75 0 0 0-.75.75v12.5c0 .41.34.75.75.75h1c.41 0 .75-.34.75-.75V5.75A.75.75 0 0 0 6.75 5z" },
+  stop: { f: "M7.5 6h9A1.5 1.5 0 0 1 18 7.5v9a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 16.5v-9A1.5 1.5 0 0 1 7.5 6z" },
+  // modes
+  shuffle: { s: "M3 7h3.2c1.7 0 3.2.9 4.1 2.3l3.4 5.4c.9 1.4 2.4 2.3 4.1 2.3H21M3 17h3.2c1.4 0 2.6-.6 3.5-1.6M14.3 8.6c.9-1 2.1-1.6 3.5-1.6H21M18 4l3 3-3 3M18 14l3 3-3 3" },
+  repeat: { s: "M17 3l3 3-3 3M4 11V9.5A3.5 3.5 0 0 1 7.5 6H20M7 21l-3-3 3-3M20 13v1.5a3.5 3.5 0 0 1-3.5 3.5H4" },
+  repeatOne: { s: "M17 3l3 3-3 3M4 11V9.5A3.5 3.5 0 0 1 7.5 6H20M7 21l-3-3 3-3M20 13v1.5a3.5 3.5 0 0 1-3.5 3.5H4M11 10.5l1.5-1V15" },
+  infinity: { s: "M12 12c-1.9-2.6-3.9-4-6-4a4 4 0 0 0 0 8c2.1 0 4.1-1.4 6-4zm0 0c1.9 2.6 3.9 4 6 4a4 4 0 0 0 0-8c-2.1 0-4.1 1.4-6 4z" },
+  volume: { f: "M4.5 9H7l4.2-3.5a.5.5 0 0 1 .8.38v12.24a.5.5 0 0 1-.8.38L7 15H4.5a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1z", s: "M15.5 9a4.5 4.5 0 0 1 0 6M18.5 6a8.5 8.5 0 0 1 0 12" },
+  // navigation pairs
+  nowPlaying: { s: "M9 17.5V5.5l11-2v12M9 17.5a2.75 2.75 0 1 1-5.5 0 2.75 2.75 0 1 1 5.5 0zM20 15.5a2.75 2.75 0 1 1-5.5 0 2.75 2.75 0 1 1 5.5 0z" },
+  nowPlayingSolid: { s: "M9 17.5V5.5l11-2v12", f: "M9.75 17.5a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0zM20.75 15.5a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0zM8 4.7l13-2.4v4.4L8 9.1z" },
+  search: { s: "M18 11a7 7 0 1 1-14 0 7 7 0 1 1 14 0zM20.5 20.5 16 16" },
+  searchSolid: { s: "M20.5 20.5 16 16", w: 3, f: "M11 3a8 8 0 1 0 0 16 8 8 0 1 0 0-16zm0 3.3a4.7 4.7 0 1 1 0 9.4 4.7 4.7 0 1 1 0-9.4z" },
+  library: { s: "M8.5 3h11A1.5 1.5 0 0 1 21 4.5v11a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 7 15.5v-11A1.5 1.5 0 0 1 8.5 3zM3 7v12.5A1.5 1.5 0 0 0 4.5 21H17M13 13.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0zM13 13.5V7h3" },
+  librarySolid: { s: "M3 7v12.5A1.5 1.5 0 0 0 4.5 21H17", f: "M8.5 2h11A2.5 2.5 0 0 1 22 4.5v11a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 6 15.5v-11A2.5 2.5 0 0 1 8.5 2z", c: "M13 13.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0zM13 13.5V7h3" },
+  playlists: { s: "M3 6h12M3 11h12M3 16h6M16.5 18V6.5L21 8M16.5 18a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0z" },
+  playlistsSolid: { s: "M3 6h12M3 11h12M3 16h6M16.5 18V6.5L21 8", w: 2.6, f: "M17.25 18a3.25 3.25 0 1 1-6.5 0 3.25 3.25 0 1 1 6.5 0z" },
+  stats: { s: "M5.5 10h2A1.5 1.5 0 0 1 9 11.5v7A1.5 1.5 0 0 1 7.5 20h-2A1.5 1.5 0 0 1 4 18.5v-7A1.5 1.5 0 0 1 5.5 10zM11 4h2a1.5 1.5 0 0 1 1.5 1.5v13A1.5 1.5 0 0 1 13 20h-2a1.5 1.5 0 0 1-1.5-1.5v-13A1.5 1.5 0 0 1 11 4zM16.5 13h2a1.5 1.5 0 0 1 1.5 1.5v4a1.5 1.5 0 0 1-1.5 1.5h-2a1.5 1.5 0 0 1-1.5-1.5v-4a1.5 1.5 0 0 1 1.5-1.5z" },
+  statsSolid: { f: "M5.5 10h2A1.5 1.5 0 0 1 9 11.5v7A1.5 1.5 0 0 1 7.5 20h-2A1.5 1.5 0 0 1 4 18.5v-7A1.5 1.5 0 0 1 5.5 10zM11 4h2a1.5 1.5 0 0 1 1.5 1.5v13A1.5 1.5 0 0 1 13 20h-2a1.5 1.5 0 0 1-1.5-1.5v-13A1.5 1.5 0 0 1 11 4zM16.5 13h2a1.5 1.5 0 0 1 1.5 1.5v4a1.5 1.5 0 0 1-1.5 1.5h-2a1.5 1.5 0 0 1-1.5-1.5v-4a1.5 1.5 0 0 1 1.5-1.5z" },
+  settings: { s: "M4 7h9M18 7h2M4 17h2M11 17h9M17 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0zM11 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0z" },
+  settingsSolid: { s: "M4 7h9M18 7h2M4 17h2M11 17h9", w: 2.6, f: "M18 7a3 3 0 1 1-6 0 3 3 0 1 1 6 0zM12 17a3 3 0 1 1-6 0 3 3 0 1 1 6 0z" },
+  note: { s: "M9 17.5V5.5l11-2v12M9 17.5a2.75 2.75 0 1 1-5.5 0 2.75 2.75 0 1 1 5.5 0zM20 15.5a2.75 2.75 0 1 1-5.5 0 2.75 2.75 0 1 1 5.5 0z" },
+  // actions
+  add: { s: "M12 5v14M5 12h14" },
+  addQueue: { s: "M4 6h12M4 11h12M4 16h7M17.5 13v7M14 16.5h7" },
+  playNext: { s: "M4 6h12M4 11h12M4 16h7", f: "M15 13.4v6.2a.6.6 0 0 0 .92.5l4.6-3.1a.6.6 0 0 0 0-1l-4.6-3.1a.6.6 0 0 0-.92.5z" },
+  close: { s: "M6 6l12 12M18 6 6 18" },
+  drag: { s: "M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01", w: 3.2 },
+  upload: { s: "M12 15V4M7 9l5-5 5 5M5 20h14" },
+  login: { s: "M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4M9 17l5-5-5-5M14 12H3" },
+  logout: { s: "M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4M16 17l5-5-5-5M21 12H9" },
+  headset: { s: "M4 15v-3a8 8 0 0 1 16 0v3", f: "M3.5 14h3.5v7H5a1.5 1.5 0 0 1-1.5-1.5zM17 14h3.5v5.5A1.5 1.5 0 0 1 19 21h-2z" },
+  save: { s: "M18 21l-6-4-6 4V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2zM12 7v6M9 10h6" },
+  edit: { s: "M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4" },
+  trash: { s: "M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3" },
+  back: { s: "M15 5l-7 7 7 7" },
+  chevronUp: { s: "M6 15l6-6 6 6" },
+  chevronDown: { s: "M6 9l6 6 6-6" },
+  link: { s: "M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1" },
+  sync: { s: "M21 12a9 9 0 1 1-6.2-8.56" },
+  servers: { s: "M5.5 4h4A1.5 1.5 0 0 1 11 5.5v4A1.5 1.5 0 0 1 9.5 11h-4A1.5 1.5 0 0 1 4 9.5v-4A1.5 1.5 0 0 1 5.5 4zM14.5 4h4A1.5 1.5 0 0 1 20 5.5v4a1.5 1.5 0 0 1-1.5 1.5h-4A1.5 1.5 0 0 1 13 9.5v-4A1.5 1.5 0 0 1 14.5 4zM5.5 13h4a1.5 1.5 0 0 1 1.5 1.5v4A1.5 1.5 0 0 1 9.5 20h-4A1.5 1.5 0 0 1 4 18.5v-4A1.5 1.5 0 0 1 5.5 13zM14.5 13h4a1.5 1.5 0 0 1 1.5 1.5v4a1.5 1.5 0 0 1-1.5 1.5h-4a1.5 1.5 0 0 1-1.5-1.5v-4a1.5 1.5 0 0 1 1.5-1.5z" },
+  live: { s: "M7.8 7.8a6 6 0 0 0 0 8.4M16.2 7.8a6 6 0 0 1 0 8.4M5 5a10 10 0 0 0 0 14M19 5a10 10 0 0 1 0 14", f: "M14 12a2 2 0 1 1-4 0 2 2 0 1 1 4 0z" },
 };
 
 const S = { me: null, csrf: null, guild: null, tab: "player", data: null, recv: 0, es: null, view: null };
 const $ = (sel, root = document) => root.querySelector(sel);
 
 function icon(name) {
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(NS, "svg");
   svg.setAttribute("viewBox", "0 0 24 24");
   svg.setAttribute("class", "i");
   svg.setAttribute("aria-hidden", "true");
-  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-  path.setAttribute("d", ICONS[name] || "");
-  svg.append(path);
+  const def = ICONS[name] || {};
+  for (const kind of ["f", "s", "c"]) {
+    if (!def[kind]) continue;
+    const path = document.createElementNS(NS, "path");
+    path.setAttribute("d", def[kind]);
+    path.setAttribute("class", kind);
+    if (kind !== "f" && def.w) path.setAttribute("stroke-width", String(def.w));
+    svg.append(path);
+  }
   return svg;
 }
 
@@ -72,7 +96,15 @@ function fill(el, ...children) {
 }
 
 function iconBtn(name, title, onClick, extra = {}) {
-  return h("button.icon-btn" + (extra.cls ? "." + extra.cls : ""), { type: "button", title, "aria-label": title, disabled: extra.disabled, on: { click: onClick } }, icon(name));
+  return h("button.icon-btn" + (extra.cls ? "." + extra.cls : ""), { type: "button", title, "aria-label": title, "aria-pressed": extra.pressed === undefined ? null : String(!!extra.pressed), disabled: extra.disabled, on: { click: onClick } }, icon(name));
+}
+
+// Range inputs paint their filled part from --fill (set through CSSOM, which the CSP allows).
+function rangeFill(input) {
+  const set = () => input.style.setProperty("--fill", `${(100 * (input.value - input.min)) / ((input.max - input.min) || 1)}%`);
+  set();
+  input.addEventListener("input", set);
+  return input;
 }
 
 function fmt(ms) {
@@ -206,11 +238,12 @@ async function route() {
 
 function landing(app) {
   const next = encodeURIComponent(location.pathname === "/" ? "/" : location.pathname);
+  setWash(null);
   app.replaceChildren(
     h("main.center", {}, h("div.hero-card", {},
       h("img.logo", { src: "/static/icon.svg", alt: "" }),
       h("h1", { text: "Vidcue" }),
-      h("a.btn.primary", { href: `/login?next=${next}` }, icon("headset"), "Log in with Discord"),
+      h("a.btn.primary.lg", { href: `/login?next=${next}` }, icon("login"), "Log in with Discord"),
     )),
   );
 }
@@ -218,11 +251,11 @@ function landing(app) {
 function picker(app) {
   closeEvents();
   S.guild = null; S.data = null; setWash(null);
-  const tiles = S.guilds.map((g) => h("a.guild-tile", { href: `/g/${g.id}`, "data-nav": "" }, guildIcon(g), h("div", { text: g.name })));
+  const tiles = S.guilds.map((g) => h("a.guild-tile", { href: `/g/${g.id}`, "data-nav": "", title: g.name }, guildIcon(g), h("span", { text: g.name })));
   app.replaceChildren(
-    h("main.center", {}, h("div.hero-card", {},
-      h("img.logo", { src: "/static/icon.svg", alt: "" }),
-      tiles.length ? h("div.picker", {}, tiles)
+    h("main.center", {}, h("div.hero-card.wide", {},
+      h("img.logo.sm", { src: "/static/icon.svg", alt: "" }),
+      tiles.length ? h("nav.picker", { "aria-label": "Servers" }, tiles)
         : h("div.msg", {}, h("p", { text: "You are not in a server that uses this bot." }), logoutButton(true)),
     )),
   );
@@ -281,20 +314,32 @@ function position() {
   return p.duration_ms ? Math.min(pos, p.duration_ms) : pos;
 }
 
+const TABS = [
+  ["player", "nowPlaying", "Now playing"],
+  ["search", "search", "Search"],
+  ["library", "library", "Library"],
+  ["playlists", "playlists", "Playlists"],
+  ["stats", "stats", "Stats"],
+  ["settings", "settings", "Settings"],
+];
+
+function tabHref(t) { return `/g/${S.guild}${t === "player" ? "" : "/" + t}`; }
+
 function renderShell() {
   const d = S.data;
-  const tabs = [["player", "note", "Now playing"], ["search", "search", "Search"], ["library", "library", "Library"], ["playlists", "playlist", "Playlists"], ["stats", "stats", "Stats"], ["settings", "settings", "Settings"]];
   const sidebar = h("nav.sidebar", { "aria-label": "Sections" },
-    h("a.side-guild", { href: "/", "data-nav": "", title: d.guild.name }, guildIcon(d.guild)),
-    ...tabs.map(([t, ic, label]) =>
-      h("a.icon-btn" + (S.tab === t ? ".active" : ""), { href: `/g/${S.guild}${t === "player" ? "" : "/" + t}`, "data-nav": "", title: label, "aria-label": label }, icon(ic))),
+    h("a.side-guild", { href: "/", "data-nav": "", title: d.guild.name, "aria-label": "Servers" }, guildIcon(d.guild)),
+    ...TABS.map(([t, ic, label]) => {
+      const on = S.tab === t;
+      return h("a.nav" + (on ? ".active" : ""), { href: tabHref(t), "data-nav": "", title: label, "aria-label": label, "aria-current": on ? "page" : null }, icon(on ? ic + "Solid" : ic));
+    }),
     h("div.spacer"),
-    avatar(S.me),
-    h("div.logout", {}, logoutButton(false)),
+    h("div.side-me", { title: S.me.name }, avatar(S.me)),
   );
-  const main = h("main.view");
+  const main = h("main.view.view-" + S.tab);
   S.view = { main };
   ({ player: viewPlayer, search: viewSearch, library: viewLibrary, playlists: viewPlaylists, stats: viewStats, settings: viewSettings })[S.tab](main);
+  document.body.dataset.tab = S.tab;
   $("#app").replaceChildren(h("div.shell", {}, sidebar, main), capsule());
   for (const k of Object.keys(keys)) delete keys[k];
   updateLive();
@@ -302,24 +347,41 @@ function renderShell() {
 
 // ---------- player view ----------
 
+// Now Playing: artwork and controls on the left (sticky on wide screens), Up next on the right.
 function viewPlayer(main) {
-  main.append(h("section.np", { id: "np" }), h("div.section-head", {}, h("h2", { id: "qhead", text: "Up next" }), h("div.head-acts", { id: "qactions" })), h("div.list", { id: "queue" }));
+  main.append(h("div.np-layout", {},
+    h("section.np", { id: "np", "aria-label": "Now playing" }),
+    h("section.upnext", { "aria-labelledby": "qhead" },
+      h("div.section-head", {}, h("h2", { id: "qhead", text: "Up next" }), h("div.head-acts", { id: "qactions" })),
+      h("div.list", { id: "queue" }))));
 }
 
 function largeArt(e) {
   return [e.artwork_large, e.artwork];
 }
 
-function extraControls(p, me) {
-  const vol = h("input.vol", { type: "range", min: "0", max: "200", value: String(p.volume), disabled: !me.dj, "aria-label": "Volume" });
-  vol.addEventListener("change", () => act("volume", +vol.value));
-  const loopIcon = p.loop === "track" ? "repeatOne" : "repeat";
+function loopButton(p, me) {
   const nextLoop = { off: "queue", queue: "track", track: "off" }[p.loop] || "off";
-  return h("div.np-extra", {},
-    iconBtn(loopIcon, `Loop: ${p.loop}`, () => act("loop", nextLoop), { cls: p.loop !== "off" ? "on" : "", disabled: !me.dj }),
-    iconBtn("infinity", p.autoplay ? "Autoplay on" : "Autoplay off", () => act("autoplay", !p.autoplay), { cls: p.autoplay ? "on" : "", disabled: !me.dj }),
-    iconBtn("stop", "Stop", () => act("stop"), { disabled: !me.dj || !p.now }),
-    h("span.vol-wrap", {}, icon("volume"), vol));
+  const label = { off: "Loop off", queue: "Loop queue", track: "Loop song" }[p.loop] || "Loop";
+  return iconBtn(p.loop === "track" ? "repeatOne" : "repeat", label, () => act("loop", nextLoop), { cls: p.loop !== "off" ? "on" : "", disabled: !me.dj, pressed: p.loop !== "off" });
+}
+
+function autoplayButton(p, me) {
+  return iconBtn("infinity", p.autoplay ? "Autoplay on" : "Autoplay off", () => act("autoplay", !p.autoplay), { cls: p.autoplay ? "on" : "", disabled: !me.dj, pressed: p.autoplay });
+}
+
+function volumeControl(p, me) {
+  const vol = h("input.vol", { type: "range", min: "0", max: "200", value: String(p.volume), disabled: !me.dj, "aria-label": "Volume", title: `Volume ${p.volume}%` });
+  vol.addEventListener("change", () => act("volume", +vol.value));
+  return h("span.vol-wrap", {}, icon("volume"), rangeFill(vol));
+}
+
+function playButton(p, me, cls = "") {
+  const now = p.now, playing = now && !p.paused;
+  if (!p.connected && !now) {
+    return h("button.icon-btn.play" + cls, { type: "button", title: "Join my voice channel", "aria-label": "Join my voice channel", disabled: !me.can_add, on: { click: () => act("join") } }, icon("headset"));
+  }
+  return h("button.icon-btn.play" + cls, { type: "button", title: playing ? "Pause" : "Play", "aria-label": playing ? "Pause" : "Play", disabled: !me.dj || !now, on: { click: () => act(playing ? "pause" : "resume") } }, icon(playing ? "pause" : "play"));
 }
 
 function renderNowPlaying() {
@@ -333,9 +395,7 @@ function renderNowPlaying() {
       h("div.np-art.ph", {}, icon("note")),
       h("div.np-meta", {},
         h("h1.np-title", { text: "Nothing playing" }),
-        h("div.chips", {},
-          p.connected ? h("span.chip", {}, icon("headset"), p.channel || "Voice") : null,
-          me.voice ? h("span.chip", {}, "You: " + me.voice) : null),
+        p.connected && p.channel ? h("div.np-sub", {}, icon("headset"), p.channel) : null,
         h("div.np-actions", {},
           h("a.btn.primary", { href: `/g/${S.guild}/search`, "data-nav": "" }, icon("search"), "Find music"),
           !p.connected && me.can_add ? h("button.btn", { type: "button", on: { click: () => act("join") } }, icon("headset"), "Join") : null),
@@ -347,21 +407,31 @@ function renderNowPlaying() {
   seek.addEventListener("change", () => act("seek", String(Math.floor(seek.value / 1000))));
   seek.addEventListener("input", () => { seek.dataset.drag = "1"; $("#np-pos").textContent = fmt(+seek.value); });
   seek.addEventListener("change", () => delete seek.dataset.drag);
+  rangeFill(seek);
+  const who = now.autoplay ? "Autoplay" : now.requester ? `Added by ${now.requester}` : null;
   fill(box,
-    art(largeArt(now), "np-art", true),
+    h("div.np-art-wrap", {}, art(largeArt(now), "np-art", true)),
     h("div.np-meta", {},
-      h("div.chips", {},
-        p.live ? h("span.chip.live", { text: "LIVE" }) : null,
-        p.channel ? h("span.chip", {}, icon("headset"), p.channel) : null,
-        now.autoplay ? h("span.chip", {}, icon("infinity"), "Autoplay") : now.requester ? h("span.chip", { text: now.requester }) : null),
-      h("h1.np-title", { text: now.title }),
-      now.artist ? h("div.np-artist", { text: now.artist }) : null,
-      h("div.progress", {}, h("span", { id: "np-pos", text: fmt(position()) }), seek, h("span", { text: p.live ? "LIVE" : fmt(p.duration_ms) })),
-      p.votes ? h("div.chips", {}, h("span.chip", { text: `Skip votes ${p.votes}/${p.votes_needed}` })) : null,
-      extraControls(p, me),
+      h("div.np-titles", { title: who || "" },
+        h("h1.np-title", { text: now.title }),
+        now.artist ? h("div.np-artist", { text: now.artist }) : null),
+      h("div.progress", {},
+        seek,
+        h("div.times", {}, h("span", { id: "np-pos", text: fmt(position()) }), p.live ? h("span.live-tag", {}, icon("live"), "Live") : h("span", { text: fmt(p.duration_ms) }))),
+      h("div.np-transport", {},
+        loopButton(p, me),
+        iconBtn("prev", "Previous", () => act("previous"), { disabled: !me.dj }),
+        playButton(p, me, ".xl"),
+        iconBtn("next", me.dj ? "Skip" : "Vote to skip", () => act("skip"), { cls: p.votes ? "voting" : "" }),
+        autoplayButton(p, me)),
+      h("div.np-foot", {},
+        p.channel ? h("span.np-sub", { title: "Voice channel" }, icon("headset"), p.channel) : h("span"),
+        p.votes ? h("span.votes", { title: "Skip votes" }, icon("next"), `${p.votes}/${p.votes_needed}`) : null,
+        volumeControl(p, me),
+        me.dj ? iconBtn("stop", "Stop", () => act("stop")) : null),
     ),
   );
-  box.querySelector("input[type=range]").id = "np-seek";
+  seek.id = "np-seek";
 }
 
 function renderQueue() {
@@ -371,14 +441,14 @@ function renderQueue() {
   if (S.dragging) return; // redrawn when the drag ends
   if (!changed("queue", [d.queue, me.dj, d.player.autoplay])) return;
   const head = $("#qhead");
-  if (head) head.textContent = d.queue.length ? `Up next · ${d.queue.length}` : "Up next";
+  if (head) fill(head, "Up next", d.queue.length ? h("span.count", { text: String(d.queue.length) }) : null);
   fill($("#qactions"),
     d.queue.length || d.player.now ? iconBtn("save", "Save as playlist", saveQueue) : null,
     me.dj && d.queue.length > 1 ? iconBtn("shuffle", "Shuffle", () => act("shuffle")) : null,
-    d.queue.length ? iconBtn("close", me.dj ? "Clear queue" : "Remove my songs", () => act("clear", me.dj ? "upcoming" : "mine")) : null,
+    d.queue.length ? iconBtn("trash", me.dj ? "Clear queue" : "Remove my songs", () => act("clear", me.dj ? "upcoming" : "mine")) : null,
   );
   if (!d.queue.length) {
-    fill(list, h("div.empty-note", {}, icon(d.player.autoplay ? "infinity" : "note"), d.player.autoplay ? "Autoplay continues when the queue ends." : "The queue is empty."));
+    fill(list, h("div.empty-note", {}, icon(d.player.autoplay ? "infinity" : "note"), d.player.autoplay ? "Autoplay picks the next song." : "Queue is empty."));
     return;
   }
   const rows = document.createDocumentFragment();
@@ -387,7 +457,8 @@ function renderQueue() {
     const el = h("div.row" + (me.dj ? ".dj" : ""), { "data-pos": String(i) },
       handle,
       art(e.artwork, "thumb"),
-      h("div.t", {}, h("div.t1", { text: e.title }), h("div.t2", { text: [e.artist, fmt(e.duration_ms), e.autoplay ? "Autoplay" : e.requester].filter(Boolean).join(" · ") })),
+      trackText(e),
+      h("div.dur", { text: e.duration_ms ? fmt(e.duration_ms) : "" }),
       h("div.acts", {},
         me.dj && i > 0 ? iconBtn("playNext", "Play next", () => act("move", [e.index, d.queue[0].index]), { cls: "move" }) : null,
         iconBtn("close", "Remove", () => act("remove", e.index)),
@@ -397,6 +468,14 @@ function renderQueue() {
     rows.append(el);
   }
   list.replaceChildren(rows);
+}
+
+// Title over artist. Who added it lives in the tooltip; autoplay picks get a small icon.
+function trackText(e, sub) {
+  const who = e.autoplay ? "Autoplay" : e.requester ? `Added by ${e.requester}` : "";
+  return h("div.t", { title: who },
+    h("div.t1", { text: e.title }),
+    h("div.t2", {}, e.autoplay ? icon("infinity") : null, sub !== undefined ? sub : e.artist || ""));
 }
 
 // Drag a queue row by its handle (mouse and touch). The other rows slide apart to show
@@ -498,37 +577,35 @@ function renderCapsule() {
   if (!box) return;
   const d = S.data, p = d.player, me = d.me, now = p.now;
   const { position_ms, ...rest } = p;
-  if (!changed("capsule", [rest, me])) return;
-  const loopIcon = p.loop === "track" ? "repeatOne" : "repeat";
-  const nextLoop = { off: "queue", queue: "track", track: "off" }[p.loop] || "off";
-  const vol = h("input.vol", { type: "range", min: "0", max: "200", value: String(p.volume), disabled: !me.dj, "aria-label": "Volume", title: `Volume ${p.volume}%` });
-  vol.addEventListener("change", () => act("volume", +vol.value));
-  const playing = now && !p.paused;
+  if (!changed("capsule", [rest, me, S.tab])) return;
+  const expanded = S.tab === "player";
+  const open = () => go(tabHref("player"));
+  const mini = h(expanded ? "div.mini" : "button.mini", expanded ? {} : { type: "button", title: "Open Now playing", "aria-label": "Open Now playing", on: { click: open } },
+    now ? art([now.artwork], "cap-art", true) : h("div.cap-art.ph", {}, icon("note")),
+    h("div.t", {}, h("div.t1", { text: now ? now.title : p.connected ? "Ready" : "Not in voice" }), h("div.t2", { text: now ? now.artist || "" : p.channel || me.voice || "" })));
   fill(box,
-    h("div.mini", {},
-      now && now.artwork ? h("img", { src: now.artwork, alt: "", referrerpolicy: "no-referrer" }) : h("div.ph", {}, icon("note")),
-      h("div.t", {}, h("div.t1", { text: now ? now.title : p.connected ? "Ready" : "Not in voice" }), h("div.t2", { text: now ? now.artist || "" : p.channel || me.voice || "" }))),
+    h("div.pbar", {}, h("div", { id: "cap-bar" })),
+    mini,
     h("div.ctrl", {},
-      iconBtn("prev", "Previous", () => act("previous"), { disabled: !me.dj || !now }),
-      p.connected || now
-        ? h("button.icon-btn.big", { type: "button", title: playing ? "Pause" : "Play", "aria-label": playing ? "Pause" : "Play", disabled: !me.dj || !now, on: { click: () => act(playing ? "pause" : "resume") } }, icon(playing ? "pause" : "play"))
-        : h("button.icon-btn.big", { type: "button", title: "Join my voice channel", "aria-label": "Join my voice channel", disabled: !me.can_add, on: { click: () => act("join") } }, icon("headset")),
+      iconBtn("prev", "Previous", () => act("previous"), { disabled: !me.dj || !now, cls: "wide-only" }),
+      playButton(p, me),
       iconBtn("next", me.dj ? "Skip" : "Vote to skip", () => act("skip"), { disabled: !now }),
     ),
     h("div.right", {},
-      iconBtn(loopIcon, `Loop: ${p.loop}`, () => act("loop", nextLoop), { cls: p.loop !== "off" ? "on" : "", disabled: !me.dj }),
-      iconBtn("infinity", p.autoplay ? "Autoplay on" : "Autoplay off", () => act("autoplay", !p.autoplay), { cls: p.autoplay ? "on" : "", disabled: !me.dj }),
-      iconBtn("stop", "Stop", () => act("stop"), { disabled: !me.dj || !now }),
-      icon("volume"), vol,
+      loopButton(p, me),
+      autoplayButton(p, me),
+      volumeControl(p, me),
+      expanded ? null : iconBtn("chevronUp", "Open Now playing", open, { cls: "expand" }),
     ),
-    h("div.pbar", {}, h("div", { id: "cap-bar" })),
   );
+  box.classList.toggle("idle", !now);
 }
 
 function updateLive() {
   if (!S.data) return;
   const now = S.data.player.now;
-  setWash(now && (now.artwork_large || now.artwork));
+  // An open playlist tints the page with its own cover instead.
+  if (!(S.tab === "playlists" && S.openPlaylist)) setWash(now && (now.artwork_large || now.artwork));
   document.title = now ? `${now.title} · Vidcue` : "Vidcue";
   renderCapsule();
   if (S.tab === "player") { renderNowPlaying(); renderQueue(); }
@@ -540,9 +617,12 @@ function tick() {
   const p = S.data.player;
   const pos = position();
   const bar = $("#cap-bar");
-  if (bar) bar.style.width = p.duration_ms && !p.live ? `${(100 * pos) / p.duration_ms}%` : "0";
+  if (bar) bar.style.transform = `scaleX(${p.duration_ms && !p.live ? Math.min(1, pos / p.duration_ms) : 0})`;
   const seek = $("#np-seek");
-  if (seek && !seek.dataset.drag) seek.value = String(pos);
+  if (seek && !seek.dataset.drag) {
+    seek.value = String(pos);
+    seek.style.setProperty("--fill", p.duration_ms ? `${(100 * pos) / p.duration_ms}%` : "0%");
+  }
   const label = $("#np-pos");
   if (label && !(seek && seek.dataset.drag)) label.textContent = fmt(pos);
 }
@@ -553,7 +633,7 @@ setInterval(tick, 500);
 let searchSource = "auto";
 let lastQuery = "";
 function viewSearch(main) {
-  const input = h("input", { type: "search", placeholder: "Songs, or a YouTube / Spotify / Apple Music / Deezer link", value: lastQuery, "aria-label": "Search", autocomplete: "off" });
+  const input = h("input", { type: "search", placeholder: "Search or paste a link", title: "Songs, or a YouTube, Spotify, Apple Music or Deezer link", value: lastQuery, "aria-label": "Search", autocomplete: "off" });
   const results = h("div.list", { id: "results" });
   const run = async () => {
     const q = input.value.trim();
@@ -563,18 +643,18 @@ function viewSearch(main) {
       results.replaceChildren(row({ title: q, kind: "link", ref: q }, true));
       return;
     }
-    results.replaceChildren(h("div.empty-note", {}, h("span.spin", {}, icon("sync"))));
+    results.replaceChildren(spinner());
     try {
       const r = await api(`/api/g/${S.guild}/search?q=${encodeURIComponent(q)}&source=${searchSource}`);
-      results.replaceChildren(...(r.results.length ? r.results.map((e) => row(e)) : [h("div.empty-note", { text: "Nothing found." })]));
+      results.replaceChildren(...(r.results.length ? r.results.map((e) => row(e)) : [h("div.empty-note", {}, icon("search"), "No results")]));
     } catch (e) { results.replaceChildren(h("div.empty-note", { text: e.message })); }
   };
   const tabs = h("div.tabs", {}, ...[["auto", "All"], ["ytmusic", "Songs"], ["youtube", "Videos"], ["library", "Library"]].map(([k, label]) =>
-    h("button.tab" + (searchSource === k ? ".active" : ""), { type: "button", on: { click: (e) => { searchSource = k; tabs.querySelectorAll(".tab").forEach((t) => t.classList.remove("active")); e.target.classList.add("active"); run(); } } }, label)));
+    h("button.tab" + (searchSource === k ? ".active" : ""), { type: "button", "aria-pressed": String(searchSource === k), on: { click: (e) => { searchSource = k; tabs.querySelectorAll(".tab").forEach((t) => { t.classList.remove("active"); t.setAttribute("aria-pressed", "false"); }); e.currentTarget.classList.add("active"); e.currentTarget.setAttribute("aria-pressed", "true"); run(); } } }, label)));
   let timer = 0;
   input.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(run, 450); });
   input.addEventListener("keydown", (e) => { if (e.key === "Enter") { clearTimeout(timer); run(); } });
-  main.append(h("div.searchbar", {}, icon("search"), input), tabs, results);
+  main.append(h("div.searchbar", {}, icon("search"), input), h("div.chips-row", {}, tabs), results);
   setTimeout(() => input.focus(), 0);
   run();
 }
@@ -591,13 +671,19 @@ async function recent(list) {
 function row(e, isLink) {
   const can = S.data.me.can_add;
   const add = () => enqueue(e.ref, "end", isLink ? undefined : searchSource === "library" ? "library" : undefined);
+  const local = e.kind === "local";
   return h("div.row" + (can ? ".clickable" : ""), { on: { click: (ev) => { if (can && !ev.target.closest("button")) add(); } } },
-    art(e.artwork, "thumb"),
-    h("div.t", {}, h("div.t1", { text: e.title }), h("div.t2", { text: [e.artist, e.duration_ms ? fmt(e.duration_ms) : null, e.kind === "local" ? "Library" : null].filter(Boolean).join(" · ") })),
+    local && !e.artwork ? h("div.thumb.ph.file", {}, icon("note")) : art(e.artwork, "thumb"),
+    trackText(e, e.kind === "link" ? "" : e.artist || ""),
+    h("div.dur", { text: e.duration_ms ? fmt(e.duration_ms) : "" }),
     h("div.acts", {},
       iconBtn("playNext", "Play next", () => enqueue(e.ref, "next"), { disabled: !can }),
-      iconBtn("add", "Add to queue", add, { disabled: !can })),
+      iconBtn("addQueue", "Add to queue", add, { disabled: !can })),
   );
+}
+
+function spinner() {
+  return h("div.empty-note.loading", { "aria-label": "Loading" }, h("span.spin", {}, icon("sync")));
 }
 
 // ---------- playlists ----------
@@ -624,29 +710,29 @@ function viewPlaylists(main) {
     try {
       const r = await api(`/api/g/${S.guild}/playlists`);
       if (!r.playlists.length) {
-        fill(grid, h("div.empty-note", {}, icon("playlist"), "No playlists yet. Save the queue or import a Spotify, Apple Music or YouTube playlist."));
+        fill(grid, h("div.empty-note", {}, icon("playlists"), "Save the queue or import a playlist link."));
         return;
       }
-      fill(grid, ...r.playlists.map((p) => h("button.card", { type: "button", on: { click: () => { S.openPlaylist = p.id; renderShell(); } } },
-        art(p.artwork, "card-art"),
+      fill(grid, ...r.playlists.map((p) => h("button.card", { type: "button", title: `${p.name}\n${p.tracks} songs, ${dur(p.duration_ms)}`, on: { click: () => { S.openPlaylist = p.id; renderShell(); } } },
+        h("div.card-cover", {}, art(p.artwork, "card-art"), h("span.card-play", {}, icon("play"))),
         h("div.t1", { text: p.name }),
-        h("div.t2", { text: `${p.tracks} songs · ${dur(p.duration_ms)}` }))));
+        h("div.t2", { text: `${p.tracks} songs` }))));
     } catch (e) { fill(grid, h("div.empty-note", { text: e.message })); }
   };
   main.append(
-    h("div.section-head", {}, h("h2", { text: "Playlists" }),
+    h("div.page-head", {}, h("h1", { text: "Playlists" }),
       h("div.head-acts", {},
-        h("button.btn", { type: "button", on: { click: () => create("link") } }, icon("link"), "Import"),
-        h("button.btn", { type: "button", on: { click: () => create("queue") } }, icon("save"), "Save queue"),
-        h("button.btn", { type: "button", on: { click: () => create("empty") } }, icon("add"), "New"))),
+        iconBtn("link", "Import a playlist link", () => create("link")),
+        iconBtn("save", "Save queue as playlist", () => create("queue")),
+        iconBtn("add", "New playlist", () => create("empty"), { cls: "filled" }))),
     grid);
   load();
 }
 
 async function viewPlaylist(main, id) {
   const back = () => { S.openPlaylist = null; renderShell(); };
-  main.append(h("button.btn.back", { type: "button", on: { click: back } }, icon("back"), "Playlists"));
-  const body = h("div");
+  main.append(iconBtn("back", "Playlists", back, { cls: "back" }));
+  const body = h("div", {}, spinner());
   main.append(body);
   const load = async () => {
     let r;
@@ -663,18 +749,20 @@ async function viewPlaylist(main, id) {
     };
     const rows = r.items.map((e) => h("div.row", {},
       art(e.artwork, "thumb"),
-      h("div.t", {}, h("div.t1", { text: e.title }), h("div.t2", { text: [e.artist, e.duration_ms ? fmt(e.duration_ms) : null].filter(Boolean).join(" · ") })),
+      trackText({ ...e, requester: null, autoplay: false }),
+      h("div.dur", { text: e.duration_ms ? fmt(e.duration_ms) : "" }),
       h("div.acts", {}, p.can_edit ? iconBtn("close", "Remove from playlist", () => post("remove", { index: e.index })) : null)));
+    setWash(p.artwork);
     fill(body,
       h("section.pl-head", {},
         art([p.artwork], "pl-art", true),
-        h("div.np-meta", {},
-          h("h1.np-title", { text: p.name }),
-          h("div.np-artist", { text: `${p.tracks} songs · ${dur(p.duration_ms)}` }),
+        h("div.pl-meta", {},
+          h("h1.pl-title", { text: p.name }),
+          h("div.pl-sub", { text: `${p.tracks} songs, ${dur(p.duration_ms)}` }),
           h("div.np-actions", {},
-            h("button.btn.primary", { type: "button", disabled: !can || !p.tracks, on: { click: () => play({}) } }, icon("play"), "Play"),
-            h("button.btn", { type: "button", disabled: !can || !p.tracks, on: { click: () => play({ shuffle: true }) } }, icon("shuffle"), "Shuffle"),
-            h("button.btn", { type: "button", disabled: !can || !p.tracks, on: { click: () => play({ position: "next" }) } }, icon("playNext"), "Play next"),
+            h("button.icon-btn.play.xl", { type: "button", title: "Play", "aria-label": "Play", disabled: !can || !p.tracks, on: { click: () => play({}) } }, icon("play")),
+            iconBtn("shuffle", "Shuffle", () => play({ shuffle: true }), { disabled: !can || !p.tracks }),
+            iconBtn("playNext", "Play next", () => play({ position: "next" }), { disabled: !can || !p.tracks }),
             p.can_edit ? iconBtn("add", "Add songs", async () => { const q = await askText("Add to playlist", "Song name or link"); if (q) { toast("Adding…"); post("add", { query: q }); } }) : null,
             p.can_edit ? iconBtn("edit", "Rename", async () => { const n = await askText("Rename playlist", "Playlist name", p.name); if (n) post("rename", { name: n }); }) : null,
             p.can_edit ? iconBtn("trash", "Delete playlist", async () => {
@@ -682,8 +770,8 @@ async function viewPlaylist(main, id) {
               try { const x = await api(`/api/g/${S.guild}/playlists/${id}`, { method: "DELETE" }); toast(x.text); back(); }
               catch (e) { toast(e.message, true); }
             }) : null),
-          can ? null : h("div.t2", { text: "Join a voice channel to play it." }))),
-      rows.length ? h("div.list", {}, ...rows) : h("div.empty-note", { text: "This playlist is empty." }));
+          can ? null : h("div.hint", {}, icon("headset"), "Join a voice channel to play it."))),
+      rows.length ? h("div.list", {}, ...rows) : h("div.empty-note", {}, icon("playlists"), "Empty playlist"));
   };
   load();
 }
@@ -691,26 +779,27 @@ async function viewPlaylist(main, id) {
 // ---------- library ----------
 
 function viewLibrary(main) {
-  const input = h("input", { type: "search", placeholder: "Library", "aria-label": "Filter library", autocomplete: "off" });
+  const input = h("input", { type: "search", placeholder: "Filter files", "aria-label": "Filter library", autocomplete: "off" });
   const list = h("div.list");
   const load = async () => {
     try {
       const r = await api(`/api/g/${S.guild}/library?q=${encodeURIComponent(input.value.trim())}`);
-      list.replaceChildren(...(r.results.length ? r.results.map((e) => row(e)) : [h("div.empty-note", { text: "No files." })]));
+      list.replaceChildren(...(r.results.length ? r.results.map((e) => row(e)) : [h("div.empty-note", {}, icon("library"), "No files")]));
       if (r.can_upload && !main.querySelector(".drop")) main.insertBefore(dropzone(load), main.children[1]);
     } catch (e) { list.replaceChildren(h("div.empty-note", { text: e.message })); }
   };
   let timer = 0;
   input.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(load, 300); });
-  main.append(h("div.searchbar", {}, icon("library"), input), list);
+  main.append(h("div.searchbar", {}, icon("search"), input), list);
   load();
 }
 
 function dropzone(reload) {
   const file = h("input", { type: "file", accept: "audio/*,.mp3,.flac,.ogg,.opus,.m4a,.wav,.aac", multiple: true });
   const bar = h("div.bar.hidden", {}, h("div"));
-  const label = h("div", { text: "Drop audio files or click to upload" });
-  const zone = h("label.drop", {}, icon("upload"), label, bar, file);
+  const idle = "Drop audio files or click to upload";
+  const label = h("div", { text: idle });
+  const zone = h("label.drop", { tabindex: "0", on: { keydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); file.click(); } } } }, h("span.drop-icon", {}, icon("upload")), label, bar, file);
   const send = async (files) => {
     bar.classList.remove("hidden");
     for (const f of files) {
@@ -720,7 +809,7 @@ function dropzone(reload) {
     }
     bar.firstChild.style.width = "0";
     bar.classList.add("hidden");
-    label.textContent = "Drop audio files or click to upload";
+    label.textContent = idle;
     reload();
   };
   file.addEventListener("change", () => send([...file.files]));
@@ -953,7 +1042,7 @@ function heatmap(grid) {
 // ---------- settings ----------
 
 async function viewSettings(main) {
-  main.append(h("div.empty-note", {}, h("span.spin", {}, icon("sync"))));
+  main.append(spinner());
   let r;
   try { r = await api(`/api/g/${S.guild}/settings`); } catch (e) { main.replaceChildren(h("div.empty-note", { text: e.message })); return; }
   const s = r.settings, ro = !r.editable;
@@ -963,7 +1052,7 @@ async function viewSettings(main) {
     h("option", { value: "", text: none, selected: !s[key] }),
     ...items.map((i) => h("option", { value: i.id, text: i.name, selected: s[key] === i.id })));
   const volOut = h("span", { text: s.default_volume + "%" });
-  const vol = h("input", { type: "range", min: "0", max: "200", value: String(s.default_volume), disabled: ro, on: { input: (e) => { s.default_volume = +e.target.value; volOut.textContent = e.target.value + "%"; } } });
+  const vol = rangeFill(h("input", { type: "range", min: "0", max: "200", value: String(s.default_volume), disabled: ro, "aria-label": "Default volume", on: { input: (e) => { s.default_volume = +e.target.value; volOut.textContent = e.target.value + "%"; } } }));
   const field = (label, hint, control) => h("div.field", {}, h("label", {}, label, hint ? h("small", { text: hint }) : null), control);
   const form = h("div.form", {},
     field("DJ role", "Without one, everyone can control playback", select("dj_role_id", r.roles, "Everyone")),
@@ -982,9 +1071,16 @@ async function viewSettings(main) {
     catch (e) { toast(e.message, true); }
     save.disabled = false;
   } } }, "Save");
-  fill(main, form,
-    ro ? h("div.empty-note", { text: "Only server managers can change these." }) : h("div.form-actions", {}, save),
-    h("div.account", {}, avatar(S.me), h("span", { text: S.me.name }), logoutButton(true)));
+  const g = S.data.guild;
+  fill(main,
+    h("div.page-head", {}, h("h1", { text: "Settings" })),
+    h("div.account", {},
+      avatar(S.me), h("span.who", { text: S.me.name }),
+      S.guilds && S.guilds.length > 1 ? h("a.btn", { href: "/", "data-nav": "", title: "Switch server" }, guildIcon(g, "guild-icon xs"), h("span.guild-name", { text: g.name })) : null,
+      logoutButton(false)),
+    ro ? h("div.hint", {}, icon("settings"), "Only server managers can change these.") : null,
+    form,
+    ro ? null : h("div.form-actions", {}, save));
 }
 
 route();
