@@ -1,23 +1,30 @@
-# Music search paging test uses the list that pages (M9)
+# Filtered searches stay a list; Music search paging test fixed (M9)
 
 - **Date:** 2026-12-17
 - **Milestone:** M9
-- **Platforms:** Android (instrumentation only)
-- **Status:** emulator (CI)
+- **Platforms:** Android
+- **Status:** emulator (local)
 
 ## What changed
-`NativeUiTest.musicSearchLoadsMoreAutomaticallyNearTheBottom` now opens a filtered Music search
-("Songs"). Since #170 (2026-11-17), the "All" Music search is grouped: up to four results per kind,
-and "Show all" opens that kind's own filtered results. The grouped view has only a handful of grid
-items and does not page by design, so scrolling it to row 59 threw `Can't scroll to index 59, it is
-out of bounds [0, 4)`. That failed the nightly emulator run on 7 of the last 9 nights. The
-filtered list is the one that loads more as it scrolls, so the test keeps its original assertions
-there: no fetch far from the end, one fetch near it, and no retry after a failed continuation.
+- **Filtered searches always show a list.** A filtered Music search (for example "Songs", a
+  `MusicSearch` request) now shows a plain list, as every other search does. Before, if its results
+  carried provider sections, it became titled shelves: the shelf rule only recognised plain
+  `Search` requests. Every request `SearchRequests.isSearch` accepts now counts. Home topic feeds are
+  not searches and are unchanged.
+- **The paging test uses the list that pages.**
+  `NativeUiTest.musicSearchLoadsMoreAutomaticallyNearTheBottom` now opens the filtered "Songs"
+  search. Since #170 (2026-11-17), the "All" Music search shows a few results per kind and does not
+  page, so scrolling it to row 59 threw `Can't scroll to index 59, it is out of bounds [0, 4)`. That
+  failed the nightly emulator run on 7 of the 9 nights from Dec 7 to Dec 16.
 
 ## Evidence
 | Check | Result | Level |
 | --- | --- | --- |
-| `android.yml` dispatched on this branch with the emulator suite | see PR | emulator |
+| `:app:testDebugUnitTest` | pass | unit |
+| Local emulator (API 35 AVD, x86_64 debug): `musicSearchLoadsMore…`, `musicShelvesLoadMore…`, `focusedSearchBackRestoresHeader…`, `tabletSearchUsesRows…` | 4 pass | emulator |
+| Local emulator: all of `BackgroundPlaybackTest`, `videoWatchDetailsFollowTheFrameAndCollapseKeepsPlayback` | pass | emulator |
+| Local emulator: `searchAndFilterGeometryStaysUsableInPortraitAndLandscape` | fails where it failed in the Dec 11 and Dec 16 nightly runs: a Home filter chip is missing after leaving search. Separate from this change | emulator |
 
 ## Not verified
 - Physical device.
+- The full four-shard CI suite. Two dispatched runs had shards freeze for 13 minutes (on hosted runners only), and I couldn't reproduce that locally.

@@ -1398,7 +1398,8 @@ private fun BrowsePane(
     // at least two of them; search results and single-section feeds stay a grid.
     val shelves =
         remember(feed.cards, tab, feed.request) {
-            val searching = (feed.request as? JSONObject)?.has("Search") == true
+            // Any search, including a filtered Music search ("MusicSearch"), stays a list.
+            val searching = SearchRequests.isSearch(feed.request)
             // Library playlists: a Music shelf (square covers) and a Videos shelf.
             if (PlaylistCatalogs.splitsByCatalog(tab, feed.request)) PlaylistCatalogs.shelves(feed.cards)
             else if (tab !in 1..2 || searching) null
