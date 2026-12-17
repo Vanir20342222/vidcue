@@ -6,6 +6,7 @@ mod migrate;
 pub mod playlists;
 pub mod queue;
 pub mod settings;
+pub mod stats;
 mod store;
 pub mod web;
 

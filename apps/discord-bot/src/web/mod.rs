@@ -124,6 +124,7 @@ pub fn router(state: WebState) -> Router {
         .route("/api/g/{guild}/enqueue", post(api::enqueue))
         .route("/api/g/{guild}/library", get(api::library))
         .route("/api/g/{guild}/history", get(api::history))
+        .route("/api/g/{guild}/stats", get(api::stats))
         .route(
             "/api/g/{guild}/upload",
             post(upload::upload).layer(DefaultBodyLimit::max(

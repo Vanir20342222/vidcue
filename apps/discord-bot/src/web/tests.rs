@@ -128,6 +128,7 @@ async fn pages_are_one_shell_without_inline_script() {
         "/",
         "/g/100000000000000001",
         "/g/100000000000000001/settings",
+        "/g/100000000000000001/stats",
     ] {
         let response = get_path(router(state(false)), path).await;
         assert_eq!(response.status(), StatusCode::OK, "{path}");
@@ -174,6 +175,7 @@ async fn api_needs_a_session_and_writes_need_csrf() {
         "/api/g/100000000000000001/settings",
         "/api/g/100000000000000001/playlists",
         "/api/g/100000000000000001/playlists/1",
+        "/api/g/100000000000000001/stats?range=365d&tz=60",
     ] {
         let response = get_path(router(st.clone()), path).await;
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");

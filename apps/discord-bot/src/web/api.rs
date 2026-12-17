@@ -923,3 +923,142 @@ mod artwork_tests {
         );
     }
 }
+
+#[derive(Deserialize)]
+pub struct StatsQuery {
+    /// `30d`, `90d`, `365d` or `all`.
+    #[serde(default)]
+    range: Option<String>,
+    /// Minutes to add to UTC for the viewer's local time (UTC+1 is `60`).
+    #[serde(default)]
+    tz: i64,
+}
+
+/// How many days a named range covers; `None` is "all time".
+fn range_days(range: Option<&str>) -> Result<Option<i64>, Response> {
+    match range.unwrap_or("30d") {
+        "30d" => Ok(Some(30)),
+        "90d" => Ok(Some(90)),
+        "365d" => Ok(Some(365)),
+        "all" => Ok(None),
+        _ => Err(err(StatusCode::BAD_REQUEST, "Unknown range.")),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn stats_ranges() {
+    assert_eq!(range_days(None).unwrap(), Some(30));
+    assert_eq!(range_days(Some("365d")).unwrap(), Some(365));
+    assert_eq!(range_days(Some("all")).unwrap(), None);
+    assert_eq!(
+        range_days(Some("7y")).unwrap_err().status(),
+        StatusCode::BAD_REQUEST
+    );
+}
+
+/// Listening statistics for the Stats view: totals with the previous period, a timeline,
+/// rankings and a weekday × hour heatmap, in the viewer's time zone.
+pub async fn stats(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    Path(guild): Path<u64>,
+    Query(q): Query<StatsQuery>,
+) -> ApiResult {
+    let ctx = guard(&state, &headers, guild, false).await?;
+    const DAY: i64 = 86_400_000;
+    let days = range_days(q.range.as_deref())?;
+    let offset = q.tz.clamp(-14 * 60, 14 * 60) * 60_000;
+    let now = crate::player::unix_ms();
+    // Windows start at the viewer's local midnight so the first bar is a whole day.
+    let local_midnight = move |ms: i64| (ms + offset).div_euclid(DAY) * DAY - offset;
+    let result = state
+        .store
+        .call(move |conn| {
+            let from = match days {
+                Some(days) => local_midnight(now) - (days - 1) * DAY,
+                None => crate::db::stats::first_play(conn, guild)?
+                    .map_or(local_midnight(now) - 29 * DAY, local_midnight),
+            };
+            crate::db::stats::compute(conn, guild, from, now + 1, offset, days.is_some(), 10)
+        })
+        .await
+        .map_err(|error| {
+            tracing::warn!(guild, %error, "stats read failed");
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Could not load the statistics.",
+            )
+        })?;
+    let totals = |t: &crate::db::stats::Totals| {
+        json!({
+            "plays": t.plays,
+            "skipped": t.skipped,
+            "listened_ms": t.listened_ms,
+            "unique_songs": t.unique_songs,
+            "listeners": t.listeners,
+        })
+    };
+    let ranked = |list: &[crate::db::stats::Ranked]| {
+        list.iter()
+            .map(|r| json!({ "name": r.key, "plays": r.plays, "listened_ms": r.listened_ms }))
+            .collect::<Vec<_>>()
+    };
+    let songs: Vec<Value> = result
+        .top_songs
+        .iter()
+        .map(|s| {
+            let reference = serde_json::from_str::<SourceRef>(&s.source_ref)
+                .ok()
+                .map(|source| {
+                    play_ref(&Entry {
+                        source,
+                        title: s.title.clone(),
+                        artist: s.artist.clone(),
+                        duration_ms: None,
+                        artwork: None,
+                        requester: None,
+                        added_via: AddedVia::Slash,
+                        live: false,
+                    })
+                });
+            json!({
+                "title": s.title,
+                "artist": s.artist,
+                "artwork": s.artwork.as_deref().and_then(|a| artwork_url(a, false)),
+                "ref": reference,
+                "plays": s.plays,
+                "listened_ms": s.listened_ms,
+            })
+        })
+        .collect();
+    let listeners: Vec<Value> = result
+        .listeners
+        .iter()
+        .map(|l| {
+            json!({
+                "name": l.user.map(|id| requester_name(ctx.link, ctx.access.guild, id)),
+                "autoplay": l.user.is_none(),
+                "plays": l.plays,
+                "listened_ms": l.listened_ms,
+            })
+        })
+        .collect();
+    Ok(Json(json!({
+        "range": q.range.as_deref().unwrap_or("30d"),
+        "from_ms": result.from_ms,
+        "to_ms": result.to_ms,
+        "bucket": result.bucket.as_str(),
+        "totals": totals(&result.totals),
+        "previous": result.previous.as_ref().map(totals),
+        "timeline": result.timeline.iter().map(|p| json!([p.start_ms, p.plays, p.listened_ms])).collect::<Vec<_>>(),
+        "top_songs": songs,
+        "top_artists": ranked(&result.top_artists),
+        "listeners": listeners,
+        "sources": ranked(&result.sources),
+        "heatmap": result.heatmap,
+        "listened_since_ms": result.listened_since_ms,
+        "first_play_ms": result.first_play_ms,
+    }))
+    .into_response())
+}

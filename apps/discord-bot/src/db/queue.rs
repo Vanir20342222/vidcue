@@ -154,12 +154,13 @@ pub fn add_history(
     guild: u64,
     entry: &Entry,
     skipped: bool,
+    listened_ms: Option<u64>,
     now_ms: i64,
 ) -> anyhow::Result<()> {
     conn.execute(
         "INSERT INTO history (guild_id, played_at, kind, source_ref, title, artist, artwork_url,
-             requested_by, skipped)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+             requested_by, skipped, listened_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             guild as i64,
             now_ms,
@@ -170,6 +171,7 @@ pub fn add_history(
             entry.artwork,
             entry.requester.map(|u| u as i64),
             skipped,
+            listened_ms.map(|ms| ms.min(i64::MAX as u64) as i64),
         ],
     )?;
     Ok(())
