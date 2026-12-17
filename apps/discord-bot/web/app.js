@@ -53,7 +53,6 @@ const ICONS = {
   sort: { s: "M7 4v16M3.5 16.5 7 20l3.5-3.5M17 20V4M13.5 7.5 17 4l3.5 3.5" },
   folder: { s: "M3 7.5A1.5 1.5 0 0 1 4.5 6h4.4l2 2.2h8.6A1.5 1.5 0 0 1 21 9.7v8.8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z" },
   link: { s: "M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1" },
-  sync: { s: "M21 12a9 9 0 1 1-6.2-8.56" },
   servers: { s: "M5.5 4h4A1.5 1.5 0 0 1 11 5.5v4A1.5 1.5 0 0 1 9.5 11h-4A1.5 1.5 0 0 1 4 9.5v-4A1.5 1.5 0 0 1 5.5 4zM14.5 4h4A1.5 1.5 0 0 1 20 5.5v4a1.5 1.5 0 0 1-1.5 1.5h-4A1.5 1.5 0 0 1 13 9.5v-4A1.5 1.5 0 0 1 14.5 4zM5.5 13h4a1.5 1.5 0 0 1 1.5 1.5v4A1.5 1.5 0 0 1 9.5 20h-4A1.5 1.5 0 0 1 4 18.5v-4A1.5 1.5 0 0 1 5.5 13zM14.5 13h4a1.5 1.5 0 0 1 1.5 1.5v4a1.5 1.5 0 0 1-1.5 1.5h-4a1.5 1.5 0 0 1-1.5-1.5v-4a1.5 1.5 0 0 1 1.5-1.5z" },
   check: { s: "M5 12.5l4.5 4.5L19 7" },
   more: { f: "M7.5 12a1.75 1.75 0 1 1-3.5 0 1.75 1.75 0 1 1 3.5 0zM13.75 12a1.75 1.75 0 1 1-3.5 0 1.75 1.75 0 1 1 3.5 0zM20 12a1.75 1.75 0 1 1-3.5 0 1.75 1.75 0 1 1 3.5 0z" },
@@ -66,7 +65,7 @@ const ICONS = {
   live: { s: "M7.8 7.8a6 6 0 0 0 0 8.4M16.2 7.8a6 6 0 0 1 0 8.4M5 5a10 10 0 0 0 0 14M19 5a10 10 0 0 1 0 14", f: "M14 12a2 2 0 1 1-4 0 2 2 0 1 1 4 0z" },
 };
 
-const S = { me: null, csrf: null, guild: null, tab: "player", data: null, recv: 0, es: null, view: null };
+const S = { me: null, csrf: null, guild: null, tab: "player", data: null, recv: 0, es: null };
 const $ = (sel, root = document) => root.querySelector(sel);
 
 function icon(name) {
@@ -133,9 +132,10 @@ function dur(ms) {
   return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`;
 }
 
-let toastTimer = 0;
+let toastTimer = 0, toastAt = 0;
 function toast(text, err = false) {
   if (!text) return;
+  toastAt = performance.now();
   const el = $("#toast");
   el.textContent = text.replace(/\*\*/g, "").replace(/\\(.)/g, "$1");
   el.className = "show" + (err ? " err" : "");
@@ -219,19 +219,27 @@ function sheet(e, items) {
       h("div.sheet-head", {}, e.kind === "local" ? genTile(e.title, "thumb") : art(e.artwork, "thumb"), trackText({ ...e, requester: null, autoplay: false })),
       ...items.map(([ic, label, run]) => h("button.sheet-item", { type: "button", on: { click: async () => { close(); await run(); } } }, icon(ic), h("span", { text: label })))));
   bg.addEventListener("keydown", (ev) => { if (ev.key === "Escape") close(); });
+  window.addEventListener("popstate", close, { once: true });
   document.body.append(bg);
   bg.querySelector(".sheet-item").focus();
 }
 
-// A server's icon, or a generated tile (hue and letter from its name) when it has none.
+// A server's icon, or a generated tile (hue and letter from its name) when it has none or
+// it fails to load.
 function guildIcon(g, cls = "guild-icon", size = 128) {
   if (!g.icon) return genTile(g.name, cls);
-  return h("div." + cls, {}, h("img", { src: `https://cdn.discordapp.com/icons/${g.id}/${g.icon}.png?size=${size}`, alt: "", referrerpolicy: "no-referrer" }));
+  const img = h("img", { src: `https://cdn.discordapp.com/icons/${g.id}/${g.icon}.png?size=${size}`, alt: "", referrerpolicy: "no-referrer", decoding: "async" });
+  const box = h("div." + cls, {}, img);
+  img.addEventListener("error", () => box.replaceWith(genTile(g.name, cls)));
+  return box;
 }
 
 function avatar(user) {
-  if (user.avatar) return h("img.avatar", { src: `https://cdn.discordapp.com/avatars/${user.id}/${user.avatar}.png?size=64`, alt: user.name, title: user.name });
-  return h("div.avatar", { title: user.name, text: (user.name || "?").charAt(0).toUpperCase() });
+  const letter = () => h("div.avatar", { title: user.name, text: (user.name || "?").charAt(0).toUpperCase() });
+  if (!user.avatar) return letter();
+  const img = h("img.avatar", { src: `https://cdn.discordapp.com/avatars/${user.id}/${user.avatar}.png?size=64`, alt: user.name, title: user.name, referrerpolicy: "no-referrer" });
+  img.addEventListener("error", () => img.replaceWith(letter()));
+  return img;
 }
 
 // Artwork with a fallback chain (a large URL may not exist for every video).
@@ -267,14 +275,29 @@ function cover(e, cls, large, eager) {
 }
 
 // A playlist cover: a 2x2 collage of its first four covers, else its one cover, else a
-// generated tile from its name.
+// generated tile from its name (an empty playlist gets an outlined tile with a plus).
 function collage(p, cls, eager) {
   const covers = (p.covers || []).filter(Boolean);
   if (covers.length >= 4) {
     return h("div." + cls + ".collage", { "aria-hidden": "true" }, covers.slice(0, 4).map((u) => art(u, "collage-art", eager)));
   }
   const one = covers[0] || p.artwork;
-  return one ? art(one, cls, eager) : genTile(p.name, cls);
+  if (one) return isVideoArt(one) ? soloCover(one, cls, eager) : art(one, cls, eager);
+  if (!p.tracks) {
+    const tile = genTile(p.name, cls + ".empty");
+    tile.replaceChildren(h("span.empty-mark", {}, icon("add")));
+    return tile;
+  }
+  return genTile(p.name, cls);
+}
+
+// A 16:9 frame on a square tile: the whole frame (no cropped-out middle) over a blurred,
+// enlarged copy of itself.
+function soloCover(url, cls, eager) {
+  const img = art(url, "solo-art", eager);
+  const wrap = h("div." + cls + ".solo", { "aria-hidden": "true" }, img);
+  if (img.tagName === "IMG") wrap.prepend(h("img.solo-fill", { src: url, alt: "", loading: eager ? "eager" : "lazy", referrerpolicy: "no-referrer", decoding: "async", on: { error: (e) => e.target.remove() } }));
+  return wrap;
 }
 
 // A horizontal, scrollable row of cards with arrow buttons on wide screens.
@@ -288,6 +311,18 @@ function shelf(title, cards, cls = "") {
     next.disabled = track.scrollLeft + track.clientWidth >= track.scrollWidth - 4;
   };
   track.addEventListener("scroll", sync, { passive: true });
+  // Arrow keys, Home and End move between cards.
+  track.addEventListener("keydown", (ev) => {
+    const step = { ArrowLeft: -1, ArrowRight: 1, Home: -Infinity, End: Infinity }[ev.key];
+    if (!step) return;
+    const covers = [...track.querySelectorAll(".tile-cover")];
+    const at = covers.findIndex((c) => c.closest(".tile").contains(document.activeElement));
+    if (at < 0) return;
+    ev.preventDefault();
+    const to = covers[Math.max(0, Math.min(covers.length - 1, at + step))];
+    to.focus({ preventScroll: true });
+    to.scrollIntoView({ block: "nearest", inline: "nearest", behavior: motion() ? "smooth" : "auto" });
+  });
   if (window.ResizeObserver) new ResizeObserver(sync).observe(track);
   requestAnimationFrame(sync);
   return h("section.shelf" + cls, {},
@@ -341,8 +376,47 @@ async function recentItems() {
   return r.items;
 }
 
+// The wash cross-fades: each cover gets its own layer, which fades in once the image has
+// loaded while the previous one fades out.
 function setWash(url) {
-  $("#wash").style.backgroundImage = url ? `url("${url.replace(/"/g, "")}")` : "";
+  const wash = $("#wash");
+  if (!wash || (wash.dataset.url || "") === (url || "")) return;
+  wash.dataset.url = url || "";
+  for (const old of wash.children) { old.classList.remove("on"); setTimeout(() => old.remove(), 700); }
+  if (!url) return;
+  const layer = h("i");
+  layer.style.backgroundImage = `url("${url.replace(/"/g, "")}")`;
+  wash.append(layer);
+  const img = new Image();
+  img.referrerPolicy = "no-referrer";
+  img.onload = img.onerror = () => requestAnimationFrame(() => layer.classList.add("on"));
+  img.src = url;
+}
+
+const motion = () => !matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+// Screen-reader announcements for changes that happen without a click (new song, votes,
+// loop and autoplay changed by someone else). A toast already speaks for itself.
+let liveRegion = null, spoken = null;
+function announce(text) {
+  if (!liveRegion) { liveRegion = h("div.sr", { role: "status", "aria-live": "polite" }); document.body.append(liveRegion); }
+  liveRegion.textContent = "";
+  setTimeout(() => { liveRegion.textContent = text; }, 60);
+}
+function announceChanges(p) {
+  const now = p.now ? [p.now.title, p.now.artist].filter(Boolean).join(", ") : "";
+  const next = { now, loop: p.loop, autoplay: !!p.autoplay, votes: p.votes || 0, guild: S.guild };
+  const was = spoken;
+  spoken = next;
+  if (!was || was.guild !== next.guild) return;
+  const quiet = performance.now() - toastAt < 2500;
+  const say = [];
+  if (now && now !== was.now) say.push(`Now playing ${now}`);
+  else if (!now && was.now) say.push("Nothing playing");
+  if (!quiet && next.loop !== was.loop) say.push({ off: "Loop off", queue: "Looping the queue", track: "Looping this song" }[next.loop] || "");
+  if (!quiet && next.autoplay !== was.autoplay) say.push(next.autoplay ? "Autoplay on" : "Autoplay off");
+  if (next.votes > was.votes && now === was.now) say.push(`Skip votes ${next.votes} of ${p.votes_needed}`);
+  if (say.filter(Boolean).length) announce(say.filter(Boolean).join(". "));
 }
 
 // ---------- routing ----------
@@ -352,9 +426,14 @@ function parsePath() {
   return m ? { guild: m[1], tab: m[2] || "player" } : { guild: null, tab: null };
 }
 
+// Moves inside one server cross-fade (and the capsule cover grows into Now playing) where
+// the browser supports view transitions; opening another server just swaps.
 function go(path) {
   if (location.pathname !== path) history.pushState({}, "", path);
-  route();
+  const { guild } = parsePath();
+  if (document.startViewTransition && motion() && S.data && guild === S.guild) {
+    document.startViewTransition(() => { S.vt = true; return route().finally(() => { S.vt = false; }); });
+  } else route();
 }
 
 window.addEventListener("popstate", route);
@@ -497,11 +576,16 @@ function renderShell() {
     h("div.spacer"),
     h("div.side-me", { title: S.me.name }, avatar(S.me)),
   );
-  const main = h("main.view.view-" + S.tab);
-  S.view = { main };
+  const main = h("main.view.view-" + S.tab + (S.vt ? "" : ".enter"), { tabindex: "-1" });
   ({ player: viewPlayer, search: viewSearch, library: viewLibrary, playlists: viewPlaylists, stats: viewStats, settings: viewSettings })[S.tab](main);
   document.body.dataset.tab = S.tab;
-  $("#app").replaceChildren(h("div.shell", {}, sidebar, main), capsule());
+  // Keyboard focus survives the redraw: back onto the same sidebar link, else the new view.
+  const had = document.activeElement;
+  const navHref = had && had.closest && had.closest(".sidebar a") ? had.getAttribute("href") : null;
+  const inApp = had && had !== document.body && $("#app").contains(had);
+  $("#app").replaceChildren(h("div.shell", {}, sidebar, main), h("div.capsule", { id: "capsule" }));
+  if (navHref) { const a = sidebar.querySelector(`a[href="${navHref}"]`); if (a) a.focus(); }
+  else if (inApp && !main.contains(document.activeElement)) main.focus({ preventScroll: true });
   for (const k of Object.keys(keys)) delete keys[k];
   updateLive();
 }
@@ -513,10 +597,13 @@ function renderShell() {
 let npPane = "now";
 function viewPlayer(main) {
   const layout = h("div.np-layout" + (npPane === "queue" ? ".pane-queue" : ""));
-  const seg = h("div.np-seg", { role: "tablist", "aria-label": "View" },
+  const seg = h("div.np-seg", {}, h("div.np-seg-pill", { role: "tablist", "aria-label": "View" },
     [["now", "nowPlaying", "Now playing"], ["queue", "queue", "Up next"]].map(([k, ic, label]) =>
       h("button.seg", { type: "button", role: "tab", id: "seg-" + k, "aria-label": label, title: label, "aria-selected": String(npPane === k), on: { click: () => showPane(k) } },
-        icon(ic), k === "queue" ? h("span.count", { id: "seg-count" }) : null)));
+        icon(ic), k === "queue" ? h("span.count", { id: "seg-count" }) : null))));
+  // Once rows scroll under it, the bar gets a solid backdrop and a hairline.
+  const stuck = () => { if (!seg.isConnected) return window.removeEventListener("scroll", stuck); seg.classList.toggle("stuck", window.scrollY > 4); };
+  window.addEventListener("scroll", stuck, { passive: true });
   layout.append(seg,
     h("section.np", { id: "np", "aria-label": "Now playing" }),
     h("section.upnext", { "aria-labelledby": "qhead" },
@@ -543,14 +630,10 @@ function toTop() {
   return b;
 }
 
-function largeArt(e) {
-  return [e.artwork_large, e.artwork];
-}
-
 // The cover on a square stage. A 16:9 video frame is shown whole (no cropped heads) over a
 // blurred, enlarged copy of itself that fills the bars.
 function npArt(now) {
-  const img = art(largeArt(now), "np-art", true);
+  const img = art([now.artwork_large, now.artwork], "np-art", true);
   const wrap = h("div.np-art-wrap" + (isVideoArt(now.artwork) ? ".letterbox" : ""), {}, img);
   if (img.tagName !== "IMG") return wrap;
   const fillImg = h("img.np-art-fill", { alt: "", "aria-hidden": "true", referrerpolicy: "no-referrer", decoding: "async" });
@@ -652,7 +735,7 @@ function renderStart(box, p, me) {
     h("a.start-search", { href: `/g/${S.guild}/search`, "data-nav": "" }, icon("search"), h("span", { text: "Search or paste a link" })),
     !p.connected && me.can_add ? h("button.btn.start-join", { type: "button", title: "Join my voice channel", on: { click: () => act("join") } }, icon("headset"), "Join") : null,
     p.connected && p.channel ? h("span.np-sub", { title: "Voice channel" }, icon("headset"), p.channel) : null);
-  const shelves = h("div.start-shelves", {}, spinner());
+  const shelves = h("div.start-shelves", {}, skeleton("shelf"));
   fill(box, head, shelves);
   Promise.all([
     recentItems().catch(() => []),
@@ -694,8 +777,13 @@ function renderQueue() {
   fill($("#qactions"),
     me.can_add && (d.queue.length || d.player.now) ? iconBtn("save", "Save as playlist", saveQueue) : null,
     me.dj && d.queue.length > 1 ? iconBtn("shuffle", "Shuffle", () => act("shuffle")) : null,
-    me.dj && d.queue.length ? iconBtn("trash", "Clear queue", () => act("clear", "upcoming")) : null,
-    !me.dj && anyMine ? iconBtn("trash", "Remove my songs", () => act("clear", "mine")) : null,
+    me.dj && d.queue.length ? iconBtn("trash", "Clear queue", async () => {
+      const n = S.data.queue.length;
+      if (await dialog({ icon: "trash", title: n === 1 ? "Clear 1 song?" : `Clear ${n} songs?`, ok: "Clear", okIcon: "trash", danger: true })) act("clear", "upcoming");
+    }) : null,
+    !me.dj && anyMine ? iconBtn("trash", "Remove my songs", async () => {
+      if (await dialog({ icon: "trash", title: "Remove your songs?", ok: "Remove", okIcon: "trash", danger: true })) act("clear", "mine");
+    }) : null,
   );
   if (!d.queue.length) {
     fill(list, h("div.empty-note", {}, icon(d.player.autoplay ? "infinity" : "note"), d.player.autoplay ? "Autoplay picks the next song." : "Queue is empty."));
@@ -817,10 +905,24 @@ function dialog({ icon: ic, title, fields = [], ok = "OK", okIcon = "check", dan
     const close = (result) => {
       if (done) return;
       done = true;
+      window.removeEventListener("popstate", onBack);
+      if (vv) { vv.removeEventListener("resize", fit); vv.removeEventListener("scroll", fit); }
       bg.classList.add("out");
       setTimeout(() => bg.remove(), 160);
       if (opener && opener.isConnected && opener.focus) opener.focus();
+      else { const m = $("main.view"); if (m) m.focus({ preventScroll: true }); }
       resolve(result);
+    };
+    // Browser Back closes the dialog instead of leaving it over the next page.
+    const onBack = () => close(null);
+    window.addEventListener("popstate", onBack);
+    // The on-screen keyboard shrinks the visual viewport, not the layout one: the backdrop
+    // follows the visual viewport so the sheet and its fields stay above the keyboard.
+    const vv = window.visualViewport;
+    const fit = () => {
+      bg.style.setProperty("--vv-top", vv.offsetTop + "px");
+      bg.style.setProperty("--vv-h", vv.height + "px");
+      if (form.contains(document.activeElement)) document.activeElement.scrollIntoView({ block: "nearest" });
     };
     const submit = (e) => {
       e.preventDefault();
@@ -847,15 +949,12 @@ function dialog({ icon: ic, title, fields = [], ok = "OK", okIcon = "check", dan
       else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
     });
     document.body.append(bg);
+    if (vv) { vv.addEventListener("resize", fit); vv.addEventListener("scroll", fit); fit(); }
     (inputs[0] || form.querySelector(".dlg-ok")).focus();
   });
 }
 
 // ---------- capsule ----------
-
-function capsule() {
-  return h("div.capsule", { id: "capsule" });
-}
 
 function renderCapsule() {
   const box = $("#capsule");
@@ -893,6 +992,7 @@ function updateLive() {
   // An open playlist tints the page with its own cover instead.
   if (!(S.tab === "playlists" && S.openPlaylist)) setWash(now ? now.artwork_large || now.artwork : S.tab === "player" ? S.idleWash : null);
   document.title = now ? `${now.title} · Vidcue` : "Vidcue";
+  announceChanges(S.data.player);
   renderCapsule();
   if (S.tab === "player") { renderNowPlaying(); renderQueue(); }
   tick();
@@ -932,7 +1032,7 @@ function viewSearch(main) {
       fill(results, h("div.list", {}, row({ title: q, kind: "link", ref: q }, true)));
       return;
     }
-    fill(results, spinner());
+    fill(results, skeleton("rows"));
     try {
       const r = await api(`/api/g/${S.guild}/search?q=${encodeURIComponent(q)}&source=${searchSource}`);
       if (mine !== seq) return;
@@ -970,19 +1070,24 @@ function resultsView(items) {
         h("button.icon-btn.play", { type: "button", title: playing ? "Play next" : "Play", "aria-label": playing ? "Play next" : "Play", disabled: !can, on: { click: async (ev) => { const b = ev.currentTarget; if (await add(playing ? "next" : "end")) confirmed(b); } } }, icon("play")),
         addQ)));
   // "All" mixes songs and videos: songs as rows beside the top result, videos as a 16:9 shelf.
+  // The rows beside the card and the rows below it share one heading style.
+  const section = (cls, title, items, wide = "") => h("section." + cls, {},
+    h("div.section-head", {}, h("h2", { text: title })),
+    h("div.list" + wide, {}, items.map((e) => row(e))));
   const songs = more.filter((e) => e.kind !== "youtube"), videos = more.filter((e) => e.kind === "youtube");
   if (searchSource === "auto" && songs.length && videos.length) {
     return [
-      h("div.results-top", {}, card,
-        h("section.side", {}, h("div.section-head", {}, h("h2", { text: "Songs" })), h("div.list", {}, songs.slice(0, 4).map((e) => row(e))))),
-      songs.length > 4 ? h("div.list.more-songs", {}, songs.slice(4).map((e) => row(e))) : null,
+      h("div.results-top", {}, card, section("side", "Songs", songs.slice(0, 4))),
+      songs.length > 4 ? section("results-more.more-songs", "More songs", songs.slice(4)) : null,
       shelf("Videos", videos.map(songTile), ".wide.videos"),
     ];
   }
   const wide = mostlyVideo(more) ? ".wide-thumbs" : "";
+  const noun = { youtube: "videos", library: "files" }[searchSource] || (wide ? "videos" : "songs");
+  const title = noun.charAt(0).toUpperCase() + noun.slice(1);
   return [
-    h("div.results-top", {}, card, more.length ? h("div.list.side" + wide, {}, more.slice(0, 4).map((e) => row(e))) : null),
-    more.length > 4 ? h("div.list" + wide, {}, more.slice(4).map((e) => row(e))) : null,
+    h("div.results-top", {}, card, more.length ? section("side", title, more.slice(0, 4), wide) : null),
+    more.length > 4 ? section("results-more", "More " + noun, more.slice(4), wide) : null,
   ];
 }
 
@@ -1018,15 +1123,27 @@ function row(e, isLink) {
   );
 }
 
-function spinner() {
-  return h("div.empty-note.loading", { "aria-label": "Loading" }, h("span.spin", {}, icon("sync")));
+// Loading placeholders shaped like what is coming: rows, a shelf of cards, a playlist
+// header, or settings groups.
+function skeleton(kind = "rows", n = 6) {
+  const line = (cls = "") => h("i.sk.sk-line" + cls);
+  const rows = () => h("div.sk-rows", {}, Array.from({ length: n }, () => h("div.sk-row", {}, h("i.sk.sk-thumb"), h("div.sk-lines", {}, line(), line(".short")))));
+  const cards = () => Array.from({ length: n }, () => h("div.sk-tile", {}, h("i.sk.sk-art"), line(), line(".short")));
+  const parts = {
+    rows,
+    shelf: () => [line(".head"), h("div.sk-tiles", {}, cards())],
+    cards,
+    playlist: () => [h("i.sk.sk-hero"), rows()],
+    form: () => [line(".head"), h("div.sk-blocks", {}, Array.from({ length: 4 }, () => h("i.sk.sk-block")))],
+  }[kind]();
+  return kind === "cards" ? parts : h("div.skel.skel-" + kind, { role: "status", "aria-label": "Loading" }, parts);
 }
 
 // ---------- playlists ----------
 
 function viewPlaylists(main) {
   if (S.openPlaylist) return viewPlaylist(main, S.openPlaylist);
-  const grid = h("div.cards");
+  const grid = h("div.cards", {}, skeleton("cards"));
   const create = async (from) => {
     if (from === "queue") { if (await saveQueue()) load(); return; }
     const v = from === "link"
@@ -1044,7 +1161,8 @@ function viewPlaylists(main) {
     try {
       const r = await api(`/api/g/${S.guild}/playlists`);
       if (!r.playlists.length) {
-        fill(grid, h("div.empty-note", {}, icon("playlists"), "Save the queue or import a playlist link."));
+        fill(grid, h("div.empty-state", {}, h("span.empty-icon", {}, icon("playlists")),
+          h("div.head-acts", {}, iconBtn("link", "Import a playlist link", () => create("link")), iconBtn("add", "New playlist", () => create("empty"), { cls: "filled" }))));
         return;
       }
       fill(grid, ...r.playlists.map(playlistTile));
@@ -1063,7 +1181,7 @@ function viewPlaylists(main) {
 async function viewPlaylist(main, id) {
   const back = () => { S.openPlaylist = null; renderShell(); };
   main.append(iconBtn("back", "Playlists", back, { cls: "back" }));
-  const body = h("div", {}, spinner());
+  const body = h("div", {}, skeleton("playlist"));
   main.append(body);
   const load = async () => {
     let r;
@@ -1152,7 +1270,7 @@ function libraryMeta(e) {
 let librarySort = "title";
 function viewLibrary(main) {
   const input = h("input", { type: "search", placeholder: "Filter", "aria-label": "Filter library", autocomplete: "off" });
-  const list = h("div.lib-list", {}, spinner());
+  const list = h("div.lib-list", {}, skeleton("rows", 8));
   const count = h("span.count");
   const acts = h("div.head-acts");
   let items = [];
@@ -1489,7 +1607,7 @@ function idleLabel(sec) {
 // Settings in four groups (who can control it, playback, voting, voice). Editors get custom
 // controls; everyone else reads the same rows as plain values. Save appears once something changed.
 async function viewSettings(main) {
-  main.append(spinner());
+  main.append(skeleton("form"));
   let r;
   try { r = await api(`/api/g/${S.guild}/settings`); } catch (e) { main.replaceChildren(h("div.empty-note", { text: e.message })); return; }
   const s = r.settings, ro = !r.editable;

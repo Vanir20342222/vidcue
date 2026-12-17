@@ -20,7 +20,7 @@ pub async fn shell() -> Html<String> {
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#0b0b0f">
 <title>Vidcue</title>
@@ -35,7 +35,7 @@ pub async fn shell() -> Html<String> {
 </head>
 <body>
 <div id="wash"></div>
-<div id="app" aria-live="polite"></div>
+<div id="app"></div>
 <div id="toast" role="status"></div>
 </body>
 </html>"##

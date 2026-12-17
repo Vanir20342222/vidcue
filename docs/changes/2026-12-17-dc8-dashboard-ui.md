@@ -1,10 +1,15 @@
-# DC8: dashboard UI overhaul, pass 1 (foundation)
+# DC8: dashboard UI overhaul (passes 1–5)
 
-The owner asked for a bolder dashboard UI with fewer words. Pass 1 rebuilds the visual
-foundation. Behaviour and API usage are unchanged. Only `apps/discord-bot/web/app.css` and
-`app.js` changed. No Rust, dependency or CSP changes.
+The owner asked for a bolder dashboard UI with fewer words ("mach die ui besser full send"):
+icons, chevrons and artwork over labels, in the style of YouTube Music and Spotify. The work
+landed in five passes on `feat/dc8-dashboard-ui`. Most changes are in
+`apps/discord-bot/web/app.css` and `app.js`. The Rust changes are listed under each pass. No
+dependencies were added and the CSP is unchanged.
 
-## Changes
+# Pass 1 (foundation)
+
+Behaviour and API usage are unchanged.
+
 - **Design tokens in `app.css`.** The palette is monochrome on near-black, and the artwork is the
   only colour. The tokens also cover a type scale, 4 px spacing steps, a radius scale, three
   elevation levels and motion durations and easings.
@@ -30,20 +35,8 @@ foundation. Behaviour and API usage are unchanged. Only `apps/discord-bot/web/ap
 - **Phone server switch.** On phones the dock has no server icon, so Settings now has a
   server-switch button.
 
-## Checks
-| Check | Result |
-| --- | --- |
-| `node --check apps/discord-bot/web/app.js` | pass |
-| `cargo test -p vidcue-discord-bot --locked web` | 24 passed |
-| Headless Chromium against a mock API, 20 views at 1440×900 and 390×844 | no console errors, CSP violations or horizontal overflow |
-| Harness behaviour checks | pass: queue drag moves row 1 down three rows; the capsule toggles pause and play; the capsule opens Now playing |
-
-## Not verified
-- Not checked on a real phone or with a signed-in Discord session.
-
 # Pass 2 (content views)
 
-## Changes
 - **Listeners.** Listeners no longer see greyed-out DJ controls. Now playing shows a vote-skip
   button with a vote-count badge, plus read-only loop and autoplay marks. The capsule shows only
   vote-skip, or Join when the bot is idle. Queue rows have no drag handle or Play next button,
@@ -64,18 +57,8 @@ foundation. Behaviour and API usage are unchanged. Only `apps/discord-bot/web/ap
   gone. Upload is a white icon button. Dragging files onto the view shows a full-view drop
   overlay, and a floating tray shows the current file, its count and progress.
 
-## Checks
-| Check | Result |
-| --- | --- |
-| `node --check apps/discord-bot/web/app.js` | pass |
-| `cargo test -p vidcue-discord-bot --locked web` | 24 passed |
-| `cargo clippy -p vidcue-discord-bot --locked --all-targets -- -D warnings` | clean |
-| Harness, 26 shots at 1440×900 and 390×844 | no console errors, CSP violations or overflow |
-| New harness behaviour checks | pass: listeners get vote-skip only and Remove on their own songs only; read-only settings have no disabled controls; the library groups by artist; dragging files in shows the overlay; dropping a file uploads it |
-
 # Pass 3 (playlists, Now playing, adding, settings)
 
-## Changes
 - **Playlists.** Covers are a 2×2 collage of the first four distinct covers, or the single cover,
   or a generated tile from the name; the grey placeholder is gone. The grid, the start-page
   shelf and the detail header share one tile. Detail rows have Play next, Add to queue and
@@ -98,22 +81,8 @@ foundation. Behaviour and API usage are unchanged. Only `apps/discord-bot/web/ap
   is not one of them. A floating Save/Discard bar appears only after a change. The read-only view
   uses the same groups, with check or dash marks for on/off.
 
-## Checks
-| Check | Result |
-| --- | --- |
-| `node --check apps/discord-bot/web/app.js` | pass |
-| `cargo test -p vidcue-discord-bot --locked` | 194 passed, 1 ignored |
-| `cargo clippy -p vidcue-discord-bot --locked --all-targets -- -D warnings` | clean |
-| Harness, 31 desktop and 29 phone shots | no console errors, CSP violations or overflow |
-| New harness behaviour checks | pass: with a mouse, queue actions stay hidden until hover; touch rows open a sheet; adding morphs the button into a check; playlist drag reorders and the order survives a reload; playlists show collages with no placeholders; settings have four groups and Save shows only after a change |
-
-The harness now launches Chromium with a mouse pointer (`--blink-settings` hover and pointer
-types). Before this, headless Chromium reported `(hover: none)` on desktop too, so earlier
-screenshots showed every row action.
-
 # Pass 4 (playlist edits by id, phone Now playing, dialogs, outside pages)
 
-## Changes
 - **Fix: playlist edits address items by id.** The server leaves out playlist items whose
   source kind this build cannot read, so list positions did not match database offsets. Moving
   or removing a song could then hit the wrong one. `GET …/playlists/{id}` now returns each item's
@@ -144,15 +113,71 @@ screenshots showed every row action.
 - **Search "All".** Songs show as rows beside the top result, and videos as a 16:9 shelf below.
   A video top result fills its card, with the title on a dark fade.
 
-## Checks
+# Pass 5 (leftovers, polish and QA sweep)
+
+- **Phone Now playing with a video.** The 16:9 stage runs edge to edge and sits directly above
+  the title. The spare height now goes above the video instead of into a band between the
+  picture and the title.
+- **Video top result.** The title sits on a stronger fade with a blurred strip behind it, and
+  it is clamped to one line, so text burned into the frame no longer clashes with it.
+- **Phone Up next bar.** The pane switch is clear over the wash at the top. Once rows scroll
+  under it, it turns solid and gets a hairline.
+- **Dialogs and the on-screen keyboard.** The dialog backdrop follows `visualViewport` (top and
+  height), the sheet scrolls inside itself, and the focused field is kept in view. The shell's
+  viewport meta adds `interactive-widget=resizes-content` (`page.rs`). Browser Back now closes
+  an open dialog or action sheet instead of leaving it over the next page. After a playlist is
+  deleted, focus lands on the new view rather than being lost.
+- **Server icons.** Discord CDN icons (`cdn.discordapp.com`, already in the CSP's `img-src`)
+  render in the picker and the sidebar. An icon or avatar that fails to load falls back to the
+  generated tile or letter.
+- **Clear queue** (and a listener's "Remove my songs") asks first, using the red dialog.
+- **Playlist tiles.** "Gym" was not blank. Its only cover is a 16:9 frame, and the square crop
+  showed just the frame's green-screen middle. A single video cover now shows the whole frame
+  over a blurred copy of itself. Empty playlists get their own quiet tile with a dashed plus.
+  An empty playlist grid shows the import and new-playlist buttons instead of a sentence.
+- **Search sections.** The rows beside the top result and the rows below it both have
+  headings in one style: Songs or Videos or Files, then More songs, More videos or More files.
+- **Polish sweep.**
+  - Skeletons replace the spinner for shelves, rows, the playlist grid, the playlist header and
+    settings.
+  - A new view rises in. Inside a server, navigation uses view transitions where the browser
+    supports them, and the capsule cover grows into the Now playing artwork. The wash
+    cross-fades between covers instead of snapping. Reduced motion turns all of this off.
+  - One screen-reader live region announces a new song, skip votes, and loop or autoplay
+    changes made by someone else. The whole-app `aria-live` on `#app` is gone (`page.rs`), so
+    redraws are no longer read out.
+  - Arrow keys, Home and End move between shelf cards. Focus stays on the sidebar link, or
+    moves to the new view, when a view redraws.
+  - There are press states on cards, nav icons, the pane switch, sheet items and server tiles,
+    and a hover state on shelf arrows. `--text-3` is raised to at least 4.5:1 on the page
+    background.
+- **Dead code removed.** From `app.js`: the spinner and its icon, `S.view`, `largeArt` and the
+  one-line `capsule()` helper. From `app.css`: the `.votes`, `.form-actions`, `.field small`
+  and `.row .acts .move` rules, a duplicate `.guild-tile` rule, and `.hero-card .logo.sm`.
+
+# Checks (final state, after pass 5)
+
 | Check | Result |
 | --- | --- |
 | `node --check apps/discord-bot/web/app.js` | pass |
 | `cargo test -p vidcue-discord-bot --locked` | 196 passed, 1 ignored |
 | `cargo clippy -p vidcue-discord-bot --all-targets -- -D warnings` | clean |
 | `cargo fmt --check` | clean |
-| Harness, 37 desktop and 35 phone shots | no console errors, CSP violations or overflow |
-| New harness behaviour checks | pass: phone panes switch, transport above the dock, current-song row leads back, Back to top, 44 px drag hit area, 16:9 video stage; All splits into Songs and Videos and a video top result fills its card; remove by item id takes the chosen row; import is one two-field form with a focus trap; Escape closes and returns focus; Enter creates; delete uses the in-page dialog; Save bar leaves the last setting uncovered |
+| Harness: 44 desktop and 41 phone shots against a mock API, with the real CSP | no console errors, CSP violations or horizontal overflow |
+| Harness behaviour checks, all passing | queue drag; capsule play/pause and open; listener controls; read-only settings; library grouping, drop overlay and upload; hover-only row actions and touch sheets; add confirmation; playlist drag, collages, remove by item id; settings groups, Save bar and its room; phone panes, transport above the dock, Back to top, 44 px drag area, 16:9 stage; search sections; dialog form, focus trap, Escape and Enter; delete confirmation. Pass 5 adds: CDN server icons load under the CSP; Clear queue asks and cancelling keeps the queue; phone video directly above its title; solid Up next bar over scrolled rows; a new song is announced through one live region; shelf arrow keys and Home; matching "More songs" heading; whole-frame single video cover and the empty-playlist tile; dialog follows the visual viewport and browser Back closes it; after a delete, focus lands on the view |
 
-The harness mock now addresses playlist rows by item id, with a gap in the ids. Its "All"
-search returns songs and videos.
+Harness changes made along the way, kept outside the repository:
+- Pass 3: Chromium runs with a mouse pointer, so desktop shots no longer show every row action.
+- Pass 4: the mock addresses playlist rows by item id, with a gap in the ids, and its "All"
+  search returns songs and videos.
+- Pass 5: the mock servers have icon hashes. The harness answers `cdn.discordapp.com`
+  requests from local fixtures after the page's CSP has allowed them. Hover checks wait 500 ms,
+  because software rendering slows hover transitions while the wash cross-fades.
+
+# Not verified
+
+- Only mock data was used. There was no live Discord login and no real guild, CDN or voice
+  session.
+- Nothing was checked on a real phone. The on-screen keyboard behaviour is covered only by the
+  visual-viewport wiring and a headless check, not by an actual iOS or Android keyboard.
+- View transitions were exercised only in Chromium. Other browsers use the plain fade-in.
