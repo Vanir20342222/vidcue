@@ -87,19 +87,34 @@ jobs:
           # for MSVC or when HAVE_WINDOWS_H is set; without it MinGW leaves memory_* undefined.
           Add-Content $env:GITHUB_ENV "CFLAGS_x86_64_pc_windows_gnu=-DHAVE_WINDOWS_H"
 
+      # mpv-winbuild publishes daily and deletes releases after about a month, so a pinned tag
+      # disappears upstream. Keep the verified package in the Actions cache (keyed by its hash);
+      # main pushes touching the desktop build keep it warm between releases.
+      - name: Restore the pinned mpv dev package
+        id: mpv-cache
+        uses: actions/cache@v4
+        with:
+          path: mpv-dev.7z
+          key: mpv-dev-b5b469858b9629b29c3135a06b9703260d0df32671205dac19ef85d63ec6270f
+
       - name: Download and unpack the mpv dev package
         id: mpv
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          MPV_CACHED: ${{ steps.mpv-cache.outputs.cache-hit }}
         run: |
           # Pinned baseline x86_64 build (not the -v3 or -lgpl variants), checked by SHA-256, so a
-          # release ships a known libmpv. Bump the tag, file and hash together.
-          $tag = "2026-11-10-bcde6b93cc"
-          $file = "mpv-dev-x86_64-20261110-git-bcde6b93cc.7z"
-          $sha256 = "7975dfc7d495930243f552631ac043315929f4aad4d9fbf216ee906ed39bd118"
-          gh release download $tag --repo zhongfly/mpv-winbuild --pattern $file -O mpv-dev.7z
-          if ($LASTEXITCODE -ne 0) { throw "cannot download $file from mpv-winbuild $tag" }
+          # release ships a known libmpv. Bump the tag, file, hash and the cache key together.
+          $tag = "2026-12-16-af46702b05"
+          $file = "mpv-dev-x86_64-20261216-git-af46702b05.7z"
+          $sha256 = "b5b469858b9629b29c3135a06b9703260d0df32671205dac19ef85d63ec6270f"
+          if ($env:MPV_CACHED -ne "true") {
+            gh release download $tag --repo zhongfly/mpv-winbuild --pattern $file -O mpv-dev.7z
+            if ($LASTEXITCODE -ne 0) {
+              throw "cannot download $file from mpv-winbuild $tag; upstream prunes old releases, so pin a current baseline x86_64 mpv-dev build"
+            }
+          }
           $actual = (Get-FileHash mpv-dev.7z -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($actual -ne $sha256) { throw "mpv-dev.7z SHA-256 mismatch: $actual" }
           7z x -y mpv-dev.7z -ompv-dev | Out-Null
