@@ -1,5 +1,5 @@
 //! Saved playlists on the dashboard: list, open, create (empty, from the queue or from a
-//! link), play, add, remove, rename and delete. Same rules as `/playlist`: anyone in the
+//! link), play, add, remove, move, rename and delete. Same rules as `/playlist`: anyone in the
 //! server may create and play; changing a playlist is for its creator and DJs.
 
 use axum::Json;
@@ -22,7 +22,14 @@ fn may_edit(ctx: &Ctx<'_>, info: &Info) -> bool {
     ctx.access.dj || info.created_by == Some(ctx.session.user.id)
 }
 
-fn info_json(ctx: &Ctx<'_>, info: &Info) -> serde_json::Value {
+/// How many covers the dashboard's playlist collage shows.
+const COVERS: usize = 4;
+
+fn info_json(ctx: &Ctx<'_>, info: &Info, covers: &[String]) -> serde_json::Value {
+    let covers: Vec<_> = covers
+        .iter()
+        .filter_map(|a| super::api::artwork_url(a, false))
+        .collect();
     json!({
         "id": info.id,
         "name": info.name,
@@ -30,6 +37,7 @@ fn info_json(ctx: &Ctx<'_>, info: &Info) -> serde_json::Value {
         "duration_ms": info.duration_ms,
         "artwork": info.artwork.as_deref().and_then(|a| super::api::artwork_url(a, true)),
         "source_url": info.source_url,
+        "covers": covers,
         "can_edit": may_edit(ctx, info),
     })
 }
@@ -67,10 +75,18 @@ pub async fn list(
     let ctx = guard(&state, &headers, guild, false).await?;
     let lists = state
         .store
-        .call(move |conn| playlists::list(conn, guild))
+        .call(move |conn| {
+            playlists::list(conn, guild)?
+                .into_iter()
+                .map(|p| Ok((playlists::covers(conn, p.id, COVERS)?, p)))
+                .collect::<anyhow::Result<Vec<_>>>()
+        })
         .await
         .map_err(db_error)?;
-    let lists: Vec<_> = lists.iter().map(|p| info_json(&ctx, p)).collect();
+    let lists: Vec<_> = lists
+        .iter()
+        .map(|(covers, p)| info_json(&ctx, p, covers))
+        .collect();
     Ok(Json(json!({ "playlists": lists })).into_response())
 }
 
@@ -81,9 +97,14 @@ pub async fn show(
 ) -> ApiResult {
     let ctx = guard(&state, &headers, guild, false).await?;
     let info = load(&state, &ctx, id).await?;
-    let items = state
+    let (covers, items) = state
         .store
-        .call(move |conn| playlists::items(conn, id, None, AddedVia::Web))
+        .call(move |conn| {
+            Ok((
+                playlists::covers(conn, id, COVERS)?,
+                playlists::items(conn, id, None, AddedVia::Web)?,
+            ))
+        })
         .await
         .map_err(db_error)?;
     let items: Vec<_> = items
@@ -91,7 +112,10 @@ pub async fn show(
         .enumerate()
         .map(|(i, e)| entry_json(ctx.link, ctx.access.guild, Some(i), e))
         .collect();
-    Ok(Json(json!({ "playlist": info_json(&ctx, &info), "items": items })).into_response())
+    Ok(
+        Json(json!({ "playlist": info_json(&ctx, &info, &covers), "items": items }))
+            .into_response(),
+    )
 }
 
 #[derive(Deserialize)]
@@ -180,7 +204,7 @@ pub async fn create(
         text.push_str(&notice);
     }
     Ok(
-        Json(json!({ "ok": true, "text": text, "playlist": info_json(&ctx, &created) }))
+        Json(json!({ "ok": true, "text": text, "playlist": info_json(&ctx, &created, &[]) }))
             .into_response(),
     )
 }
@@ -324,6 +348,42 @@ pub async fn remove(
             )
         })?;
     Ok(ok(&format!("Removed “{removed}”.")))
+}
+
+#[derive(Deserialize)]
+pub struct MoveBody {
+    from: usize,
+    to: usize,
+}
+
+/// Drag-to-reorder on the dashboard: moves one item (0-based indexes).
+pub async fn move_item(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    Path((guild, id)): Path<(u64, i64)>,
+    Json(body): Json<MoveBody>,
+) -> ApiResult {
+    let ctx = guard(&state, &headers, guild, true).await?;
+    let info = load(&state, &ctx, id).await?;
+    if !may_edit(&ctx, &info) {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "Only its creator and DJs can change this playlist.",
+        ));
+    }
+    let (from, to) = (body.from, body.to);
+    let moved = state
+        .store
+        .call(move |conn| playlists::move_item(conn, id, from, to))
+        .await
+        .map_err(db_error)?
+        .ok_or_else(|| {
+            err(
+                StatusCode::NOT_FOUND,
+                "That song is no longer in the playlist.",
+            )
+        })?;
+    Ok(ok(&format!("Moved “{moved}”.")))
 }
 
 #[derive(Deserialize)]

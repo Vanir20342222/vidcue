@@ -72,3 +72,41 @@ foundation. Behaviour and API usage are unchanged. Only `apps/discord-bot/web/ap
 | `cargo clippy -p vidcue-discord-bot --locked --all-targets -- -D warnings` | clean |
 | Harness, 26 shots at 1440×900 and 390×844 | no console errors, CSP violations or overflow |
 | New harness behaviour checks | pass: listeners get vote-skip only and Remove on their own songs only; read-only settings have no disabled controls; the library groups by artist; dragging files in shows the overlay; dropping a file uploads it |
+
+# Pass 3 (playlists, Now playing, adding, settings)
+
+## Changes
+- **Playlists.** Covers are a 2×2 collage of the first four distinct covers, or the single cover,
+  or a generated tile from the name; the grey placeholder is gone. The grid, the start-page
+  shelf and the detail header share one tile. Detail rows have Play next, Add to queue and
+  Remove (editors). Editors drag rows to reorder them. The API gains `covers` on each playlist and
+  `POST /api/g/{guild}/playlists/{id}/move` (`{from, to}`, 0-based). That route follows the
+  other playlist writes: session, CSRF, creator-or-DJ. `db::playlists::{covers, move_item}`
+  are unit-tested, and the CSRF test covers the move route.
+- **Now playing (desktop).** The left column is as wide as the artwork (its size follows the window
+  height), fills the window height and centres its content. 16:9 video frames show whole on a
+  square stage over a blurred copy of themselves instead of being cropped.
+- **Row actions.** With a mouse, row actions appear on hover or focus, and their room stays
+  reserved so durations line up. On touch, one overflow button opens a bottom sheet with the
+  song and its actions. Search and library rows keep Add to queue visible.
+- **Adding.** Add and play buttons briefly turn into a check once the server accepts the song.
+  Song covers in shelves show a check overlay. Shelves and search lists made mostly of videos
+  use 16:9 thumbnails; music stays square.
+- **Settings.** Settings fall into four groups with icons: Access, Playback, Voting and Voice.
+  Hints moved to tooltips. Selects are pills with a chevron. Minimum votes has −/+ steppers.
+  Vote share is a percent slider. Leave after idle offers presets, plus the current value if it
+  is not one of them. A floating Save/Discard bar appears only after a change. The read-only view
+  uses the same groups, with check or dash marks for on/off.
+
+## Checks
+| Check | Result |
+| --- | --- |
+| `node --check apps/discord-bot/web/app.js` | pass |
+| `cargo test -p vidcue-discord-bot --locked` | 194 passed, 1 ignored |
+| `cargo clippy -p vidcue-discord-bot --locked --all-targets -- -D warnings` | clean |
+| Harness, 31 desktop and 29 phone shots | no console errors, CSP violations or overflow |
+| New harness behaviour checks | pass: with a mouse, queue actions stay hidden until hover; touch rows open a sheet; adding morphs the button into a check; playlist drag reorders and the order survives a reload; playlists show collages with no placeholders; settings have four groups and Save shows only after a change |
+
+The harness now launches Chromium with a mouse pointer (`--blink-settings` hover and pointer
+types). Before this, headless Chromium reported `(hover: none)` on desktop too, so earlier
+screenshots showed every row action.

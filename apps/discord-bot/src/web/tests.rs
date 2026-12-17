@@ -276,6 +276,17 @@ async fn api_needs_a_session_and_writes_need_csrf() {
         StatusCode::FORBIDDEN,
         "playlist create without CSRF"
     );
+    let reorder = Request::post("/api/g/100000000000000001/playlists/1/move")
+        .header(header::COOKIE, &cookie)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"from":0,"to":1}"#))
+        .unwrap();
+    let r = router(st.clone()).oneshot(reorder).await.unwrap();
+    assert_eq!(
+        r.status(),
+        StatusCode::FORBIDDEN,
+        "playlist reorder without CSRF"
+    );
 }
 
 fn set_cookies(response: &axum::response::Response) -> Vec<String> {

@@ -55,6 +55,11 @@ const ICONS = {
   link: { s: "M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1" },
   sync: { s: "M21 12a9 9 0 1 1-6.2-8.56" },
   servers: { s: "M5.5 4h4A1.5 1.5 0 0 1 11 5.5v4A1.5 1.5 0 0 1 9.5 11h-4A1.5 1.5 0 0 1 4 9.5v-4A1.5 1.5 0 0 1 5.5 4zM14.5 4h4A1.5 1.5 0 0 1 20 5.5v4a1.5 1.5 0 0 1-1.5 1.5h-4A1.5 1.5 0 0 1 13 9.5v-4A1.5 1.5 0 0 1 14.5 4zM5.5 13h4a1.5 1.5 0 0 1 1.5 1.5v4A1.5 1.5 0 0 1 9.5 20h-4A1.5 1.5 0 0 1 4 18.5v-4A1.5 1.5 0 0 1 5.5 13zM14.5 13h4a1.5 1.5 0 0 1 1.5 1.5v4a1.5 1.5 0 0 1-1.5 1.5h-4a1.5 1.5 0 0 1-1.5-1.5v-4a1.5 1.5 0 0 1 1.5-1.5z" },
+  check: { s: "M5 12.5l4.5 4.5L19 7" },
+  more: { f: "M7.5 12a1.75 1.75 0 1 1-3.5 0 1.75 1.75 0 1 1 3.5 0zM13.75 12a1.75 1.75 0 1 1-3.5 0 1.75 1.75 0 1 1 3.5 0zM20 12a1.75 1.75 0 1 1-3.5 0 1.75 1.75 0 1 1 3.5 0z" },
+  minus: { s: "M5 12h14" },
+  shield: { s: "M12 3l7.5 3v5.5c0 4.6-3.2 8.3-7.5 9.5-4.3-1.2-7.5-4.9-7.5-9.5V6z", f: "M12 8.5a2 2 0 1 1 0 4 2 2 0 1 1 0-4zM8.5 16.2c.5-1.7 1.9-2.7 3.5-2.7s3 1 3.5 2.7c-1 .9-2.2 1.5-3.5 1.9-1.3-.4-2.5-1-3.5-1.9z" },
+  vote: { s: "M7 11v9M7 11l3.6-7.2a1.9 1.9 0 0 1 3.4 1.5L13 10h5.3a2 2 0 0 1 2 2.4l-1.4 6A2 2 0 0 1 17 20H7M3.5 11H7v9H3.5z" },
   live: { s: "M7.8 7.8a6 6 0 0 0 0 8.4M16.2 7.8a6 6 0 0 1 0 8.4M5 5a10 10 0 0 0 0 14M19 5a10 10 0 0 1 0 14", f: "M14 12a2 2 0 1 1-4 0 2 2 0 1 1 4 0z" },
 };
 
@@ -166,7 +171,53 @@ async function enqueue(query, position = "end", source) {
   try {
     const r = await api(`/api/g/${S.guild}/enqueue`, { json: { query, position, source } });
     toast(r.text || "Added.");
-  } catch (e) { toast(e.message, true); }
+    return true;
+  } catch (e) { toast(e.message, true); return false; }
+}
+
+// "Added" feedback: the button's icon morphs into a check for a moment once the server took it.
+function confirmed(btn) {
+  if (!btn || btn.classList.contains("done")) return;
+  const was = [...btn.childNodes];
+  btn.classList.add("done");
+  btn.replaceChildren(icon("check"), ...was.filter((n) => n.nodeType === 1 && !n.matches("svg")));
+  setTimeout(() => { btn.classList.remove("done"); btn.replaceChildren(...was); }, 1600);
+}
+
+// An icon button that runs an async action and confirms it with a check when it succeeds.
+function addBtn(name, title, run, extra = {}) {
+  const b = iconBtn(name, title, async (ev) => {
+    ev.stopPropagation();
+    if (b.classList.contains("done")) return;
+    if (await run()) confirmed(b);
+  }, extra);
+  return b;
+}
+
+// Video artwork (YouTube frames) is 16:9; music artwork is square.
+const isVideoArt = (url) => /^https:\/\/i\.ytimg\.com\//.test(url || "");
+const mostlyVideo = (items) => items.length > 0 && items.filter((e) => isVideoArt(e.artwork)).length * 2 > items.length;
+
+// Row actions: inline icons for pointers (shown on hover/focus), one overflow button that opens
+// a sheet on touch screens. `items` are [icon, label, run] and null entries are skipped.
+function rowActions(e, items) {
+  items = items.filter(Boolean);
+  if (!items.length) return h("div.acts");
+  const inline = items.map(([ic, label, run, opts = {}]) => (opts.add ? addBtn : iconBtn)(ic, label, opts.add ? run : (ev) => { ev.stopPropagation(); run(); }, { cls: "inline" + (opts.cls ? " " + opts.cls : "") }));
+  const more = iconBtn("more", "More", (ev) => { ev.stopPropagation(); sheet(e, items); }, { cls: "more" });
+  return h("div.acts", {}, inline, more);
+}
+
+// A bottom sheet with the song on top and its actions as big rows (touch).
+function sheet(e, items) {
+  const close = () => { bg.classList.add("out"); setTimeout(() => bg.remove(), 180); };
+  const bg = h("div.sheet-bg", { on: { click: (ev) => { if (ev.target === bg) close(); } } },
+    h("div.sheet", { role: "dialog", "aria-label": e.title },
+      h("div.sheet-head", {}, e.kind === "local" ? genTile(e.title, "thumb") : art(e.artwork, "thumb"), trackText({ ...e, requester: null, autoplay: false })),
+      ...items.map(([ic, label, run]) => h("button.sheet-item", { type: "button", on: { click: async () => { close(); await run(); } } }, icon(ic), h("span", { text: label })))));
+  bg.addEventListener("keydown", (ev) => { if (ev.key === "Escape") close(); });
+  document.body.append(bg);
+  bg.querySelector(".sheet-item").focus();
 }
 
 function guildIcon(g, cls = "guild-icon") {
@@ -213,6 +264,17 @@ function cover(e, cls, large, eager) {
   return e.kind === "local" ? genTile(e.title, cls) : h("div." + cls + ".ph", {}, icon("note"));
 }
 
+// A playlist cover: a 2x2 collage of its first four covers, else its one cover, else a
+// generated tile from its name.
+function collage(p, cls, eager) {
+  const covers = (p.covers || []).filter(Boolean);
+  if (covers.length >= 4) {
+    return h("div." + cls + ".collage", { "aria-hidden": "true" }, covers.slice(0, 4).map((u) => art(u, "collage-art", eager)));
+  }
+  const one = covers[0] || p.artwork;
+  return one ? art(one, cls, eager) : genTile(p.name, cls);
+}
+
 // A horizontal, scrollable row of cards with arrow buttons on wide screens.
 function shelf(title, cards, cls = "") {
   const track = h("div.shelf-track", {}, cards);
@@ -234,12 +296,22 @@ function shelf(title, cards, cls = "") {
 // A song as an artwork card. Tapping queues it; the round button plays it next.
 function songTile(e) {
   const can = S.data.me.can_add, playing = !!S.data.player.now;
+  const coverBtn = h("button.tile-cover", { type: "button", "aria-label": `Add ${e.title} to queue`, disabled: !can, on: { click: async () => { if (await enqueue(e.ref, "end")) tileAdded(coverBtn); } } },
+    cover(e, "tile-art"));
   return h("div.tile", { title: [e.title, e.artist].filter(Boolean).join("\n") },
-    h("button.tile-cover", { type: "button", "aria-label": `Add ${e.title} to queue`, disabled: !can, on: { click: () => enqueue(e.ref, "end") } },
-      cover(e, "tile-art")),
-    can ? h("button.tile-play", { type: "button", title: playing ? "Play next" : "Play", "aria-label": playing ? "Play next" : "Play", on: { click: () => enqueue(e.ref, playing ? "next" : "end") } }, icon("play")) : null,
+    h("div.tile-media", {}, coverBtn,
+      can ? h("button.tile-play", { type: "button", title: playing ? "Play next" : "Play", "aria-label": playing ? "Play next" : "Play", on: { click: async (ev) => { const b = ev.currentTarget; if (await enqueue(e.ref, playing ? "next" : "end")) confirmed(b); } } }, icon("play")) : null),
     h("div.t1", { text: e.title }),
     h("div.t2", { text: e.artist || "" }));
+}
+
+// A check that pops over a cover once its song is queued.
+function tileAdded(coverBtn) {
+  const old = coverBtn.querySelector(".tile-check");
+  if (old) old.remove();
+  const mark = h("span.tile-check", { "aria-hidden": "true" }, icon("check"));
+  coverBtn.append(mark);
+  setTimeout(() => mark.remove(), 1400);
 }
 
 // A playlist as an artwork card. The round button plays it; the card opens it.
@@ -251,9 +323,9 @@ function playlistTile(p) {
     catch (e) { toast(e.message, true); }
   };
   return h("div.tile", { title: `${p.name}\n${p.tracks} songs` },
-    h("button.tile-cover", { type: "button", "aria-label": p.name, on: { click: open } },
-      p.artwork ? art(p.artwork, "tile-art") : genTile(p.name, "tile-art")),
-    can ? h("button.tile-play", { type: "button", title: "Play", "aria-label": `Play ${p.name}`, on: { click: play } }, icon("play")) : null,
+    h("div.tile-media", {},
+      h("button.tile-cover", { type: "button", "aria-label": p.name, "data-playlist": String(p.id), on: { click: open } }, collage(p, "tile-art")),
+      can ? h("button.tile-play", { type: "button", title: "Play", "aria-label": `Play ${p.name}`, on: { click: play } }, icon("play")) : null),
     h("div.t1", { text: p.name }),
     h("div.t2", { text: `${p.tracks} songs` }));
 }
@@ -437,6 +509,24 @@ function largeArt(e) {
   return [e.artwork_large, e.artwork];
 }
 
+// The cover on a square stage. A 16:9 video frame is shown whole (no cropped heads) over a
+// blurred, enlarged copy of itself that fills the bars.
+function npArt(now) {
+  const img = art(largeArt(now), "np-art", true);
+  const wrap = h("div.np-art-wrap" + (isVideoArt(now.artwork) ? ".letterbox" : ""), {}, img);
+  if (img.tagName !== "IMG") return wrap;
+  const fillImg = h("img.np-art-fill", { alt: "", "aria-hidden": "true", referrerpolicy: "no-referrer", decoding: "async" });
+  wrap.prepend(fillImg);
+  const fit = () => {
+    const wide = img.naturalWidth / (img.naturalHeight || 1) > 1.2;
+    wrap.classList.toggle("letterbox", wide);
+    if (wide) fillImg.src = img.currentSrc || img.src;
+  };
+  img.addEventListener("load", fit);
+  if (img.complete && img.naturalWidth) fit();
+  return wrap;
+}
+
 function loopButton(p, me) {
   const nextLoop = { off: "queue", queue: "track", track: "off" }[p.loop] || "off";
   const label = { off: "Loop off", queue: "Loop queue", track: "Loop song" }[p.loop] || "Loop";
@@ -500,7 +590,7 @@ function renderNowPlaying() {
       autoplayButton(p, me))
     : h("div.np-transport.listener", {}, skipButton(p, me, "vote"), h("span.marks", {}, modeMarks(p)));
   fill(box,
-    h("div.np-art-wrap", {}, art(largeArt(now), "np-art", true)),
+    npArt(now),
     h("div.np-meta", {},
       h("div.np-titles", { title: who || "" },
         h("h1.np-title", { text: now.title }),
@@ -535,7 +625,7 @@ function renderStart(box, p, me) {
     S.idleWash = first ? first.artwork : null;
     if (!S.data.player.now) setWash(S.idleWash);
     fill(shelves,
-      recent.length ? shelf("Recently played", recent.slice(0, 24).map(songTile)) : null,
+      recent.length ? shelf("Recently played", recent.slice(0, 24).map(songTile), mostlyVideo(recent) ? ".wide" : "") : null,
       lists.length ? shelf("Playlists", lists.map(playlistTile)) : null,
       !recent.length && !lists.length ? h("div.empty-state", {}, h("span.empty-icon", {}, icon("note"))) : null);
   });
@@ -572,12 +662,12 @@ function renderQueue() {
       art(e.artwork, "thumb"),
       trackText(e),
       h("div.dur", { text: e.duration_ms ? fmt(e.duration_ms) : "" }),
-      h("div.acts", {},
-        me.dj && i > 0 ? iconBtn("playNext", "Play next", () => act("move", [e.index, d.queue[0].index]), { cls: "move" }) : null,
-        me.dj || mine(e) ? iconBtn("close", "Remove", () => act("remove", e.index)) : null,
-      ),
+      rowActions(e, [
+        me.dj && i > 0 ? ["playNext", "Play next", () => act("move", [e.index, d.queue[0].index])] : null,
+        me.dj || mine(e) ? ["close", "Remove", () => act("remove", e.index)] : null,
+      ]),
     );
-    if (handle) handle.addEventListener("pointerdown", (ev) => startDrag(ev, el, list));
+    if (handle) handle.addEventListener("pointerdown", (ev) => startDrag(ev, el, list, dropQueue));
     rows.append(el);
   }
   list.replaceChildren(rows);
@@ -591,9 +681,24 @@ function trackText(e, sub) {
     h("div.t2", {}, e.autoplay ? icon("infinity") : null, sub !== undefined ? sub : e.artist || ""));
 }
 
-// Drag a queue row by its handle (mouse and touch). The other rows slide apart to show
-// where it lands; dropping sends one move.
-function startDrag(ev, el, list) {
+// A queue row was dropped: the queue removes, then inserts at the target's position (1-based),
+// which is where the row we dropped on was. Show the new order at once; the server's update follows.
+function dropQueue(from, to) {
+  const q = S.data.queue;
+  if (to !== from && q[from] && q[to]) {
+    const base = q[0].index, src = q[from].index, dest = q[to].index;
+    const [moved] = q.splice(from, 1);
+    q.splice(to, 0, moved);
+    q.forEach((e, i) => { e.index = base + i; });
+    act("move", [src, dest]);
+  }
+  delete keys.queue;
+  renderQueue();
+}
+
+// Drag a row by its handle (mouse and touch). The other rows slide apart to show where it
+// lands; dropping calls onDrop(from, to) with positions in the list.
+function startDrag(ev, el, list, onDrop) {
   if (ev.button !== 0) return;
   ev.preventDefault();
   const rows = [...list.children];
@@ -634,18 +739,7 @@ function startDrag(ev, el, list) {
     el.classList.remove("dragging");
     list.classList.remove("sorting");
     S.dragging = false;
-    const q = S.data.queue;
-    if (to !== from && q[from] && q[to]) {
-      // The queue removes, then inserts at the target's position (1-based), which is where
-      // the row we dropped on was. Show the new order at once; the server's update follows.
-      const base = q[0].index, src = q[from].index, dest = q[to].index;
-      const [moved] = q.splice(from, 1);
-      q.splice(to, 0, moved);
-      q.forEach((e, i) => { e.index = base + i; });
-      act("move", [src, dest]);
-    }
-    delete keys.queue;
-    renderQueue();
+    onDrop(from, to);
   };
   handle.addEventListener("pointermove", move);
   handle.addEventListener("pointerup", end);
@@ -788,17 +882,19 @@ function resultsView(items) {
   const can = S.data.me.can_add, playing = !!S.data.player.now;
   const isLib = searchSource === "library";
   const add = (pos) => enqueue(top.ref, pos, isLib ? "library" : undefined);
-  const card = h("div.top-result" + (can ? ".clickable" : ""), { on: { click: (ev) => { if (can && !ev.target.closest("button")) add("end"); } } },
+  const addQ = addBtn("addQueue", "Add to queue", () => add("end"), { disabled: !can });
+  const card = h("div.top-result" + (can ? ".clickable" : "") + (isVideoArt(top.artwork) ? ".wide" : ""), { on: { click: async (ev) => { if (can && !ev.target.closest("button") && await add("end")) confirmed(addQ); } } },
     cover(top, "tr-art", true, true),
     h("div.tr-meta", {},
       h("div.tr-title", { text: top.title }),
       h("div.tr-sub", { text: top.artist || "" }),
       h("div.tr-acts", {},
-        h("button.icon-btn.play", { type: "button", title: playing ? "Play next" : "Play", "aria-label": playing ? "Play next" : "Play", disabled: !can, on: { click: () => add(playing ? "next" : "end") } }, icon("play")),
-        iconBtn("addQueue", "Add to queue", () => add("end"), { disabled: !can }))));
+        h("button.icon-btn.play", { type: "button", title: playing ? "Play next" : "Play", "aria-label": playing ? "Play next" : "Play", disabled: !can, on: { click: async (ev) => { const b = ev.currentTarget; if (await add(playing ? "next" : "end")) confirmed(b); } } }, icon("play")),
+        addQ)));
+  const wide = mostlyVideo(more) ? ".wide-thumbs" : "";
   return [
-    h("div.results-top", {}, card, more.length ? h("div.list.side", {}, more.slice(0, 4).map((e) => row(e))) : null),
-    more.length > 4 ? h("div.list", {}, more.slice(4).map((e) => row(e))) : null,
+    h("div.results-top", {}, card, more.length ? h("div.list.side" + wide, {}, more.slice(0, 4).map((e) => row(e))) : null),
+    more.length > 4 ? h("div.list" + wide, {}, more.slice(4).map((e) => row(e))) : null,
   ];
 }
 
@@ -814,7 +910,7 @@ async function recent(box) {
   try {
     const items = await recentItems();
     if ($("#results") !== box || lastQuery) return;
-    fill(box, items.length ? shelf("Recently played", items.slice(0, 30).map(songTile)) : null);
+    fill(box, items.length ? shelf("Recently played", items.slice(0, 30).map(songTile), mostlyVideo(items) ? ".wide" : "") : null);
   } catch { if (!lastQuery) box.replaceChildren(); }
 }
 
@@ -822,13 +918,15 @@ function row(e, isLink) {
   const can = S.data.me.can_add;
   const local = e.kind === "local";
   const add = () => enqueue(e.ref, "end", isLink || local ? undefined : searchSource === "library" ? "library" : undefined);
-  return h("div.row" + (can ? ".clickable" : ""), { on: { click: (ev) => { if (can && !ev.target.closest("button")) add(); } } },
+  const acts = rowActions(e, can ? [
+    ["playNext", "Play next", () => enqueue(e.ref, "next"), { add: true }],
+    ["addQueue", "Add to queue", add, { add: true, cls: "keep" }],
+  ] : []);
+  return h("div.row" + (can ? ".clickable" : ""), { on: { click: async (ev) => { if (can && !ev.target.closest("button") && await add()) confirmed(acts.querySelector(".keep")); } } },
     cover(e, "thumb"),
     trackText(e, e.kind === "link" ? "" : e.artist || ""),
     h("div.dur", { text: e.duration_ms ? fmt(e.duration_ms) : "" }),
-    h("div.acts", {},
-      iconBtn("playNext", "Play next", () => enqueue(e.ref, "next"), { disabled: !can }),
-      iconBtn("addQueue", "Add to queue", add, { disabled: !can })),
+    acts,
   );
 }
 
@@ -863,10 +961,7 @@ function viewPlaylists(main) {
         fill(grid, h("div.empty-note", {}, icon("playlists"), "Save the queue or import a playlist link."));
         return;
       }
-      fill(grid, ...r.playlists.map((p) => h("button.card", { type: "button", title: `${p.name}\n${p.tracks} songs, ${dur(p.duration_ms)}`, on: { click: () => { S.openPlaylist = p.id; renderShell(); } } },
-        h("div.card-cover", {}, art(p.artwork, "card-art"), h("span.card-play", {}, icon("play"))),
-        h("div.t1", { text: p.name }),
-        h("div.t2", { text: `${p.tracks} songs` }))));
+      fill(grid, ...r.playlists.map(playlistTile));
     } catch (e) { fill(grid, h("div.empty-note", { text: e.message })); }
   };
   main.append(
@@ -897,15 +992,34 @@ async function viewPlaylist(main, id) {
       try { const x = await api(`/api/g/${S.guild}/playlists/${id}/${path}`, { json }); toast(x.text); load(); }
       catch (e) { toast(e.message, true); }
     };
-    const rows = r.items.map((e) => h("div.row", {},
-      art(e.artwork, "thumb"),
-      trackText({ ...e, requester: null, autoplay: false }),
-      h("div.dur", { text: e.duration_ms ? fmt(e.duration_ms) : "" }),
-      h("div.acts", {}, p.can_edit ? iconBtn("close", "Remove from playlist", () => post("remove", { index: e.index })) : null)));
-    setWash(p.artwork);
+    // Editors drag rows to reorder; everyone can queue a single song from here.
+    const list = h("div.list.pl-list");
+    const drop = (from, to) => {
+      if (from === to) return;
+      const rowsNow = [...list.children];
+      list.insertBefore(rowsNow[from], to > from ? rowsNow[to].nextSibling : rowsNow[to]);
+      post("move", { from, to });
+    };
+    const rows = r.items.map((e, i) => {
+      const handle = p.can_edit && r.items.length > 1 ? h("button.drag", { type: "button", title: "Drag to move", "aria-label": "Drag to move" }, icon("drag")) : null;
+      const el = h("div.row" + (handle ? ".dj" : ""), {},
+        handle,
+        art(e.artwork, "thumb"),
+        trackText({ ...e, requester: null, autoplay: false }),
+        h("div.dur", { text: e.duration_ms ? fmt(e.duration_ms) : "" }),
+        rowActions(e, [
+          can && e.link ? ["playNext", "Play next", () => enqueue(e.link, "next"), { add: true }] : null,
+          can && e.link ? ["addQueue", "Add to queue", () => enqueue(e.link, "end"), { add: true }] : null,
+          p.can_edit ? ["close", "Remove from playlist", () => post("remove", { index: e.index ?? i })] : null,
+        ]));
+      if (handle) handle.addEventListener("pointerdown", (ev) => startDrag(ev, el, list, drop));
+      return el;
+    });
+    fill(list, rows);
+    setWash((p.covers && p.covers[0]) || p.artwork);
     fill(body,
       h("section.pl-head", {},
-        art([p.artwork], "pl-art", true),
+        collage(p, "pl-art", true),
         h("div.pl-meta", {},
           h("h1.pl-title", { text: p.name }),
           h("div.pl-sub", { text: `${p.tracks} songs, ${dur(p.duration_ms)}` }),
@@ -921,7 +1035,7 @@ async function viewPlaylist(main, id) {
               catch (e) { toast(e.message, true); }
             }) : null),
           can ? null : h("div.hint", {}, icon("headset"), "Join a voice channel to play it."))),
-      rows.length ? h("div.list", {}, ...rows) : h("div.empty-note", {}, icon("playlists"), "Empty playlist"));
+      rows.length ? list : h("div.empty-state", {}, h("span.empty-icon", {}, icon("playlists"))));
   };
   load();
 }
@@ -1271,50 +1385,84 @@ function heatmap(grid) {
 
 // ---------- settings ----------
 
+const IDLE_STEPS = [0, 60, 120, 300, 600, 900, 1800, 3600, 7200, 21600, 86400];
+function idleLabel(sec) {
+  if (!sec) return "Never";
+  if (sec % 3600 === 0) return `${sec / 3600} h`;
+  if (sec >= 60 && sec % 60 === 0) return `${sec / 60} min`;
+  return `${sec} s`;
+}
+
+// Settings in four groups (who can control it, playback, voting, voice). Editors get custom
+// controls; everyone else reads the same rows as plain values. Save appears once something changed.
 async function viewSettings(main) {
   main.append(spinner());
   let r;
   try { r = await api(`/api/g/${S.guild}/settings`); } catch (e) { main.replaceChildren(h("div.empty-note", { text: e.message })); return; }
   const s = r.settings, ro = !r.editable;
-  const toggle = (key) => h("label.switch", {}, h("input", { type: "checkbox", checked: !!s[key], disabled: ro, on: { change: (e) => (s[key] = e.target.checked) } }), h("span"));
-  const number = (key, min, max, step = 1) => h("input", { type: "number", min: String(min), max: String(max), step: String(step), value: String(s[key]), disabled: ro, on: { change: (e) => (s[key] = Number(e.target.value)) } });
-  const select = (key, items, none) => h("select", { disabled: ro, on: { change: (e) => (s[key] = e.target.value || null) } },
-    h("option", { value: "", text: none, selected: !s[key] }),
-    ...items.map((i) => h("option", { value: i.id, text: i.name, selected: s[key] === i.id })));
-  const volOut = h("span", { text: s.default_volume + "%" });
-  const vol = rangeFill(h("input", { type: "range", min: "0", max: "200", value: String(s.default_volume), disabled: ro, "aria-label": "Default volume", on: { input: (e) => { s.default_volume = +e.target.value; volOut.textContent = e.target.value + "%"; } } }));
-  const field = (label, hint, control) => h("div.field", {}, h("label", {}, label, hint ? h("small", { text: hint }) : null), control);
-  // Read-only: the same rows with plain values instead of a wall of disabled controls.
+  let saved = JSON.stringify(s);
+  const bar = h("div.save-bar.hidden");
+  const dirty = () => bar.classList.toggle("hidden", JSON.stringify(s) === saved);
+  const set = (key, v) => { s[key] = v; dirty(); };
+
+  const toggle = (key) => h("label.switch", {}, h("input", { type: "checkbox", checked: !!s[key], on: { change: (e) => set(key, e.target.checked) } }), h("span"));
+  const select = (key, options, label) => h("span.select", {},
+    h("select", { "aria-label": label, on: { change: (e) => set(key, e.target.value === "" ? null : options.find((o) => String(o[0]) === e.target.value)[0]) } },
+      options.map(([v, text]) => h("option", { value: v === null ? "" : String(v), text, selected: s[key] === v || (v === null && !s[key]) }))),
+    icon("chevronDown"));
+  const stepper = (key, min, max, label) => {
+    const input = h("input", { type: "number", inputmode: "numeric", min: String(min), max: String(max), step: "1", value: String(s[key]), "aria-label": label });
+    const clamp = (v) => Math.min(max, Math.max(min, Math.round(v) || min));
+    const put = (v) => { input.value = String(clamp(v)); set(key, clamp(v)); sync(); };
+    const down = iconBtn("minus", "Less", () => put(+input.value - 1));
+    const up = iconBtn("add", "More", () => put(+input.value + 1));
+    const sync = () => { down.disabled = +input.value <= min; up.disabled = +input.value >= max; };
+    input.addEventListener("change", () => put(+input.value));
+    sync();
+    return h("span.stepper", {}, down, input, up);
+  };
+  const slider = (label, value, min, max, step, show, onInput) => {
+    const out = h("output", { text: show(value) });
+    const input = rangeFill(h("input", { type: "range", min: String(min), max: String(max), step: String(step), value: String(value), "aria-label": label, on: { input: (e) => { out.textContent = show(+e.target.value); onInput(+e.target.value); } } }));
+    return h("span.slider", {}, input, out);
+  };
+  const idleOptions = [...new Set([...IDLE_STEPS, s.idle_leave_seconds])].sort((a, b) => a - b).map((v) => [v, idleLabel(v)]);
+
+  // Read-only values.
   const name = (items, id, none) => (items.find((i) => i.id === id) || {}).name || none;
-  const onOff = (key) => h("span.val" + (s[key] ? ".on" : ""), { text: s[key] ? "On" : "Off" });
-  const view = (label, value) => h("div.field.ro", {}, h("label", { text: label }), typeof value === "string" ? h("span.val", { text: value }) : value);
-  const form = ro
-    ? h("div.form", {},
-      view("DJ role", name(r.roles, s.dj_role_id, "Everyone")),
-      view("Music channel", s.text_channel_id ? "#" + name(r.channels, s.text_channel_id, "?") : "Any channel"),
-      view("Default volume", `${s.default_volume}%`),
-      view("Autoplay", onOff("autoplay")),
-      view("Skip sponsors", onOff("sponsorblock")),
-      view("Stay in voice", onOff("stay_24_7")),
-      view("Leave after idle", !s.idle_leave_seconds ? "Never" : s.idle_leave_seconds >= 60 ? `${Math.round(s.idle_leave_seconds / 60)} min` : `${s.idle_leave_seconds} s`),
-      view("Vote skip", `${Math.round(s.vote_skip_ratio * 100)}% · min ${s.vote_skip_min}`))
-    : h("div.form", {},
-      field("DJ role", "Without one, everyone can control playback", select("dj_role_id", r.roles, "Everyone")),
-      field("Music channel", "Commands work only here", select("text_channel_id", r.channels, "Any channel")),
-      field("Default volume", null, h("div", {}, vol, " ", volOut)),
-      field("Autoplay", "Similar songs when the queue ends", toggle("autoplay")),
-      field("Skip sponsors", "SponsorBlock on YouTube", toggle("sponsorblock")),
-      field("Stay in voice", "Don't leave when idle", toggle("stay_24_7")),
-      field("Leave after idle", "Seconds", number("idle_leave_seconds", 0, 86400, 30)),
-      field("Vote skip share", "Part of listeners needed (0.1–1)", number("vote_skip_ratio", 0.1, 1, 0.05)),
-      field("Minimum votes", null, number("vote_skip_min", 1, 100)),
-    );
+  const onOff = (key) => h("span.val" + (s[key] ? ".on" : ""), {}, s[key] ? icon("check") : icon("minus"));
+  const roleName = name(r.roles, s.dj_role_id, "Everyone");
+  const channelName = s.text_channel_id ? "#" + name(r.channels, s.text_channel_id, "?") : "Any";
+
+  const field = (label, hint, control) => h("div.field" + (ro ? ".ro" : ""), { title: hint || null },
+    h("label", { text: label }), typeof control === "string" ? h("span.val", { text: control }) : control);
+  const group = (ic, title, ...fields) => h("section.set-group", {},
+    h("h2.set-head", {}, h("span.set-icon", {}, icon(ic)), title),
+    h("div.form", {}, fields));
+
+  const groups = [
+    group("shield", "Access",
+      field("DJ role", "Without one, everyone can control playback", ro ? roleName : select("dj_role_id", [[null, "Everyone"], ...r.roles.map((x) => [x.id, x.name])], "DJ role")),
+      field("Music channel", "Commands work only here", ro ? channelName : select("text_channel_id", [[null, "Any"], ...r.channels.map((x) => [x.id, "#" + x.name])], "Music channel"))),
+    group("nowPlaying", "Playback",
+      field("Default volume", null, ro ? `${s.default_volume}%` : slider("Default volume", s.default_volume, 0, 200, 5, (v) => `${v}%`, (v) => set("default_volume", v))),
+      field("Autoplay", "Similar songs when the queue ends", ro ? onOff("autoplay") : toggle("autoplay")),
+      field("Skip sponsors", "SponsorBlock on YouTube", ro ? onOff("sponsorblock") : toggle("sponsorblock"))),
+    group("vote", "Voting",
+      field("Votes to skip", "Share of listeners needed", ro ? `${Math.round(s.vote_skip_ratio * 100)}%` : slider("Votes to skip", Math.round(s.vote_skip_ratio * 100), 10, 100, 5, (v) => `${v}%`, (v) => set("vote_skip_ratio", v / 100))),
+      field("Minimum votes", null, ro ? String(s.vote_skip_min) : stepper("vote_skip_min", 1, 100, "Minimum votes"))),
+    group("headset", "Voice",
+      field("Stay in voice", "Don't leave when idle", ro ? onOff("stay_24_7") : toggle("stay_24_7")),
+      field("Leave after idle", null, ro ? idleLabel(s.idle_leave_seconds) : select("idle_leave_seconds", idleOptions, "Leave after idle"))),
+  ];
+
   const save = h("button.btn.primary", { type: "button", on: { click: async () => {
     save.disabled = true;
-    try { const x = await api(`/api/g/${S.guild}/settings`, { json: s }); toast(x.text || "Saved."); }
+    try { const x = await api(`/api/g/${S.guild}/settings`, { json: s }); toast(x.text || "Saved."); saved = JSON.stringify(s); dirty(); }
     catch (e) { toast(e.message, true); }
     save.disabled = false;
-  } } }, "Save");
+  } } }, icon("check"), "Save");
+  fill(bar, iconBtn("close", "Discard changes", () => renderShell()), save);
   const g = S.data.guild;
   fill(main,
     h("div.page-head", {}, h("h1", { text: "Settings" }),
@@ -1323,8 +1471,8 @@ async function viewSettings(main) {
       avatar(S.me), h("span.who", { text: S.me.name }),
       S.guilds && S.guilds.length > 1 ? h("a.btn", { href: "/", "data-nav": "", title: "Switch server" }, guildIcon(g, "guild-icon xs"), h("span.guild-name", { text: g.name })) : null,
       logoutButton(false)),
-    form,
-    ro ? null : h("div.form-actions", {}, save));
+    groups,
+    ro ? null : bar);
 }
 
 route();

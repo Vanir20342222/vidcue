@@ -204,6 +204,49 @@ pub fn remove_at(conn: &Connection, playlist: i64, index: usize) -> anyhow::Resu
     Ok(Some(title))
 }
 
+/// Up to `limit` distinct artwork URLs from the start of the playlist, for a cover collage.
+pub fn covers(conn: &Connection, playlist: i64, limit: usize) -> anyhow::Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT artwork_url FROM playlist_items
+         WHERE playlist_id = ?1 AND artwork_url IS NOT NULL
+         GROUP BY artwork_url ORDER BY MIN(pos), MIN(id) LIMIT ?2",
+    )?;
+    let rows = stmt.query_map(params![playlist, limit as i64], |r| r.get(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Moves the item at 0-based `from` to `to` and renumbers the playlist; returns its title,
+/// or `None` when either index is out of range.
+pub fn move_item(
+    conn: &mut Connection,
+    playlist: i64,
+    from: usize,
+    to: usize,
+) -> anyhow::Result<Option<String>> {
+    let tx = conn.transaction()?;
+    let mut rows: Vec<(i64, String)> = {
+        let mut stmt = tx.prepare(
+            "SELECT id, title FROM playlist_items WHERE playlist_id = ?1 ORDER BY pos, id",
+        )?;
+        stmt.query_map([playlist], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?
+    };
+    if from >= rows.len() || to >= rows.len() {
+        return Ok(None);
+    }
+    let item = rows.remove(from);
+    let title = item.1.clone();
+    rows.insert(to, item);
+    {
+        let mut update = tx.prepare("UPDATE playlist_items SET pos = ?1 WHERE id = ?2")?;
+        for (i, (id, _)) in rows.iter().enumerate() {
+            update.execute(params![i as f64, id])?;
+        }
+    }
+    tx.commit()?;
+    Ok(Some(title))
+}
+
 pub fn delete(conn: &Connection, guild: u64, playlist: i64) -> anyhow::Result<bool> {
     conn.execute(
         "DELETE FROM playlist_items WHERE playlist_id IN
@@ -289,6 +332,33 @@ mod tests {
         assert_eq!(loaded[1].source, b.source);
         assert_eq!(loaded[0].requester, Some(9));
         assert_eq!(loaded[0].added_via, AddedVia::Web);
+
+        assert_eq!(
+            covers(&conn, id, 4).unwrap(),
+            vec!["https://example.invalid/a.jpg".to_owned()]
+        );
+        let order = |conn: &Connection| -> Vec<String> {
+            items(conn, id, None, AddedVia::Web)
+                .unwrap()
+                .into_iter()
+                .map(|e| e.title)
+                .collect()
+        };
+        let before = order(&conn);
+        assert_eq!(
+            move_item(&mut conn, id, 0, 2).unwrap().as_deref(),
+            Some(a.title.as_str())
+        );
+        assert_eq!(
+            order(&conn),
+            vec![before[1].clone(), before[2].clone(), before[0].clone()]
+        );
+        assert!(move_item(&mut conn, id, 0, 3).unwrap().is_none());
+        assert_eq!(
+            move_item(&mut conn, id, 2, 0).unwrap().as_deref(),
+            Some(a.title.as_str())
+        );
+        assert_eq!(order(&conn), before);
 
         assert_eq!(
             remove_at(&conn, id, 1).unwrap().as_deref(),
