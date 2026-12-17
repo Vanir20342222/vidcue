@@ -994,15 +994,18 @@ async function viewPlaylist(main, id) {
     };
     // Editors drag rows to reorder; everyone can queue a single song from here.
     const list = h("div.list.pl-list");
+    // Rows are addressed by item id: positions drift when the playlist holds songs this
+    // build cannot read (the server leaves them out of the list).
     const drop = (from, to) => {
       if (from === to) return;
-      const rowsNow = [...list.children];
-      list.insertBefore(rowsNow[from], to > from ? rowsNow[to].nextSibling : rowsNow[to]);
-      post("move", { from, to });
+      const rowsNow = [...list.children], el = rowsNow[from];
+      list.insertBefore(el, to > from ? rowsNow[to].nextSibling : rowsNow[to]);
+      const next = el.nextElementSibling;
+      post("move", { item: Number(el.dataset.item), before: next ? Number(next.dataset.item) : null });
     };
     const rows = r.items.map((e, i) => {
       const handle = p.can_edit && r.items.length > 1 ? h("button.drag", { type: "button", title: "Drag to move", "aria-label": "Drag to move" }, icon("drag")) : null;
-      const el = h("div.row" + (handle ? ".dj" : ""), {},
+      const el = h("div.row" + (handle ? ".dj" : ""), { "data-item": e.item },
         handle,
         art(e.artwork, "thumb"),
         trackText({ ...e, requester: null, autoplay: false }),
@@ -1010,7 +1013,7 @@ async function viewPlaylist(main, id) {
         rowActions(e, [
           can && e.link ? ["playNext", "Play next", () => enqueue(e.link, "next"), { add: true }] : null,
           can && e.link ? ["addQueue", "Add to queue", () => enqueue(e.link, "end"), { add: true }] : null,
-          p.can_edit ? ["close", "Remove from playlist", () => post("remove", { index: e.index ?? i })] : null,
+          p.can_edit ? ["close", "Remove from playlist", () => post("remove", { item: e.item })] : null,
         ]));
       if (handle) handle.addEventListener("pointerdown", (ev) => startDrag(ev, el, list, drop));
       return el;

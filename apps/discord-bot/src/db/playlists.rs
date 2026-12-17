@@ -153,55 +153,77 @@ pub fn items(
     requester: Option<u64>,
     added_via: AddedVia,
 ) -> anyhow::Result<Vec<Entry>> {
+    Ok(items_with_ids(conn, playlist, requester, added_via)?
+        .into_iter()
+        .map(|(_, e)| e)
+        .collect())
+}
+
+/// Like [`items`], with each item's row id. Items from a newer source kind this build does
+/// not know are skipped, so a position in this list is not a database offset: change items
+/// by their id ([`remove_item`], [`move_item`]) or by a position in this list ([`remove_at`]).
+pub fn items_with_ids(
+    conn: &Connection,
+    playlist: i64,
+    requester: Option<u64>,
+    added_via: AddedVia,
+) -> anyhow::Result<Vec<(i64, Entry)>> {
     let mut stmt = conn.prepare(
-        "SELECT source_ref, title, artist, duration_ms, artwork_url
+        "SELECT id, source_ref, title, artist, duration_ms, artwork_url
          FROM playlist_items WHERE playlist_id = ?1 ORDER BY pos, id",
     )?;
     let rows = stmt.query_map([playlist], |r| {
         Ok((
-            r.get::<_, String>(0)?,
+            r.get::<_, i64>(0)?,
             r.get::<_, String>(1)?,
-            r.get::<_, Option<String>>(2)?,
-            r.get::<_, Option<i64>>(3)?,
-            r.get::<_, Option<String>>(4)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, Option<String>>(3)?,
+            r.get::<_, Option<i64>>(4)?,
+            r.get::<_, Option<String>>(5)?,
         ))
     })?;
     let mut out = Vec::new();
     for row in rows {
-        let (source, title, artist, duration, artwork) = row?;
-        // An item from a newer source kind this build does not know is skipped.
+        let (id, source, title, artist, duration, artwork) = row?;
         let Ok(source) = serde_json::from_str(&source) else {
             continue;
         };
-        out.push(Entry {
-            source,
-            title,
-            artist,
-            duration_ms: duration.map(|d| d.max(0) as u64),
-            artwork,
-            requester,
-            added_via,
-            live: false,
-        });
+        out.push((
+            id,
+            Entry {
+                source,
+                title,
+                artist,
+                duration_ms: duration.map(|d| d.max(0) as u64),
+                artwork,
+                requester,
+                added_via,
+                live: false,
+            },
+        ));
     }
     Ok(out)
 }
 
-/// Removes the item at a 0-based index; returns its title.
+/// Removes the item at a 0-based position in [`items`] (what `/playlist show` numbers);
+/// returns its title.
 pub fn remove_at(conn: &Connection, playlist: i64, index: usize) -> anyhow::Result<Option<String>> {
-    let row: Option<(i64, String)> = conn
-        .query_row(
-            "SELECT id, title FROM playlist_items WHERE playlist_id = ?1
-             ORDER BY pos, id LIMIT 1 OFFSET ?2",
-            params![playlist, index as i64],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-    let Some((id, title)) = row else {
+    let Some(&(id, _)) = items_with_ids(conn, playlist, None, AddedVia::Slash)?.get(index) else {
         return Ok(None);
     };
-    conn.execute("DELETE FROM playlist_items WHERE id = ?1", [id])?;
-    Ok(Some(title))
+    remove_item(conn, playlist, id)
+}
+
+/// Removes one item by its row id; returns its title, or `None` when it is not in `playlist`.
+pub fn remove_item(conn: &Connection, playlist: i64, item: i64) -> anyhow::Result<Option<String>> {
+    let title: Option<String> = conn
+        .query_row(
+            "DELETE FROM playlist_items WHERE id = ?1 AND playlist_id = ?2 RETURNING title",
+            params![item, playlist],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(title)
 }
 
 /// Up to `limit` distinct artwork URLs from the start of the playlist, for a cover collage.
@@ -215,13 +237,14 @@ pub fn covers(conn: &Connection, playlist: i64, limit: usize) -> anyhow::Result<
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// Moves the item at 0-based `from` to `to` and renumbers the playlist; returns its title,
-/// or `None` when either index is out of range.
+/// Moves item `item` (a row id) to just before item `before`, or to the end when `before`
+/// is `None`, and renumbers the playlist; returns its title, or `None` when either item is not
+/// in `playlist`. Items this build cannot play keep their place relative to the others.
 pub fn move_item(
     conn: &mut Connection,
     playlist: i64,
-    from: usize,
-    to: usize,
+    item: i64,
+    before: Option<i64>,
 ) -> anyhow::Result<Option<String>> {
     let tx = conn.transaction()?;
     let mut rows: Vec<(i64, String)> = {
@@ -231,12 +254,22 @@ pub fn move_item(
         stmt.query_map([playlist], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<_, _>>()?
     };
-    if from >= rows.len() || to >= rows.len() {
-        return Ok(None);
+    if before == Some(item) {
+        return Ok(rows.into_iter().find(|r| r.0 == item).map(|r| r.1));
     }
-    let item = rows.remove(from);
-    let title = item.1.clone();
-    rows.insert(to, item);
+    let Some(from) = rows.iter().position(|r| r.0 == item) else {
+        return Ok(None);
+    };
+    let moved = rows.remove(from);
+    let to = match before {
+        None => rows.len(),
+        Some(b) => match rows.iter().position(|r| r.0 == b) {
+            Some(to) => to,
+            None => return Ok(None),
+        },
+    };
+    let title = moved.1.clone();
+    rows.insert(to, moved);
     {
         let mut update = tx.prepare("UPDATE playlist_items SET pos = ?1 WHERE id = ?2")?;
         for (i, (id, _)) in rows.iter().enumerate() {
@@ -345,17 +378,29 @@ mod tests {
                 .collect()
         };
         let before = order(&conn);
+        let ids: Vec<i64> = items_with_ids(&conn, id, None, AddedVia::Web)
+            .unwrap()
+            .into_iter()
+            .map(|(i, _)| i)
+            .collect();
         assert_eq!(
-            move_item(&mut conn, id, 0, 2).unwrap().as_deref(),
+            move_item(&mut conn, id, ids[0], None).unwrap().as_deref(),
             Some(a.title.as_str())
         );
         assert_eq!(
             order(&conn),
             vec![before[1].clone(), before[2].clone(), before[0].clone()]
         );
-        assert!(move_item(&mut conn, id, 0, 3).unwrap().is_none());
+        assert!(
+            move_item(&mut conn, id, ids[0], Some(9999))
+                .unwrap()
+                .is_none()
+        );
+        assert!(move_item(&mut conn, id, 9999, None).unwrap().is_none());
         assert_eq!(
-            move_item(&mut conn, id, 2, 0).unwrap().as_deref(),
+            move_item(&mut conn, id, ids[0], Some(ids[1]))
+                .unwrap()
+                .as_deref(),
             Some(a.title.as_str())
         );
         assert_eq!(order(&conn), before);
@@ -374,5 +419,88 @@ mod tests {
         );
         assert!(delete(&conn, G, id).unwrap());
         assert!(list(&conn, G).unwrap().is_empty());
+    }
+
+    /// An item with a source kind this build cannot read is hidden from `items`, so positions
+    /// shown to people skip it. Removing and moving must still hit the song they picked.
+    #[test]
+    fn unknown_items_do_not_shift_edits() {
+        let mut conn = conn();
+        let id = create(&conn, G, "Mixed", None, None).unwrap().unwrap();
+        let (a, b, c) = (
+            test_entry("a", None),
+            test_entry("b", None),
+            test_entry("c", None),
+        );
+        append(&mut conn, id, std::slice::from_ref(&a)).unwrap();
+        conn.execute(
+            "INSERT INTO playlist_items (playlist_id, pos, kind, source_ref, title)
+             VALUES (?1, 1, 'future', '{\"Future\":{\"x\":1}}', 'Hidden')",
+            [id],
+        )
+        .unwrap();
+        append(&mut conn, id, &[b.clone(), c.clone()]).unwrap();
+        let titles = |conn: &Connection| -> Vec<String> {
+            items(conn, id, None, AddedVia::Web)
+                .unwrap()
+                .into_iter()
+                .map(|e| e.title)
+                .collect()
+        };
+        assert_eq!(
+            titles(&conn),
+            vec![a.title.clone(), b.title.clone(), c.title.clone()]
+        );
+        let ids: Vec<i64> = items_with_ids(&conn, id, None, AddedVia::Web)
+            .unwrap()
+            .into_iter()
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(ids.len(), 3);
+
+        // Shown position 1 is "b" (the database offset 1 is the hidden item).
+        assert_eq!(
+            move_item(&mut conn, id, ids[1], Some(ids[0]))
+                .unwrap()
+                .as_deref(),
+            Some(b.title.as_str())
+        );
+        assert_eq!(
+            titles(&conn),
+            vec![b.title.clone(), a.title.clone(), c.title.clone()]
+        );
+        assert_eq!(
+            move_item(&mut conn, id, ids[0], None).unwrap().as_deref(),
+            Some(a.title.as_str())
+        );
+        assert_eq!(
+            titles(&conn),
+            vec![b.title.clone(), c.title.clone(), a.title.clone()]
+        );
+
+        // `/playlist remove 2` removes the second song it showed.
+        assert_eq!(
+            remove_at(&conn, id, 1).unwrap().as_deref(),
+            Some(c.title.as_str())
+        );
+        assert!(remove_at(&conn, id, 2).unwrap().is_none());
+        assert_eq!(
+            remove_item(&conn, id, ids[1]).unwrap().as_deref(),
+            Some(b.title.as_str())
+        );
+        assert!(remove_item(&conn, id, ids[1]).unwrap().is_none());
+        assert!(
+            remove_item(&conn, id + 1, ids[0]).unwrap().is_none(),
+            "an item id from another playlist is refused"
+        );
+        assert_eq!(titles(&conn), vec![a.title.clone()]);
+        let hidden: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM playlist_items WHERE playlist_id = ?1 AND title = 'Hidden'",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(hidden, 1, "the unreadable item stays");
     }
 }

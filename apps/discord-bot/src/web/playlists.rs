@@ -6,7 +6,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::WebState;
@@ -102,15 +102,20 @@ pub async fn show(
         .call(move |conn| {
             Ok((
                 playlists::covers(conn, id, COVERS)?,
-                playlists::items(conn, id, None, AddedVia::Web)?,
+                playlists::items_with_ids(conn, id, None, AddedVia::Web)?,
             ))
         })
         .await
         .map_err(db_error)?;
+    // `item` is the row id that remove and move address: a position would drift when the
+    // playlist holds songs this build cannot read (they are left out here).
     let items: Vec<_> = items
         .iter()
         .enumerate()
-        .map(|(i, e)| entry_json(ctx.link, ctx.access.guild, Some(i), e))
+        .map(|(i, (item, e))| PlaylistItemJson {
+            item: *item,
+            entry: entry_json(ctx.link, ctx.access.guild, Some(i), e),
+        })
         .collect();
     Ok(
         Json(json!({ "playlist": info_json(&ctx, &info, &covers), "items": items }))
@@ -316,9 +321,17 @@ pub async fn add(
     Ok(ok(&format!("Added {what} to “{}”.", info.name)))
 }
 
+#[derive(Serialize)]
+struct PlaylistItemJson {
+    item: i64,
+    #[serde(flatten)]
+    entry: super::api::EntryJson,
+}
+
 #[derive(Deserialize)]
 pub struct RemoveBody {
-    index: usize,
+    /// The item's row id from `show`.
+    item: i64,
 }
 
 pub async fn remove(
@@ -335,10 +348,10 @@ pub async fn remove(
             "Only its creator and DJs can change this playlist.",
         ));
     }
-    let index = body.index;
+    let item = body.item;
     let removed = state
         .store
-        .call(move |conn| playlists::remove_at(conn, id, index))
+        .call(move |conn| playlists::remove_item(conn, id, item))
         .await
         .map_err(db_error)?
         .ok_or_else(|| {
@@ -352,11 +365,14 @@ pub async fn remove(
 
 #[derive(Deserialize)]
 pub struct MoveBody {
-    from: usize,
-    to: usize,
+    /// The moved item's row id from `show`.
+    item: i64,
+    /// The row id it now sits before; `None` moves it to the end.
+    #[serde(default)]
+    before: Option<i64>,
 }
 
-/// Drag-to-reorder on the dashboard: moves one item (0-based indexes).
+/// Drag-to-reorder on the dashboard: moves one item, addressed by row ids.
 pub async fn move_item(
     State(state): State<WebState>,
     headers: HeaderMap,
@@ -371,10 +387,10 @@ pub async fn move_item(
             "Only its creator and DJs can change this playlist.",
         ));
     }
-    let (from, to) = (body.from, body.to);
+    let (item, before) = (body.item, body.before);
     let moved = state
         .store
-        .call(move |conn| playlists::move_item(conn, id, from, to))
+        .call(move |conn| playlists::move_item(conn, id, item, before))
         .await
         .map_err(db_error)?
         .ok_or_else(|| {
