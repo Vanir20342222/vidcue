@@ -341,7 +341,11 @@ class NativeUiTest {
             vm.chooseTab(2)
             vm.feeds[2].value =
                 FeedState(
-                    request = if (shelves) "Home" else json("Search" to "fixture music"),
+                    // "All" music search is grouped (a few results per kind, "Show all" opens
+                    // the kind); a filtered search is the long list that pages as it scrolls.
+                    request =
+                        if (shelves) "Home"
+                        else SearchRequests.request(2, "fixture music", "Songs"),
                     cards = cards,
                     // Rejected locally by the provider before HTTP; no real account/feed.
                     continuation = "fixture:invalid-endpoint",
