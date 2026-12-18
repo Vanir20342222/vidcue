@@ -52,6 +52,12 @@ const COMMAND_QUEUE: usize = 32;
 const REMOVAL_POLL: Duration = Duration::from_millis(100);
 /// Restarts of one item after a stream failure before it is skipped.
 pub const MAX_RETRIES: u32 = 2;
+/// Items in a row that could not play (load failed, or skipped after the retries) before the
+/// player stops and keeps the rest of the queue: when YouTube refuses every stream, skipping
+/// would burn through the whole queue in minutes.
+pub const MAX_FAILED_IN_ROW: u32 = 3;
+/// A track that played this far produced audio: it resets the failed-in-a-row count.
+const PLAYED_ENOUGH: Duration = Duration::from_secs(5);
 /// A track that stops more than this before its known end failed (expired URL, 403).
 const PREMATURE_SLACK: Duration = Duration::from_secs(10);
 /// Autoplay adds this many radio songs at a time.
