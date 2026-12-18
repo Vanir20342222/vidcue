@@ -276,6 +276,35 @@ async fn api_needs_a_session_and_writes_need_csrf() {
         StatusCode::FORBIDDEN,
         "playlist create without CSRF"
     );
+    let reorder = Request::post("/api/g/100000000000000001/playlists/1/move")
+        .header(header::COOKIE, &cookie)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"item":1,"before":null}"#))
+        .unwrap();
+    let r = router(st.clone()).oneshot(reorder).await.unwrap();
+    assert_eq!(
+        r.status(),
+        StatusCode::FORBIDDEN,
+        "playlist reorder without CSRF"
+    );
+    // Playlist rows are addressed by item id; the old position shape is refused outright
+    // rather than read as a position that could point at another song.
+    for (path, body) in [
+        ("move", r#"{"from":0,"to":1}"#),
+        ("remove", r#"{"index":0}"#),
+    ] {
+        let old = Request::post(format!("/api/g/100000000000000001/playlists/1/{path}"))
+            .header(header::COOKIE, &cookie)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body))
+            .unwrap();
+        let r = router(st.clone()).oneshot(old).await.unwrap();
+        assert_eq!(
+            r.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "playlist {path} by position"
+        );
+    }
 }
 
 fn set_cookies(response: &axum::response::Response) -> Vec<String> {
