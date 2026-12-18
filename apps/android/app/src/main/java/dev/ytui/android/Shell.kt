@@ -233,6 +233,8 @@ internal fun PlayerDock(vm: YtuiViewModel) {
     val last = remember { arrayOf(live) }
     if (live.media != null) last[0] = live
     val motion = LocalMotion.current
+    // Music parked for a video: a card behind this one (see ParkedSessions).
+    ParkedDeck(vm, attached = live.media != null)
     androidx.compose.animation.AnimatedVisibility(
         live.media != null,
         // The card runs its own rise (see `appear`).
