@@ -1260,6 +1260,8 @@ internal class YtuiViewModel(
         continueContext: String? = null,
         playContext: JSONObject? = null,
         recovery: JSONObject? = null,
+        /** A parked session to resume where it stopped (see [ParkedSessions]). */
+        parked: JSONObject? = null,
     ) {
         val quality =
             recovery?.optString("quality", "1080")
@@ -1328,6 +1330,15 @@ internal class YtuiViewModel(
         val network = NetworkSettings.revision.get()
         val prepareSurface = !download && !preview && !audio
         val restoreOpen = playerOpen.value && (player.value.preparing?.restoreOpen ?: true)
+        // Before the video surface replaces the published state: which music to park, if any.
+        val park =
+            if (download || preview) null
+            else
+                ParkedSessions.plan(
+                    player.value,
+                    parked,
+                    video = !audio && recovery == null && !queued && continueContext == null,
+                )
         if (!download) playbackJob?.cancel()
         if (!download) PlaybackCache.pauseBytes()
         if (prepareSurface) prepareVideoSurface(media, timing, restoreOpen)
@@ -1410,6 +1421,11 @@ internal class YtuiViewModel(
                                     "start_position_ms",
                                     (recovery.optDouble("position") * 1000).toLong(),
                                 )
+                            if (parked != null && !media.live)
+                                put(
+                                    "start_position_ms",
+                                    (parked.optDouble("position", 0.0) * 1000).toLong(),
+                                )
                             put("auto_resume", autoResume)
                             put("queued", queued)
                             put("context_id", continueContext ?: context?.optString("context_id"))
@@ -1420,6 +1436,7 @@ internal class YtuiViewModel(
                                 put("context_skip", true)
                             }
                         }
+                if (park != null) ParkedSessions.apply(this@YtuiViewModel, park)
                 /* request retains the cache-only source marker when saved offline. */
                 effect(if (download) "download" else "play", "request" to request)
                 if (prepareSurface) {

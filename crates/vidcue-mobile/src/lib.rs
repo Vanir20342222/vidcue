@@ -18,6 +18,7 @@ pub mod equalizer;
 mod indexed_playback;
 mod lyrics;
 mod movies;
+mod parked;
 mod resolution;
 mod resolve_budget;
 mod social_ops;
@@ -43,6 +44,8 @@ pub struct MobileState {
     pub follows: Vec<sync_stores::Follow>,
     pub filters: Vec<vidcue_sync::filters::Filter>,
     pub sync_meta: sync_stores::SyncMeta,
+    /// Music set aside while a video plays (see `parked`).
+    pub parked: Option<parked::ParkedSession>,
 }
 struct PlaybackContext {
     id: String,
@@ -273,6 +276,7 @@ impl Engine {
     async fn dispatch(&self, r: &Value) -> Result<Value> {
         let op = r["op"].as_str().context("Missing operation")?;
         match op {
+            op if parked::handles(op) => parked::request(self, r),
             "settings" => Ok(serde_json::to_value(
                 self.config
                     .lock()
@@ -1230,7 +1234,9 @@ impl Engine {
                     .playback_context
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if radio && let Some(context) = active.as_ref().filter(|c| c.id == id && c.prepared)
+                // A complete list is kept as it is; a parked offline session is restored prepared.
+                if (radio || offline)
+                    && let Some(context) = active.as_ref().filter(|c| c.id == id && c.prepared)
                 {
                     return Ok(json!({"prepared":true,"count":context.items.len()}));
                 }
