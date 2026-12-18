@@ -201,6 +201,90 @@ async fn ytdlp_first_uses_cookies_and_skips_the_native_extractor() {
     assert_eq!(&args[..2], ["--cookies", cookies.to_str().unwrap()]);
 }
 
+/// 2026-12-18: every native URL passed the probe but got 403 in ffmpeg, and each retry asked
+/// the native extractor again. A retry now goes to the other extractor.
+#[tokio::test]
+async fn a_url_refused_in_playback_is_replaced_by_the_other_extractor() {
+    let (base, _seen) = test_http::serve(|_| (206, b"x".to_vec())).await;
+    let dir = tempfile::tempdir().unwrap();
+    let later = unix_now() + 6 * 3600;
+    let native = Scripted::new(vec![Ok(info(&format!("{base}/native?expire={later}")))]);
+    let external = info(&format!("{base}/external?expire={later}"));
+    let resolver = resolver(native.clone(), fake_ytdlp(dir.path(), Some(&external), ""));
+    let first = resolver.resolve(ID, false, false).await.unwrap();
+    assert!(first.url.contains("/native"));
+    assert!(
+        !dir.path().join("args.txt").exists(),
+        "yt-dlp not asked yet"
+    );
+
+    // The player reports the URL failed (fresh): yt-dlp serves the retry, native is not asked.
+    let retry = resolver.resolve(ID, false, true).await.unwrap();
+    assert!(retry.url.contains("/external"), "{}", retry.url);
+    assert_eq!(native.calls.load(Ordering::SeqCst), 1);
+
+    // If yt-dlp's URL fails too, the next retry goes back to native.
+    let again = resolver.resolve(ID, false, true).await.unwrap();
+    assert!(again.url.contains("/native"), "{}", again.url);
+    assert_eq!(native.calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn the_takeover_extractor_falls_back_on_any_error() {
+    let (base, _seen) = test_http::serve(|_| (206, b"x".to_vec())).await;
+    let dir = tempfile::tempdir().unwrap();
+    // yt-dlp first; its URL fails in playback, then native fails with an ineligible error.
+    let native = Scripted::new(vec![Err("Private video. Sign in".into())]);
+    let external = info(&format!("{base}/external"));
+    let resolver = resolver(native.clone(), fake_ytdlp(dir.path(), Some(&external), ""))
+        .with_youtube(None, true);
+    resolver.resolve(ID, false, false).await.unwrap();
+    let retry = resolver.resolve(ID, false, true).await.unwrap();
+    assert!(retry.url.contains("/external"));
+    assert_eq!(
+        native.calls.load(Ordering::SeqCst),
+        1,
+        "native was tried first"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn repeated_playback_failures_demote_an_extractor_for_half_an_hour() {
+    let dir = tempfile::tempdir().unwrap();
+    let native = Scripted::new(vec![Err("unused".into())]);
+    let resolver = resolver(native, fake_ytdlp(dir.path(), None, "unused"));
+    for song in ["a", "b", "c"] {
+        resolver.served(song.into(), Via::Native);
+    }
+    assert_eq!(resolver.first_for("x", false), Via::Native);
+    assert_eq!(resolver.first_for("a", true), Via::External);
+    assert_eq!(resolver.first_for("b", true), Via::External);
+    // Two strikes: other songs still start with native.
+    assert_eq!(resolver.first_for("x", false), Via::Native);
+    assert_eq!(resolver.first_for("c", true), Via::External);
+    // Third strike within ten minutes: yt-dlp goes first for every song.
+    assert_eq!(resolver.first_for("x", false), Via::External);
+    assert_eq!(resolver.first_for("y", false), Via::External);
+    tokio::time::advance(DEMOTED_FOR - Duration::from_secs(1)).await;
+    assert_eq!(resolver.first_for("x", false), Via::External);
+    tokio::time::advance(Duration::from_secs(2)).await;
+    assert_eq!(
+        resolver.first_for("x", false),
+        Via::Native,
+        "promoted again"
+    );
+
+    // Strikes further apart than the window do not add up.
+    for song in ["d", "e", "f"] {
+        resolver.served(song.into(), Via::Native);
+    }
+    resolver.first_for("d", true);
+    resolver.first_for("e", true);
+    tokio::time::advance(STRIKE_WINDOW).await;
+    resolver.first_for("f", true);
+    assert_eq!(resolver.first_for("x", false), Via::Native);
+}
+
 #[tokio::test]
 async fn rate_limits_never_fall_back() {
     let dir = tempfile::tempdir().unwrap();

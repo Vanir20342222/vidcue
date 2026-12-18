@@ -382,6 +382,84 @@ async fn unresolvable_items_are_skipped_and_rate_limits_halt() {
     );
 }
 
+/// 2026-12-18: YouTube refused every stream and the player skipped through 65 songs in five
+/// minutes. After MAX_FAILED_IN_ROW items in a row it stops and keeps the queue.
+#[tokio::test(start_paused = true)]
+async fn the_player_stops_after_several_songs_in_a_row_cannot_play() {
+    let mut h = Harness::new(0, None).await;
+    let refused = || VecDeque::from([LoadError::Failed("no playable version was found".into())]);
+    h.sources.failures.lock().unwrap().extend([
+        (vid("a"), refused()),
+        (vid("b"), refused()),
+        (vid("c"), refused()),
+    ]);
+    let player = h.players.get(GUILD);
+    player.join(VOICE).await.unwrap();
+    player
+        .enqueue(
+            songs(&["a", "b", "c", "d", "e"], ALICE),
+            Position::End,
+            false,
+        )
+        .await
+        .unwrap();
+    let status = wait_for(&player, |s| !s.loading && s.upcoming == 1).await;
+    assert_eq!(status.playing, None);
+    assert!(h.plays().is_empty());
+    assert_eq!(
+        player.queue_page(0).await.unwrap().now.unwrap().title,
+        "Song d"
+    );
+    let said = h.announcements();
+    assert!(
+        said.last().unwrap().contains("Playback stopped"),
+        "{said:?}"
+    );
+    // d was never asked for: nothing more is fetched until a user resumes.
+    assert!(
+        !h.sources
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(id, _)| *id == vid("d")),
+        "d not loaded"
+    );
+    assert_eq!(player.op(Op::Resume).await.unwrap(), "Resumed.");
+    playing(&player, "Song d").await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_song_that_plays_resets_the_failures_in_a_row() {
+    let mut h = Harness::new(0, None).await;
+    let refused = || VecDeque::from([LoadError::Failed("video unavailable".into())]);
+    h.sources.failures.lock().unwrap().extend([
+        (vid("a"), refused()),
+        (vid("b"), refused()),
+        (vid("d"), refused()),
+    ]);
+    let player = h.players.get(GUILD);
+    player.join(VOICE).await.unwrap();
+    player
+        .enqueue(
+            songs(&["a", "b", "c", "d", "e"], ALICE),
+            Position::End,
+            false,
+        )
+        .await
+        .unwrap();
+    playing(&player, "Song c").await;
+    h.finish();
+    // d fails once more (third failure overall, but not in a row): e plays.
+    playing(&player, "Song e").await;
+    assert!(
+        !h.announcements()
+            .iter()
+            .any(|t| t.contains("Playback stopped")),
+        "not stopped"
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn autoplay_continues_with_new_radio_songs() {
     let h = Harness::new(0, None).await;

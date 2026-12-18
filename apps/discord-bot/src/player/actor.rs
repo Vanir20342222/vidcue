@@ -113,6 +113,8 @@ pub(super) struct Actor<B: AudioBackend> {
     retries: u32,
     /// The current item already switched to another upload after its stream kept failing.
     switched: bool,
+    /// Items in a row that could not play; see [`MAX_FAILED_IN_ROW`].
+    failed_in_row: u32,
     pending_pause: bool,
     voters: HashSet<u64>,
     votes_needed: usize,
@@ -172,6 +174,7 @@ impl<B: AudioBackend> Actor<B> {
             resume_at: Duration::ZERO,
             retries: 0,
             switched: false,
+            failed_in_row: 0,
             pending_pause: false,
             voters: HashSet::new(),
             votes_needed: 0,
@@ -727,7 +730,7 @@ impl<B: AudioBackend> Actor<B> {
                 self.stop_track().await;
                 // Never looped back: an item that cannot play would be retried forever.
                 self.queue.drop_current();
-                self.next_item(false).await;
+                self.after_failed_item().await;
             }
         }
     }
@@ -1491,6 +1494,9 @@ impl<B: AudioBackend> Actor<B> {
             return;
         };
         let listened = Some(listened_ms(at, current.duration));
+        if !premature || at >= PLAYED_ENOUGH {
+            self.failed_in_row = 0;
+        }
         if !premature {
             self.record_finished(&entry, false, listened);
             self.next_item(true).await;
@@ -1523,9 +1529,34 @@ impl<B: AudioBackend> Actor<B> {
             self.record_finished(&entry, true, listened);
             // Never looped back: an item that keeps failing would be retried forever.
             self.queue.drop_current();
-            self.next_item(false).await;
+            self.after_failed_item().await;
             self.persist();
         }
+    }
+
+    /// After an item was skipped because it could not play: the next item, unless
+    /// [`MAX_FAILED_IN_ROW`] items in a row failed. Then the next item becomes current without
+    /// loading and the player waits for `/resume`, keeping the rest of the queue.
+    async fn after_failed_item(&mut self) {
+        self.failed_in_row += 1;
+        if self.failed_in_row < MAX_FAILED_IN_ROW || self.queue.upcoming.is_empty() {
+            self.next_item(false).await;
+            return;
+        }
+        self.failed_in_row = 0;
+        tracing::error!(
+            guild = %self.guild,
+            "{MAX_FAILED_IN_ROW} items in a row could not play; playback stopped"
+        );
+        self.current = None;
+        self.queue.advance(false);
+        self.begin_item();
+        self.halt();
+        self.announce(format!(
+            "Playback stopped: {MAX_FAILED_IN_ROW} songs in a row could not be streamed \
+             (YouTube may be refusing the bot). The rest of the queue is kept; \
+             try /resume in a few minutes."
+        ));
     }
 
     /// After a 4014/4022 close, waits up to the policy's grace for the gateway's voice state:

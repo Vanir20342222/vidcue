@@ -3,6 +3,9 @@
 //! limitations. Rate limits never fall back. Resolved URLs live in memory only, for
 //! `min(expire - 30 s, 300 s)`.
 //!
+//! A URL that fails in playback is replaced by the other extractor's, and an extractor whose
+//! URLs keep failing goes second for a while (see [`STRIKES`]).
+//!
 //! `fallback_eligible`, `rate_limited`, the yt-dlp argv and JSON parsing, the TTL rule and
 //! Node detection mirror `vidcue-services` (`native.rs`, `failure.rs`, `playback_extract.rs`,
 //! `playback_cache.rs`, `native_runtime.rs`); the bot does not depend on that crate.
@@ -35,6 +38,15 @@ const EXTRACT_GAP: Duration = Duration::from_millis(1500);
 /// Bytes the probe requests; a one-byte range can pass while real reads get 403.
 const PROBE_RANGE: &str = "bytes=0-16383";
 const MAX_TTL: Duration = Duration::from_secs(300);
+/// A `fresh` re-resolve means the previous URL failed in playback (403, expiry). This many
+/// within [`STRIKE_WINDOW`] for URLs from one extractor demote it for [`DEMOTED_FOR`]: the other
+/// extractor goes first. YouTube sometimes refuses every stream from one extractor while the
+/// one-byte-range probe still passes (2026-12-18: every native URL got 403 in ffmpeg).
+const STRIKES: usize = 3;
+const STRIKE_WINDOW: Duration = Duration::from_secs(600);
+const DEMOTED_FOR: Duration = Duration::from_secs(1800);
+/// Bound on remembered "which extractor served this song" entries.
+const SERVED_CAP: usize = 4096;
 const FORWARDED_HEADERS: [&str; 5] = [
     "user-agent",
     "referer",
@@ -52,6 +64,40 @@ pub struct Stream {
     pub opus: bool,
     pub live: bool,
     pub duration: Option<Duration>,
+}
+
+/// Which extractor produced a stream URL.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Via {
+    /// yt-dlp-rs in-process.
+    Native,
+    /// The external `yt-dlp` binary (PO tokens, account cookies).
+    External,
+}
+
+impl Via {
+    pub fn other(self) -> Self {
+        match self {
+            Self::Native => Self::External,
+            Self::External => Self::Native,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Native => "native extractor",
+            Self::External => "yt-dlp",
+        }
+    }
+}
+
+/// Per-extractor playback health: who served each song, recent playback failures, and which
+/// extractor is demoted until when.
+#[derive(Default)]
+struct ExtractorHealth {
+    served: HashMap<String, Via>,
+    strikes: HashMap<Via, Vec<Instant>>,
+    demoted: Option<(Via, Instant)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -373,6 +419,7 @@ pub struct Resolver {
     /// External yt-dlp (PO tokens, cookies) first, the native extractor as fallback.
     external_first: bool,
     last_extract: tokio::sync::Mutex<Option<Instant>>,
+    health: Mutex<ExtractorHealth>,
 }
 
 impl Resolver {
@@ -399,6 +446,7 @@ impl Resolver {
             cookies: None,
             external_first: false,
             last_extract: tokio::sync::Mutex::new(None),
+            health: Mutex::new(ExtractorHealth::default()),
         })
     }
 
@@ -468,54 +516,114 @@ impl Resolver {
             .map_err(|_| ResolveError::Failed("resolver closed".into()))?;
         let url = format!("https://www.youtube.com/watch?v={video_id}");
         let node = self.node().await;
-        if self.external_first {
-            self.pace().await;
-            let stream = match self.external(&url, node.as_deref()).await {
-                Ok(stream) => stream,
-                Err(message) if rate_limited(&message) => return Err(ResolveError::RateLimited),
-                Err(message) => {
-                    tracing::info!(
-                        video_id,
-                        "yt-dlp failed, trying the native extractor: {}",
-                        sanitize(&message)
-                    );
-                    self.pace().await;
-                    self.native(&url, music, node.clone())
-                        .await
-                        .map_err(|native| {
-                            if rate_limited(&native) {
-                                ResolveError::RateLimited
-                            } else {
-                                ResolveError::Failed(sanitize(&message))
-                            }
-                        })?
-                }
-            };
-            self.remember(key, &stream);
-            return Ok(stream);
-        }
+        let configured = self.configured();
+        let first = self.first_for(&key, fresh);
         self.pace().await;
-        let stream = match self.native(&url, music, node.clone()).await {
-            Ok(stream) => stream,
+        let (stream, via) = match self.extract(first, &url, music, node.clone()).await {
+            Ok(stream) => (stream, first),
             Err(message) if rate_limited(&message) => return Err(ResolveError::RateLimited),
-            Err(message) if fallback_eligible(&message) => {
+            // The configured native-first order keeps vidcue's rule: only extractor
+            // limitations fall back. yt-dlp, or native taking over for it, always falls back.
+            Err(message)
+                if first == Via::External || first != configured || fallback_eligible(&message) =>
+            {
+                let second = first.other();
                 tracing::info!(
                     video_id,
-                    "native extractor fell back: {}",
+                    "{} failed, trying the {}: {}",
+                    first.name(),
+                    second.name(),
                     sanitize(&message)
                 );
-                match self.external(&url, node.as_deref()).await {
-                    Ok(stream) => stream,
-                    Err(message) if rate_limited(&message) => {
-                        return Err(ResolveError::RateLimited);
+                self.pace().await;
+                match self.extract(second, &url, music, node).await {
+                    Ok(stream) => (stream, second),
+                    Err(other) if rate_limited(&other) => return Err(ResolveError::RateLimited),
+                    // yt-dlp's diagnostic is the more useful one.
+                    Err(other) => {
+                        let reason = if first == Via::External {
+                            message
+                        } else {
+                            other
+                        };
+                        return Err(ResolveError::Failed(sanitize(&reason)));
                     }
-                    Err(message) => return Err(ResolveError::Failed(sanitize(&message))),
                 }
             }
             Err(message) => return Err(ResolveError::Failed(sanitize(&message))),
         };
+        tracing::info!(video_id, via = via.name(), "stream resolved");
+        self.served(key.clone(), via);
         self.remember(key, &stream);
         Ok(stream)
+    }
+
+    fn configured(&self) -> Via {
+        if self.external_first {
+            Via::External
+        } else {
+            Via::Native
+        }
+    }
+
+    /// The extractor to try first. A `fresh` call for a song means its last URL failed in
+    /// playback: that counts against the extractor that served it, and the other one goes
+    /// first for this song. Repeated failures demote an extractor for every song.
+    fn first_for(&self, key: &str, fresh: bool) -> Via {
+        let configured = self.configured();
+        let now = Instant::now();
+        let mut health = self.health.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((via, until)) = health.demoted
+            && until <= now
+        {
+            health.demoted = None;
+            tracing::info!("the {} goes first again", via.name());
+        }
+        let mut first = match health.demoted {
+            Some((via, _)) if via == configured => configured.other(),
+            _ => configured,
+        };
+        if fresh && let Some(failed) = health.served.get(key).copied() {
+            let strikes = health.strikes.entry(failed).or_default();
+            strikes.retain(|at| now.duration_since(*at) < STRIKE_WINDOW);
+            strikes.push(now);
+            let demote = strikes.len() >= STRIKES;
+            if demote {
+                strikes.clear();
+                if health.demoted.map(|(via, _)| via) != Some(failed) {
+                    tracing::warn!(
+                        "streams from the {} keep failing in playback; the {} goes first for {} min",
+                        failed.name(),
+                        failed.other().name(),
+                        DEMOTED_FOR.as_secs() / 60
+                    );
+                }
+                health.demoted = Some((failed, now + DEMOTED_FOR));
+            }
+            first = failed.other();
+        }
+        first
+    }
+
+    fn served(&self, key: String, via: Via) {
+        let mut health = self.health.lock().unwrap_or_else(|e| e.into_inner());
+        if health.served.len() >= SERVED_CAP && !health.served.contains_key(&key) {
+            health.served.clear();
+        }
+        health.served.insert(key, via);
+    }
+
+    async fn extract(
+        &self,
+        via: Via,
+        url: &str,
+        music: bool,
+        node: Option<PathBuf>,
+    ) -> Result<Stream, String> {
+        match via {
+            Via::Native => self.native(url, music, node).await,
+            Via::External => self.external(url, node.as_deref()).await,
+        }
     }
 
     /// The audio stream of a SoundCloud or Bandcamp page, through external yt-dlp.
