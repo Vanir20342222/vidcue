@@ -28,6 +28,8 @@ const ICONS = {
   playlistsSolid: { s: "M3 6h12M3 11h12M3 16h6M16.5 18V6.5L21 8", w: 2.6, f: "M17.25 18a3.25 3.25 0 1 1-6.5 0 3.25 3.25 0 1 1 6.5 0z" },
   stats: { s: "M5.5 10h2A1.5 1.5 0 0 1 9 11.5v7A1.5 1.5 0 0 1 7.5 20h-2A1.5 1.5 0 0 1 4 18.5v-7A1.5 1.5 0 0 1 5.5 10zM11 4h2a1.5 1.5 0 0 1 1.5 1.5v13A1.5 1.5 0 0 1 13 20h-2a1.5 1.5 0 0 1-1.5-1.5v-13A1.5 1.5 0 0 1 11 4zM16.5 13h2a1.5 1.5 0 0 1 1.5 1.5v4a1.5 1.5 0 0 1-1.5 1.5h-2a1.5 1.5 0 0 1-1.5-1.5v-4a1.5 1.5 0 0 1 1.5-1.5z" },
   statsSolid: { f: "M5.5 10h2A1.5 1.5 0 0 1 9 11.5v7A1.5 1.5 0 0 1 7.5 20h-2A1.5 1.5 0 0 1 4 18.5v-7A1.5 1.5 0 0 1 5.5 10zM11 4h2a1.5 1.5 0 0 1 1.5 1.5v13A1.5 1.5 0 0 1 13 20h-2a1.5 1.5 0 0 1-1.5-1.5v-13A1.5 1.5 0 0 1 11 4zM16.5 13h2a1.5 1.5 0 0 1 1.5 1.5v4a1.5 1.5 0 0 1-1.5 1.5h-2a1.5 1.5 0 0 1-1.5-1.5v-4a1.5 1.5 0 0 1 1.5-1.5z" },
+  people: { s: "M12 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM5 20v-1a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v1M18 5.5a3 3 0 0 1 0 5M21.5 18.5v-.5a4 4 0 0 0-2.5-3.7M6 5.5a3 3 0 0 0 0 5M2.5 18.5v-.5A4 4 0 0 1 5 14.3" },
+  table: { s: "M4 6h16M4 12h16M4 18h16" },
   settings: { s: "M4 7h9M18 7h2M4 17h2M11 17h9M17 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0zM11 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0z" },
   settingsSolid: { s: "M4 7h9M18 7h2M4 17h2M11 17h9", w: 2.6, f: "M18 7a3 3 0 1 1-6 0 3 3 0 1 1 6 0zM12 17a3 3 0 1 1-6 0 3 3 0 1 1 6 0z" },
   note: { s: "M9 17.5V5.5l11-2v12M9 17.5a2.75 2.75 0 1 1-5.5 0 2.75 2.75 0 1 1 5.5 0zM20 15.5a2.75 2.75 0 1 1-5.5 0 2.75 2.75 0 1 1 5.5 0z" },
@@ -1135,6 +1137,7 @@ function skeleton(kind = "rows", n = 6) {
     cards,
     playlist: () => [h("i.sk.sk-hero"), rows()],
     form: () => [line(".head"), h("div.sk-blocks", {}, Array.from({ length: 4 }, () => h("i.sk.sk-block")))],
+    stats: () => [h("i.sk.sk-hero.st-sk-hero"), h("i.sk.sk-block.st-sk-chart"), h("div.sk-blocks", {}, rows(), rows())],
   }[kind]();
   return kind === "cards" ? parts : h("div.skel.skel-" + kind, { role: "status", "aria-label": "Loading" }, parts);
 }
@@ -1397,6 +1400,7 @@ function uploadOne(f, progress) {
 
 const RANGES = [["30d", "30 days"], ["90d", "90 days"], ["365d", "Year"], ["all", "All time"]];
 const SOURCE_NAMES = { youtube: "YouTube", ytmusic: "YouTube Music", local: "Library", spotify: "Spotify", apple: "Apple Music", deezer: "Deezer", tidal: "Tidal", soundcloud: "SoundCloud", url: "Links", radio: "Radio" };
+const SOURCE_ICONS = { local: "library", url: "link", radio: "live" };
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 let statsRange = "30d", statsMetric = "time";
 try { statsRange = localStorage.getItem("statsRange") || statsRange; statsMetric = localStorage.getItem("statsMetric") || statsMetric; } catch { /* storage blocked */ }
@@ -1415,16 +1419,24 @@ function bucketLabel(ms, bucket, long) {
   const day = d.toLocaleDateString(undefined, { day: "numeric", month: "short", ...(long ? { year: "numeric" } : {}) });
   return bucket === "week" && long ? `Week of ${day}` : day;
 }
-// "12% more than the 30 days before" style change, or null without a comparable period.
+const dayName = (ms) => new Date(ms).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+// A small pill with the change against the period before, or null without one.
 function change(now, before) {
   if (before == null || !before) return null;
   const pct = Math.round(((now - before) / before) * 100);
-  if (pct === 0) return h("span.delta", { text: "Same as before" });
-  return h("span.delta", { text: `${pct > 0 ? "▲" : "▼"} ${Math.abs(pct)}%`, title: "Compared with the period before" });
+  const title = "Compared with the period before";
+  if (pct === 0) return h("span.st-delta", { title, text: "±0%" });
+  return h("span.st-delta" + (pct > 0 ? ".up" : ".down"), { title, "aria-label": `${pct > 0 ? "Up" : "Down"} ${Math.abs(pct)}%` },
+    icon(pct > 0 ? "chevronUp" : "chevronDown"), h("span", { text: `${Math.abs(pct)}%` }));
+}
+// Widths and heights go through CSSOM: the CSP has no 'unsafe-inline', so style attributes are dropped.
+function sized(el, props) {
+  for (const [k, v] of Object.entries(props)) el.style.setProperty(k, v);
+  return el;
 }
 
 function viewStats(main) {
-  const body = h("div.stats");
+  const body = h("div.stats", {}, skeleton("stats"));
   const tabs = h("div.tabs", { role: "tablist", "aria-label": "Period" }, ...RANGES.map(([k, label]) =>
     h("button.tab" + (statsRange === k ? ".active" : ""), { type: "button", role: "tab", "aria-selected": String(statsRange === k), on: { click: () => {
       statsRange = k;
@@ -1432,11 +1444,12 @@ function viewStats(main) {
       tabs.querySelectorAll(".tab").forEach((t, i) => { const on = RANGES[i][0] === k; t.classList.toggle("active", on); t.setAttribute("aria-selected", String(on)); });
       load();
     } } }, label)));
-  main.append(h("div.section-head", {}, h("h2", { text: "Stats" })), tabs, body);
+  main.append(h("div.page-head", {}, h("h1", { text: "Stats" })), h("div.chips-row", {}, tabs), body);
   let seq = 0;
   const load = async () => {
     const mine = ++seq;
     body.classList.add("loading");
+    body.setAttribute("aria-busy", "true");
     try {
       const r = await api(`/api/g/${S.guild}/stats?range=${statsRange}&tz=${-new Date().getTimezoneOffset()}`);
       if (mine !== seq || !body.isConnected) return;
@@ -1444,7 +1457,7 @@ function viewStats(main) {
     } catch (e) {
       if (mine === seq) fill(body, h("div.empty-note", { text: e.message }));
     }
-    body.classList.remove("loading");
+    if (mine === seq) { body.classList.remove("loading"); body.removeAttribute("aria-busy"); }
   };
   load();
 }
@@ -1452,62 +1465,76 @@ function viewStats(main) {
 function renderStats(body, r) {
   const t = r.totals, p = r.previous;
   if (!t.plays) {
-    return fill(body, h("div.empty-note", {}, icon("stats"), h("span", { text: "Nothing played in this period. Songs appear here once they finish or are skipped." })));
+    return fill(body, h("div.empty-state.st-empty", {}, h("span.empty-icon", {}, icon("stats")), h("h3", { text: "Nothing played yet" })));
   }
-  const skipRate = t.plays ? Math.round((100 * t.skipped) / t.plays) : 0;
-  const tile = (value, label, delta) => h("div.stat", {}, h("div.stat-v", { text: value }), h("div.stat-l", {}, h("span", { text: label }), delta));
+  // Artwork for an artist: the cover of their best-placed song, if it made the list.
+  const artFor = (name) => (r.top_songs.find((s) => s.artist === name && s.artwork) || {}).artwork;
+  const lead = r.top_songs.find((s) => s.artwork);
+  const skipRate = Math.round((100 * t.skipped) / t.plays);
+  const tile = (ic, value, label, delta) => h("div.st-tile", {},
+    h("span.st-tile-i", {}, icon(ic)),
+    h("div.st-tile-v", { text: value }),
+    h("div.st-tile-l", {}, h("span", { text: label }), delta));
   const since = r.listened_since_ms;
-  const partial = since == null ? "Listening time is recorded for songs played from this version on."
-    : since > r.from_ms ? `Listening time counts songs played since ${new Date(since).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" })}.` : null;
+  const partial = since == null ? "Listening time starts with this version"
+    : since > r.from_ms ? `Listening time since ${dayName(since)}` : null;
+  const hero = h("section.st-hero", {},
+    lead && h("div.pl-band", { "aria-hidden": "true" }, art(lead.artwork, "pl-band-art")),
+    h("div.st-big", {},
+      h("div.st-hours", { text: hours(t.listened_ms), "aria-label": `${hours(t.listened_ms)} listened` }),
+      h("div.st-sub", {}, icon("headset"), h("span", { text: "listened" }), change(t.listened_ms, p && p.listened_ms)),
+      partial && h("div.st-note", { text: partial })),
+    h("div.st-tiles", {},
+      tile("nowPlaying", num(t.plays), "plays", change(t.plays, p && p.plays)),
+      tile("library", num(t.unique_songs), "songs", change(t.unique_songs, p && p.unique_songs)),
+      tile("people", num(t.listeners), t.listeners === 1 ? "listener" : "listeners", change(t.listeners, p && p.listeners)),
+      tile("next", `${skipRate}%`, "skipped", null)));
   fill(body,
-    h("section.stats-hero", {},
-      h("div.hero-num", {},
-        h("div.big", { text: hours(t.listened_ms) }),
-        h("div.hero-sub", {}, h("span", { text: "listened" }), change(t.listened_ms, p && p.listened_ms))),
-      h("div.stat-row", {},
-        tile(num(t.plays), "songs played", change(t.plays, p && p.plays)),
-        tile(num(t.unique_songs), "different songs", change(t.unique_songs, p && p.unique_songs)),
-        tile(num(t.listeners), t.listeners === 1 ? "listener" : "listeners", change(t.listeners, p && p.listeners)),
-        tile(`${skipRate}%`, "skipped", null))),
+    hero,
     timelineChart(r),
-    partial && h("p.footnote", { text: partial }),
-    h("div.stats-grid", {},
-      h("section", {}, h("h3", { text: "Top songs" }), topSongs(r.top_songs)),
-      h("section", {}, h("h3", { text: "Top artists" }), barList(r.top_artists.map((a) => ({ name: a.name, plays: a.plays, ms: a.listened_ms }))))),
-    h("section", {}, h("h3", { text: "When the server listens" }), heatmap(r.heatmap)),
-    h("div.stats-grid", {},
-      h("section", {}, h("h3", { text: "Who added the music" }), barList(r.listeners.map((l) => ({ name: l.autoplay ? "Autoplay" : l.name, plays: l.plays, ms: l.listened_ms, muted: l.autoplay })))),
-      h("section", {}, h("h3", { text: "Where it came from" }), barList(r.sources.map((s) => ({ name: SOURCE_NAMES[s.name] || s.name, plays: s.plays, ms: s.listened_ms }))))),
+    h("div.st-grid", {},
+      h("section.st-songs", {}, h("div.section-head", {}, h("h2", { text: "Top songs" })), topSongs(r.top_songs)),
+      h("section", {}, h("div.section-head", {}, h("h2", { text: "Top artists" })),
+        barList(r.top_artists.map((a) => ({ name: a.name, plays: a.plays, ms: a.listened_ms, lead: artFor(a.name) ? art(artFor(a.name), "st-ava") : genTile(a.name, "st-ava") }))))),
+    heatmap(r.heatmap),
+    h("div.st-grid.even", {},
+      h("section", {}, h("div.section-head", {}, h("h2", { text: "Added by" })),
+        barList(r.listeners.map((l) => ({ name: l.autoplay ? "Autoplay" : l.name, plays: l.plays, ms: l.listened_ms, muted: l.autoplay,
+          lead: l.autoplay ? h("span.st-ava.ic", {}, icon("infinity")) : genTile(l.name, "st-ava") })))),
+      h("section", {}, h("div.section-head", {}, h("h2", { text: "Sources" })),
+        barList(r.sources.map((s) => ({ name: SOURCE_NAMES[s.name] || s.name, plays: s.plays, ms: s.listened_ms,
+          lead: h("span.st-ava.ic", {}, icon(SOURCE_ICONS[s.name] || "note")) }))))),
   );
 }
 
-// Bars per day/week/month with a recessive grid, a hover tooltip and a table view.
+// Bars per day/week/month on a card: a recessive grid, a hover tooltip and a table view.
 function timelineChart(r) {
   const pts = r.timeline.map(([start, plays, ms]) => ({ start, plays, ms }));
-  const wrap = h("section.timeline");
+  const wrap = h("section.st-card.st-timeline");
+  let asTable = false;
   const draw = () => {
     const metric = statsMetric;
     const val = (q) => (metric === "time" ? q.ms / 3600000 : q.plays);
     const show = (q) => (metric === "time" ? hours(q.ms) : `${num(q.plays)} ${q.plays === 1 ? "song" : "songs"}`);
     const max = Math.max(...pts.map(val), 0);
     const step = niceStep(max / 3);
-    const top = Math.max(step * 3, step);
-    const toggle = h("div.seg", { role: "group", "aria-label": "Measure" }, ...[["time", "Hours"], ["plays", "Songs"]].map(([k, label]) =>
-      h("button" + (metric === k ? ".on" : ""), { type: "button", "aria-pressed": String(metric === k), on: { click: () => {
+    const top = step * 3;
+    const toggle = h("div.tabs.sm", { role: "group", "aria-label": "Measure" }, ...[["time", "Hours"], ["plays", "Songs"]].map(([k, label]) =>
+      h("button.tab" + (metric === k ? ".active" : ""), { type: "button", "aria-pressed": String(metric === k), on: { click: () => {
         statsMetric = k;
         try { localStorage.setItem("statsMetric", k); } catch { /* storage blocked */ }
         draw();
       } } }, label)));
-    const tableBtn = h("button.link-btn", { type: "button", "aria-expanded": "false", text: "Table" });
-    const grid = h("div.grid-lines", { "aria-hidden": "true" }, ...[3, 2, 1, 0].map((i) =>
+    const tableBtn = iconBtn(asTable ? "stats" : "table", asTable ? "Show chart" : "Show table", () => { asTable = !asTable; draw(); }, { pressed: asTable });
+    const grid = h("div.st-gridlines", { "aria-hidden": "true" }, ...[3, 2, 1, 0].map((i) =>
       h("div", {}, h("span", { text: metric === "time" ? `${fmtNum(step * i)} h` : fmtNum(step * i) }))));
-    const tip = h("div.tip", { role: "status" });
-    const bars = h("div.bars", { style: `grid-template-columns: repeat(${pts.length}, minmax(0, 1fr)); gap: ${pts.length > 60 ? 1 : 2}px` },
-      ...pts.map((q) => {
-        const pct = top ? (100 * val(q)) / top : 0;
-        return h("div.col", { tabindex: "0", "aria-label": `${bucketLabel(q.start, r.bucket, true)}: ${show(q)}`, "data-tip": "" },
-          h("div.bar" + (pct > 0 ? "" : ".zero"), { style: `height: ${pct > 0 ? Math.max(pct, 1.5) : 0}%` }));
-      }));
+    const tip = h("div.st-tip", { role: "status" });
+    const bars = sized(h("div.st-bars"), { "grid-template-columns": `repeat(${pts.length}, minmax(0, 1fr))`, gap: `${pts.length > 60 ? 1 : pts.length > 31 ? 2 : 4}px` });
+    bars.append(...pts.map((q) => {
+      const pct = top ? (100 * val(q)) / top : 0;
+      return h("div.col", { tabindex: "0", "aria-label": `${bucketLabel(q.start, r.bucket, true)}: ${show(q)}` },
+        sized(h("div.bar" + (pct > 0 ? "" : ".zero")), { height: `${pct > 0 ? Math.max(pct, 1.5) : 0}%` }));
+    }));
     const showTip = (col) => {
       const i = [...bars.children].indexOf(col);
       if (i < 0) return;
@@ -1517,8 +1544,8 @@ function timelineChart(r) {
       col.classList.add("hot");
       tip.classList.add("show");
       const box = bars.getBoundingClientRect(), c = col.getBoundingClientRect();
-      const x = c.left + c.width / 2 - box.left;
-      tip.style.left = `${Math.min(Math.max(x, 70), box.width - 70)}px`;
+      const x = c.left + c.width / 2 - box.left + bars.offsetLeft;
+      tip.style.left = `${Math.min(Math.max(x, 80), bars.offsetLeft + box.width - 80)}px`;
     };
     const hide = () => { tip.classList.remove("show"); bars.querySelectorAll(".col.hot").forEach((c) => c.classList.remove("hot")); };
     bars.addEventListener("pointermove", (e) => { const col = e.target.closest(".col"); if (col) showTip(col); });
@@ -1526,21 +1553,15 @@ function timelineChart(r) {
     bars.addEventListener("focusin", (e) => { const col = e.target.closest(".col"); if (col) showTip(col); });
     bars.addEventListener("focusout", hide);
     const mid = pts[Math.floor((pts.length - 1) / 2)];
-    const axis = h("div.x-axis", { "aria-hidden": "true" },
+    const axis = h("div.st-axis", { "aria-hidden": "true" },
       h("span", { text: bucketLabel(pts[0].start, r.bucket) }),
       pts.length > 2 && h("span", { text: bucketLabel(mid.start, r.bucket) }),
       pts.length > 1 && h("span", { text: bucketLabel(pts[pts.length - 1].start, r.bucket) }));
-    const table = h("div.table-wrap.hidden", {}, h("table", {},
+    const table = h("div.st-table", {}, h("table", {},
       h("thead", {}, h("tr", {}, h("th", { text: r.bucket === "month" ? "Month" : r.bucket === "week" ? "Week of" : "Day" }), h("th", { text: "Listened" }), h("th", { text: "Songs" }))),
       h("tbody", {}, ...pts.slice().reverse().map((q) => h("tr", {}, h("td", { text: bucketLabel(q.start, r.bucket, true) }), h("td", { text: hours(q.ms) }), h("td", { text: num(q.plays) }))))));
-    tableBtn.addEventListener("click", () => {
-      const open = table.classList.toggle("hidden") === false;
-      tableBtn.setAttribute("aria-expanded", String(open));
-      tableBtn.textContent = open ? "Chart" : "Table";
-      plot.classList.toggle("hidden", open);
-    });
-    const plot = h("div.plot", {}, grid, bars, tip);
-    fill(wrap, h("div.chart-head", {}, toggle, tableBtn), plot, h("div.x-wrap", {}, axis), table);
+    fill(wrap, h("div.st-card-head", {}, toggle, tableBtn),
+      asTable ? table : [h("div.st-plot", {}, grid, bars, tip), axis]);
   };
   draw();
   return wrap;
@@ -1555,43 +1576,51 @@ function niceStep(x) {
 }
 const fmtNum = (n) => (n < 10 && n % 1 ? n.toFixed(1) : num(n));
 
+// Ranked rows with artwork; a click queues the song for people who may add.
 function topSongs(songs) {
+  if (!songs.length) return h("div.empty-note", { text: "—" });
   const can = S.data.me.can_add;
-  return h("ol.list.ranked", {}, ...songs.map((s, i) => h("li.row.rank-row" + (can && s.ref ? ".clickable" : ""), { on: { click: (ev) => { if (can && s.ref && !ev.target.closest("button")) enqueue(s.ref); } } },
-    h("span.rank", { text: String(i + 1) }),
+  const list = h("ol.list.st-ranked");
+  sized(list, { "--rows": String(Math.ceil(songs.length / 2)) });
+  list.append(...songs.map((s, i) => h("li.row.st-rank-row" + (can && s.ref ? ".clickable" : ""), {
+    title: `${s.title}: ${num(s.plays)} ${s.plays === 1 ? "play" : "plays"}, ${hours(s.listened_ms)}`,
+    on: { click: (ev) => { if (can && s.ref && !ev.target.closest("button")) enqueue(s.ref); } } },
+    h("span.st-rank", { text: String(i + 1) }),
     art(s.artwork, "thumb"),
     h("div.t", {}, h("div.t1", { text: s.title }), h("div.t2", { text: s.artist || "" })),
-    h("div.count", {}, h("b", { text: num(s.plays) }), h("span", { text: s.plays === 1 ? "play" : "plays" })),
+    h("div.st-count", { text: num(s.plays) }),
   )));
+  return list;
 }
 
-// Name, a proportional bar and the figure; a share of the leader, not of the total.
+// Artwork or icon, the name, a proportional bar and the figure (a share of the leader).
 function barList(items) {
-  if (!items.length) return h("div.empty-note", { text: "Nothing yet." });
+  if (!items.length) return h("div.empty-note", { text: "—" });
   const max = Math.max(...items.map((x) => x.plays));
-  return h("ol.bar-list", {}, ...items.map((x) => h("li" + (x.muted ? ".muted" : ""), { title: `${x.name}: ${num(x.plays)} plays, ${hours(x.ms)}` },
-    h("div.bl-top", {}, h("span.bl-name", { text: x.name }), h("span.bl-val", { text: num(x.plays) })),
-    h("div.bl-track", {}, h("div", { style: `width: ${Math.max((100 * x.plays) / max, 1.5)}%` })))));
+  return h("ol.st-bars-list", {}, ...items.map((x) => h("li" + (x.muted ? ".muted" : ""), { title: `${x.name}: ${num(x.plays)} plays, ${hours(x.ms)}` },
+    x.lead,
+    h("div.st-bl", {},
+      h("div.st-bl-top", {}, h("span.st-bl-name", { text: x.name }), h("span.st-bl-val", { text: num(x.plays) })),
+      h("div.st-bl-track", {}, sized(h("div"), { width: `${Math.max((100 * x.plays) / max, 1.5)}%` }))))));
 }
 
-// Weekday × hour of plays, five steps of one hue (zero is its own empty step).
+// Weekday × hour of plays on a card, five white steps (zero is its own empty step).
 function heatmap(grid) {
   const max = Math.max(...grid.flat());
   const level = (v) => (v === 0 ? 0 : Math.min(5, 1 + Math.floor((4 * v) / Math.max(max, 1))));
-  const busiest = (() => {
-    let best = [0, 0, -1];
-    grid.forEach((row, d) => row.forEach((v, hr) => { if (v > best[2]) best = [d, hr, v]; }));
-    return best;
-  })();
+  let best = [0, 0, -1];
+  grid.forEach((row, d) => row.forEach((v, hr) => { if (v > best[2]) best = [d, hr, v]; }));
   const hourName = (hr) => new Date(2000, 0, 1, hr).toLocaleTimeString(undefined, { hour: "numeric" });
-  const table = h("div.heat", { role: "table", "aria-label": "Songs played by weekday and hour" },
-    h("div.heat-row.heat-hours", { role: "row", "aria-hidden": "true" }, h("span"), ...Array.from({ length: 24 }, (_, hr) => h("span", { text: hr % 6 === 0 ? hourName(hr) : "" }))),
-    ...grid.map((row, d) => h("div.heat-row", { role: "row" },
-      h("span.heat-day", { role: "rowheader", text: WEEKDAYS[d] }),
-      ...row.map((v, hr) => h("span.cell.l" + level(v), { role: "cell", title: `${WEEKDAYS[d]} ${hourName(hr)}: ${num(v)} ${v === 1 ? "song" : "songs"}`, "aria-label": `${WEEKDAYS[d]} ${hourName(hr)}: ${num(v)}` })))));
-  const legend = h("div.heat-legend", { "aria-hidden": "true" }, h("span", { text: "Fewer" }), ...[0, 1, 2, 3, 4, 5].map((l) => h("span.cell.l" + l)), h("span", { text: "More" }));
-  const note = busiest[2] > 0 ? h("p.footnote", { text: `Busiest: ${WEEKDAYS[busiest[0]]}s around ${hourName(busiest[1])}.` }) : null;
-  return h("div", {}, h("div.heat-scroll", {}, table), h("div.heat-foot", {}, note, legend));
+  const table = h("div.st-heat", { role: "table", "aria-label": "Songs played by weekday and hour" },
+    h("div.st-heat-row.st-heat-hours", { role: "row", "aria-hidden": "true" }, h("span"), ...Array.from({ length: 24 }, (_, hr) => h("span", { text: hr % 6 === 0 ? hourName(hr) : "" }))),
+    ...grid.map((row, d) => h("div.st-heat-row", { role: "row" },
+      h("span.st-heat-day", { role: "rowheader", text: WEEKDAYS[d] }),
+      ...row.map((v, hr) => h("span.cell.l" + level(v) + (best[2] > 0 && d === best[0] && hr === best[1] ? ".peak" : ""), { role: "cell", title: `${WEEKDAYS[d]} ${hourName(hr)}: ${num(v)} ${v === 1 ? "song" : "songs"}`, "aria-label": `${WEEKDAYS[d]} ${hourName(hr)}: ${num(v)}` })))));
+  const legend = h("div.st-legend", { "aria-hidden": "true" }, ...[0, 1, 2, 3, 4, 5].map((l) => h("span.cell.l" + l)));
+  const peak = best[2] > 0 ? h("div.st-peak", { title: "Busiest hour" }, icon("live"), h("span", { text: `${WEEKDAYS[best[0]]} · ${hourName(best[1])}` })) : null;
+  return h("section.st-card.st-heatcard", {},
+    h("div.st-card-head", {}, h("h2", { text: "By hour" }), h("div.st-card-acts", {}, peak, legend)),
+    h("div.st-heat-scroll", {}, table));
 }
 
 // ---------- settings ----------

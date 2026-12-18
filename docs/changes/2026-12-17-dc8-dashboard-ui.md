@@ -174,6 +174,17 @@ Harness changes made along the way, kept outside the repository:
   requests from local fixtures after the page's CSP has allowed them. Hover checks wait 500 ms,
   because software rendering slows hover transitions while the wash cross-fades.
 
+# Stats restyled (after rebasing onto the Stats tab, #205)
+
+- **Stats restyled** into this design: a sidebar/dock entry with an outline/solid bar-chart pair,
+  period chips, a headline card washed in the top song's cover with four icon tiles and change
+  pills, the timeline on a card with white bars (an icon button swaps in the table), ranked top
+  songs with artwork in two columns, artists and requesters with round covers or generated tiles,
+  sources with icons, the weekday × hour card in white steps with the busiest hour ringed, a
+  skeleton while loading, an icon empty state and a one-column phone layout. Bar heights and
+  widths now go through CSSOM, because the CSP drops inline `style` attributes. The harness mocks
+  `/api/g/{guild}/stats` and adds stats shots and checks (`22*`) at both sizes.
+
 # Not verified
 
 - Only mock data was used. There was no live Discord login and no real guild, CDN or voice
