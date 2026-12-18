@@ -1475,15 +1475,20 @@ function renderStats(body, r) {
     h("span.st-tile-i", {}, icon(ic)),
     h("div.st-tile-v", { text: value }),
     h("div.st-tile-l", {}, h("span", { text: label }), delta));
+  // Listening time is only recorded from schema 3 on; older plays have none. When the period
+  // reaches back before that, say so next to the number and drop the comparison, which would
+  // compare against a period with no listening time at all.
   const since = r.listened_since_ms;
-  const partial = since == null ? "Listening time starts with this version"
-    : since > r.from_ms ? `Listening time since ${dayName(since)}` : null;
+  const partial = since == null || since > r.from_ms;
+  const sinceText = since == null ? "not recorded yet" : `since ${dayName(since)}`;
   const hero = h("section.st-hero", {},
     lead && h("div.pl-band", { "aria-hidden": "true" }, art(lead.artwork, "pl-band-art")),
     h("div.st-big", {},
-      h("div.st-hours", { text: hours(t.listened_ms), "aria-label": `${hours(t.listened_ms)} listened` }),
-      h("div.st-sub", {}, icon("headset"), h("span", { text: "listened" }), change(t.listened_ms, p && p.listened_ms)),
-      partial && h("div.st-note", { text: partial })),
+      h("div.st-hours", { text: hours(t.listened_ms), "aria-label": `${hours(t.listened_ms)} listened${partial ? `, ${sinceText}` : ""}` }),
+      h("div.st-sub", {}, icon("headset"), h("span", { text: "listened" }),
+        partial
+          ? h("span.st-since", { title: "Listening time is recorded from this date on. Earlier plays count as plays only." }, icon("clock"), h("span", { text: sinceText }))
+          : change(t.listened_ms, p && p.listened_ms))),
     h("div.st-tiles", {},
       tile("nowPlaying", num(t.plays), "plays", change(t.plays, p && p.plays)),
       tile("library", num(t.unique_songs), "songs", change(t.unique_songs, p && p.unique_songs)),
