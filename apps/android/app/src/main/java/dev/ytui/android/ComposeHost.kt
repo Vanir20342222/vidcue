@@ -442,6 +442,7 @@ private fun YtuiApp(activity: RustActivity, vm: YtuiViewModel = viewModel()) {
             // App-wide press feedback is the soft wash, not Material's ripple.
             LocalIndication provides SoftIndication,
             LocalRippleConfiguration provides null,
+            LocalPendingAudio provides vm.pendingAudio.collectAsState(),
         ) {
             Box(Modifier.fillMaxSize()) {
                 // While setup is shown the app beneath is not composed at all, so neither

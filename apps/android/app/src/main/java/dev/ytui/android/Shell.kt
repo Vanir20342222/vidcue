@@ -227,6 +227,8 @@ internal fun AppNavigation(tab: Int, choose: (Int) -> Unit, showMovies: Boolean 
 @Composable
 internal fun PlayerDock(vm: YtuiViewModel) {
     val live by vm.player.collectAsState()
+    // An audio tap still resolving shows at once, before the service has the stream.
+    val pending by vm.pendingAudio.collectAsState()
     // Keep drawing the last item while the card leaves, so Stop or the close button slide it
     // away instead of it vanishing between frames.
     // A plain holder, not state: this function recomposes whenever `live` changes anyway.
@@ -236,7 +238,7 @@ internal fun PlayerDock(vm: YtuiViewModel) {
     // Music parked for a video: a card behind this one (see ParkedSessions).
     ParkedDeck(vm, attached = live.media != null)
     androidx.compose.animation.AnimatedVisibility(
-        live.media != null,
+        live.media != null || pending != null,
         // The card runs its own rise (see `appear`).
         enter = androidx.compose.animation.EnterTransition.None,
         exit =
@@ -246,7 +248,8 @@ internal fun PlayerDock(vm: YtuiViewModel) {
                     androidx.compose.animation.shrinkVertically(motion.exit(300))
             else androidx.compose.animation.ExitTransition.None,
     ) {
-        PlayerDockCard(vm, last[0])
+        val waiting = pending
+        if (waiting != null) PendingAudioDock(vm, waiting) else PlayerDockCard(vm, last[0])
     }
 }
 

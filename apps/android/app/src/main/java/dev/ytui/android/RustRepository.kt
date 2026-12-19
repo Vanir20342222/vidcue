@@ -443,6 +443,8 @@ internal class YtuiViewModel(
     private var playbackJob: Job? = null
     private var latestPlaybackIntent = -1L
     private var lastVideoPreparation: PreparingVideo? = null
+    /** An audio play still resolving; the mini player and its row show a spinner (see [AudioTapPending]). */
+    val pendingAudio = MutableStateFlow<PendingAudio?>(null)
     private var seekTarget: Pair<String, Float>? = null
     private var seekDeadline = 0L
     private var accountEpoch = 0L
@@ -739,6 +741,9 @@ internal class YtuiViewModel(
                             ) {
                                 // Audio and previews have no preparing-video panel,
                                 // but their current start failures must remain visible.
+                                pendingAudio.update {
+                                    AudioTapPending.cleared(it, latestPlaybackIntent)
+                                }
                                 status.value = text
                                 actionError.value = text
                             }
@@ -1302,6 +1307,18 @@ internal class YtuiViewModel(
             }
             return
         }
+        if (
+            AudioTapPending.repeatTap(
+                pendingAudio.value,
+                media,
+                audio,
+                download,
+                preview,
+                recovery != null,
+                playbackJob?.isActive == true,
+            )
+        )
+            return
         val timing =
             if (!download && !preview)
                 StartupTimings.begin(android.os.SystemClock.elapsedRealtime(), !audio)
@@ -1342,6 +1359,8 @@ internal class YtuiViewModel(
         if (!download) playbackJob?.cancel()
         if (!download) PlaybackCache.pauseBytes()
         if (prepareSurface) prepareVideoSurface(media, timing, restoreOpen)
+        val pendingShown = AudioTapPending.shows(audio, download, preview, timing)
+        if (!download) pendingAudio.value = if (pendingShown) PendingAudio(timing, media) else null
         val job = task {
             var handedOff = false
             try {
@@ -1461,7 +1480,16 @@ internal class YtuiViewModel(
                 if (!download && !prepareSurface && !audio) playerOpen.value = true
                 status.value = if (download) "Download queued" else "Starting playback"
                 if (download) confirm("download")
+                // Audio keeps its spinner until the player snapshot carries this request.
+                if (pendingShown)
+                    withTimeoutOrNull(5000) {
+                        while (
+                            pendingAudio.value?.token == timing &&
+                                !AudioTapPending.handedOff(player.value.value, timing)
+                        ) delay(16)
+                    }
             } finally {
+                if (pendingShown) pendingAudio.update { AudioTapPending.cleared(it, timing) }
                 if (!handedOff && prepareSurface) {
                     StartupTimings.ended(
                         timing,
@@ -1493,6 +1521,7 @@ internal class YtuiViewModel(
             playbackJob?.cancel()
             latestPlaybackIntent = -1L
             lastVideoPreparation = null
+            pendingAudio.value = null
             player.value = PlayerState()
             playerOpen.value = false
         }
@@ -1838,6 +1867,7 @@ internal class YtuiViewModel(
         accountEpoch++
         latestPlaybackIntent = -1L
         lastVideoPreparation = null
+        pendingAudio.value = null
         playbackJob?.cancel()
         for (index in 1..2) {
             feedJobs[index]?.cancel()
