@@ -24,6 +24,7 @@ mod resolve_budget;
 mod social_ops;
 mod sync_bridge;
 mod sync_stores;
+mod user_error;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -2731,33 +2732,20 @@ fn call_inline(raw: &str) -> String {
     }
 }
 fn mobile_error(error: &anyhow::Error) -> Value {
+    if user_error::panicked(error) {
+        return json!({"ok":false,"code":"native_failed","error":user_error::NATIVE_FAILED,"retryable":false,"retry_after_ms":null});
+    }
     let text = vidcue_providers::diagnostic(&format!("{error:#}"));
-    let lower = text.to_ascii_lowercase();
-    let (code, message) = if lower.contains("no anonymous home recommendations") {
-        ("anonymous_home_empty","YouTube did not provide anonymous recommendations. Search for a video or sign in for a personalized feed.".into())
-    } else if lower.contains("sign in first") || lower.contains("session expired") {
-        (
-            "auth_required",
-            "Sign in to open this feed. Use Account → Sign in, or import a cookie document/header."
-                .into(),
-        )
-    } else if text.contains("F2") || text.contains("vidcue auth") {
-        ("consent_required","YouTube requires consent or a refreshed account session. Use Account → Sign in or import cookies.".into())
-    } else if lower.contains("likely being blocked")
-        || lower.contains("http 429")
-        || lower.contains("rate limit")
-    {
-        ("provider_rejected", text)
-    } else {
-        ("provider_error", text)
-    };
+    let class = user_error::classify(&text);
     let retry = error
         .downcast_ref::<vidcue_providers::browse::FeedRetry>()
-        .map(|r| r.after.as_millis().min(u64::MAX as u128) as u64);
-    json!({"ok":false,"code":code,"error":message,"retryable":retry.is_some(),"retry_after_ms":retry})
+        .map(|r| r.after.as_millis().min(u64::MAX as u128) as u64)
+        .or(class.retryable.then_some(0));
+    let message = class.message.map_or_else(|| text.clone(), str::to_owned);
+    json!({"ok":false,"code":class.code,"error":message,"detail":text,"retryable":retry.is_some(),"retry_after_ms":retry})
 }
 fn mobile_notice(text: String) -> String {
-    if text.contains("F2") || text.contains("vidcue auth") {
+    if user_error::needs_account_route(&text) {
         mobile_error(&anyhow::anyhow!(text))["error"]
             .as_str()
             .unwrap_or("Use Account to sign in or import cookies.")
