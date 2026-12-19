@@ -11,7 +11,7 @@ The original batch validation still enforces response identity and size limits.
 Desktop Node/Deno execution and explicit-runtime validation stay unchanged.
 
 The callback must impose a deadline and isolate teardown. Android's bridge uses
-15-second deadlines and a 128 MiB heap limit. This hook is not runtime discovery
+15-second deadlines and a 256 MiB heap limit (128 MiB until 2026-12-19). This hook is not runtime discovery
 and does not install any executable. Rebase/remove the patch when upstream
 accepts an equivalent embeddable runtime API.
 
@@ -54,3 +54,9 @@ could not solve YouTube's current `tcl` player variants. The 0.9.0 esbuild bundl
 resolve `meriyah`/`astring` via `require` and export `default`, so the batch
 script uses upstream's `require` shim and `jsc.default(...)`. Batch validation
 and limits are unchanged.
+
+M9 player-variant follow-up (2026-12-19): `_construct_player_url`'s default
+overrides for 8-digit STS players (`tcl`, `tv_tcl` for player 75013312) and an
+STS matched to the solved player's family. Previously the 5-digit `main` player
+was solved while the page's 8-digit STS was sent, and YouTube returned 403 for
+every JS-dependent URL. 5-digit players keep `main` (upstream: `tv`).
