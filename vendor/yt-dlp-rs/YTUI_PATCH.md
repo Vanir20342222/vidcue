@@ -47,3 +47,10 @@ list). Playback reports per-step timings (`ytui_webpage_ms`, `ytui_clients_ms`,
 of the same public, versioned `/s/player/` JavaScript (three files, 4 MiB each,
 six hours, atomic writes, URL re-checked on read). CLI/download behaviour is
 unchanged when these options are unset.
+
+M9 solver update (2026-12-19): the bundled EJS solver moves from 0.8.0 to 0.9.0
+(hashes verified against yt-dlp 2026.12.12 `_builtin/vendor/_info.py`). 0.8.0
+could not solve YouTube's current `tcl` player variants. The 0.9.0 esbuild bundles
+resolve `meriyah`/`astring` via `require` and export `default`, so the batch
+script uses upstream's `require` shim and `jsc.default(...)`. Batch validation
+and limits are unchanged.

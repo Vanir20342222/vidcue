@@ -228,9 +228,10 @@ public final class RuntimeTest {
             .put("requests", requests);
     String script =
         asset("yt.solver.lib.js")
-            + "\nObject.assign(globalThis,lib);\n"
+            + "\nfunction require(name){const r=(lib?.lib??lib)[name];"
+            + "if(!r)throw `Missing library: ${name}`;return r;}\n"
             + asset("yt.solver.core.js")
-            + "\nconsole.log(JSON.stringify(jsc("
+            + "\nconsole.log(JSON.stringify(jsc.default("
             + payload
             + ")));";
     JSONObject result = new JSONObject(ScriptRuntime.evaluate(script));

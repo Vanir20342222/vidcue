@@ -12,6 +12,14 @@ const MAX_CHALLENGE: usize = 16 * 1024;
 const MAX_STDOUT: usize = 1024 * 1024;
 const LIB: &str = include_str!("../../../vendor/ejs/yt.solver.lib.js");
 const CORE: &str = include_str!("../../../vendor/ejs/yt.solver.core.js");
+const PRELUDE: &str = r#"function require(name) {
+  const result = (lib?.lib ?? lib)[name];
+  if (!result) throw `Missing library: ${name}`;
+  return result;
+}
+if (typeof structuredClone !== "function") {
+  function structuredClone(x) { return JSON.parse(JSON.stringify(x)); }
+}"#;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -84,8 +92,10 @@ impl Batch {
             requests: &self.requests,
         })
         .map_err(|e| e.to_string())?;
+        // EJS 0.9 bundles (esbuild) resolve `meriyah`/`astring` through `require`
+        // and export `default`; mirror upstream yt-dlp's `_builtin/ejs.py` glue.
         let script = format!(
-            "{LIB}\nObject.assign(globalThis, lib);\n{CORE}\nconsole.log(JSON.stringify(jsc({payload})));\n"
+            "{LIB}\n{PRELUDE}\n{CORE}\nconsole.log(JSON.stringify(jsc.default({payload})));\n"
         );
         if script.len() > MAX_STDIN {
             return Err("solver stdin exceeds 16 MiB".into());
@@ -275,9 +285,7 @@ mod tests {
         let challenge = "\"\n\0\\\u{2029}é";
         let batch = Batch::new(player, &[(Kind::N, challenge)]).unwrap();
         let script = batch.script().unwrap();
-        let prefix = format!(
-            "{LIB}\nObject.assign(globalThis, lib);\n{CORE}\nconsole.log(JSON.stringify(jsc("
-        );
+        let prefix = format!("{LIB}\n{PRELUDE}\n{CORE}\nconsole.log(JSON.stringify(jsc.default(");
         let payload = script
             .strip_prefix(&prefix)
             .unwrap()
