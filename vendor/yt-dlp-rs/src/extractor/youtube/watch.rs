@@ -18,6 +18,54 @@ const WEBPAGE_CLIENT: &str = "web";
 const EJS_WIKI_URL: &str = "https://github.com/yt-dlp/yt-dlp/wiki/EJS";
 /// `_PLAYER_JS_VARIANT_MAP['main']`.
 const MAIN_PLAYER_VARIANT: &str = "player_ias.vflset/en_US/base.js";
+/// `_PLAYER_JS_VARIANT_MAP_BY_STS_SUFFIX['']` paths (5-digit STS players).
+const UNSUFFIXED_PLAYER_VARIANTS: [&str; 26] = [
+    "player_ias.vflset/en_US/base.js",
+    "player_ias_tcc.vflset/en_US/base.js",
+    "player_ias_tce.vflset/en_US/base.js",
+    "player_es6.vflset/en_US/base.js",
+    "player_es6_tcc.vflset/en_US/base.js",
+    "player_es6_tce.vflset/en_US/base.js",
+    "tv-player-ias.vflset/tv-player-ias.js",
+    "tv-player-ias-tcc.vflset/tv-player-ias-tcc.js",
+    "tv-player-ias-tce.vflset/tv-player-ias-tce.js",
+    "tv-player-es6.vflset/tv-player-es6.js",
+    "tv-player-es6-tcc.vflset/tv-player-es6-tcc.js",
+    "tv-player-es6-tce.vflset/tv-player-es6-tce.js",
+    "player-plasma-ias-phone-en_US.vflset/base.js",
+    "player-plasma-ias-phone-tcc-en_US.vflset/base.js",
+    "player-plasma-ias-phone-tce-en_US.vflset/base.js",
+    "player-plasma-es6-en_US.vflset/base.js",
+    "player-plasma-es6-tcc-en_US.vflset/base.js",
+    "player-plasma-es6-tce-en_US.vflset/base.js",
+    "player_embed.vflset/en_US/base.js",
+    "player_embed_tcc.vflset/en_US/base.js",
+    "player_embed_tce.vflset/en_US/base.js",
+    "player_embed_es6.vflset/en_US/base.js",
+    "player_embed_es6_tcc.vflset/en_US/base.js",
+    "player_embed_es6_tce.vflset/en_US/base.js",
+    "house_brand_player.vflset/en_US/base.js",
+    "house_brand_player_es6.vflset/en_US/base.js",
+];
+/// `_PLAYER_JS_VARIANT_MAP_BY_STS_SUFFIX['001']` paths (8-digit STS players).
+const SUFFIXED_PLAYER_VARIANTS: [&str; 8] = [
+    "player_ias_tcl.vflset/en_US/base.js",
+    "player_es6_tcl.vflset/en_US/base.js",
+    "tv-player-ias-tcl.vflset/tv-player-ias-tcl.js",
+    "tv-player-es6-tcl.vflset/tv-player-es6-tcl.js",
+    "player-plasma-ias-phone-tcl-en_US.vflset/base.js",
+    "player-plasma-es6-tcl-en_US.vflset/base.js",
+    "player_embed_tcl.vflset/en_US/base.js",
+    "player_embed_es6_tcl.vflset/en_US/base.js",
+];
+/// Upstream's default `player_js_variant` overrides for 8-digit STS players
+/// (`_DEFAULT_PLAYER_JS_VARIANT_BY_STS_SUFFIX['001']` and
+/// `_DEFAULT_PLAYER_JS_VARIANT_OVERRIDES`): `tcl`, except player `75013312`
+/// (`tv_tcl`). 5-digit players keep this crate's `main` variant; upstream
+/// solves those as `tv`, which this crate has not qualified.
+const TCL_PLAYER_VARIANT: &str = "player_ias_tcl.vflset/en_US/base.js";
+const TV_TCL_PLAYER_VARIANT: &str = "tv-player-ias-tcl.vflset/tv-player-ias-tcl.js";
+const TV_TCL_PLAYER_IDS: [&str; 1] = ["75013312"];
 
 /// Whether `_report_pot_format_skipped` only writes a debug message.
 pub(super) fn is_default_client(client: &str) -> bool {
@@ -89,7 +137,7 @@ fn ytcfg_value<'a>(
 }
 
 /// `_extract_player_url`: `PLAYER_JS_URL` (else a `jsUrl`) under
-/// `_construct_player_url`'s `main` variant.
+/// `_construct_player_url` with upstream's default variant overrides.
 fn player_url(ytcfgs: &[&Map<String, Value>]) -> Option<String> {
     let found = ytcfgs
         .iter()
@@ -103,19 +151,99 @@ fn player_url(ytcfgs: &[&Map<String, Value>]) -> Option<String> {
                     .find_map(|config| config.get("jsUrl")?.as_str())
             })
         })?;
+    construct_player_url(found)
+}
+
+/// Which STS family (`_PLAYER_JS_VARIANT_MAP_BY_STS_SUFFIX` key) a player path
+/// belongs to; `en_US` matches any locale, as in `_get_player_id_variant_and_path`.
+fn sts_suffix(path: &str) -> Option<&'static str> {
+    let matches = |known: &str| {
+        known == path
+            || known.split_once("en_US").is_some_and(|(head, tail)| {
+                path.len() > head.len() + tail.len()
+                    && path.starts_with(head)
+                    && path.ends_with(tail)
+                    && path[head.len()..path.len() - tail.len()]
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_')
+            })
+    };
+    if SUFFIXED_PLAYER_VARIANTS.iter().any(|known| matches(known)) {
+        Some("001")
+    } else if UNSUFFIXED_PLAYER_VARIANTS
+        .iter()
+        .any(|known| matches(known))
+    {
+        Some("")
+    } else {
+        None
+    }
+}
+
+/// `_construct_player_url(player_url=...)` with the default overrides. The
+/// solved player must belong to the same STS family as the page's player:
+/// YouTube encrypts stream URLs for the `signatureTimestamp` the request
+/// sends, and `tcl` and `ias` players of one ID give different solutions.
+/// An unknown variant keeps its actual URL.
+fn construct_player_url(found: &str) -> Option<String> {
     static PLAYER_ID: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"/s/player/(?P<id>[a-fA-F0-9]{8,})/").unwrap());
     let id = PLAYER_ID.captures(found)?["id"].to_owned();
     let base = Url::parse("https://www.youtube.com").ok()?;
     let path = found
         .split_once(&format!("/s/player/{id}/"))
-        .map_or("", |(_, path)| path);
-    if path == MAIN_PLAYER_VARIANT {
-        return base.join(found).ok().map(String::from);
+        .map_or("", |(_, path)| path)
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default();
+    let variant = match sts_suffix(path) {
+        Some("001") if TV_TCL_PLAYER_IDS.contains(&id.as_str()) => TV_TCL_PLAYER_VARIANT,
+        Some("001") => TCL_PLAYER_VARIANT,
+        Some(_) => MAIN_PLAYER_VARIANT,
+        None => path,
+    };
+    if variant.is_empty() {
+        return None;
     }
-    base.join(&format!("/s/player/{id}/{MAIN_PLAYER_VARIANT}"))
+    base.join(&format!("/s/player/{id}/{variant}"))
         .ok()
         .map(String::from)
+}
+
+/// `_extract_signature_timestamp`: `signatureTimestamp`/`sts` in the player JS.
+fn player_signature_timestamp(code: &str) -> Option<i64> {
+    static STS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?:signatureTimestamp|sts)\s*:\s*(?P<sts>[0-9]{5,8})").unwrap()
+    });
+    STS.captures(code)?["sts"].parse().ok()
+}
+
+/// The STS sent with a player request. A configured STS is used only when it
+/// belongs to the solved player's family (5 vs 8 digits); otherwise the value
+/// is read from that player's JavaScript, which the solver needs anyway.
+fn signature_timestamp(
+    client: &Client,
+    ytcfg: &Map<String, Value>,
+    player_url: &str,
+) -> Option<i64> {
+    let configured = ytcfg
+        .get("STS")
+        .and_then(|sts| sts.as_i64().or_else(|| sts.as_str()?.parse().ok()))
+        .filter(|sts| *sts > 0);
+    let path = player_url.split("/s/player/").nth(1).unwrap_or_default();
+    let digits = match sts_suffix(path.split_once('/').map_or("", |(_, path)| path)) {
+        Some("001") => Some(8),
+        Some(_) => Some(5),
+        None => None,
+    };
+    if let Some(sts) = configured.filter(|sts| Some(sts.to_string().len()) == digits) {
+        return Some(sts);
+    }
+    Url::parse(player_url)
+        .ok()
+        .and_then(|url| super::player_assets::get(client, &url).ok())
+        .and_then(|code| player_signature_timestamp(&code))
+        .or(configured)
 }
 
 /// `_extract_response(ep=ENDPOINT)` for the web client (tab pages).
@@ -195,13 +323,8 @@ fn player_response(
     if let Some(params) = config.player_params {
         query.insert("params".into(), params.into());
     }
-    // `_extract_signature_timestamp`: the page's `STS`.
-    let sts = player_url.and_then(|_| {
-        webpage_ytcfg
-            .get("STS")
-            .and_then(|sts| sts.as_i64().or_else(|| sts.as_str()?.parse().ok()))
-            .filter(|sts| *sts != 0)
-    });
+    // `_extract_signature_timestamp`, matched to the player that will be solved.
+    let sts = player_url.and_then(|url| signature_timestamp(client, webpage_ytcfg, url));
     let mut playback = Map::new();
     playback.insert("html5Preference".into(), "HTML5_PREF_WANTS".into());
     if let Some(sts) = sts {
@@ -336,10 +459,7 @@ fn iframe_player_url(client: &Client, video_id: &str) -> Option<String> {
         super::super::search_warning("youtube", "player version");
         return None;
     };
-    Some(format!(
-        "https://www.youtube.com/s/player/{}/{MAIN_PLAYER_VARIANT}",
-        &found[1]
-    ))
+    construct_player_url(&format!("/s/player/{}/{MAIN_PLAYER_VARIANT}", &found[1]))
 }
 
 /// `_get_requested_clients` for an anonymous session.
@@ -826,5 +946,63 @@ mod direct_tests {
             without_skipped(vec!["visionos", "web"], &["visionos"]),
             ["visionos", "web"]
         );
+    }
+}
+
+#[cfg(test)]
+mod player_variant_tests {
+    use super::*;
+
+    #[test]
+    fn page_player_variants_map_to_the_solved_variant_of_the_same_sts_family() {
+        let url = |path: &str| construct_player_url(path).unwrap();
+        assert_eq!(
+            url("/s/player/32ecd6ef/player_es6_tcl.vflset/en_US/base.js"),
+            "https://www.youtube.com/s/player/32ecd6ef/player_ias_tcl.vflset/en_US/base.js"
+        );
+        assert_eq!(
+            url("/s/player/75013312/player_es6_tcl.vflset/en_US/base.js"),
+            "https://www.youtube.com/s/player/75013312/tv-player-ias-tcl.vflset/tv-player-ias-tcl.js"
+        );
+        assert_eq!(
+            url("/s/player/32ecd6ef/player-plasma-ias-phone-tcl-de_DE.vflset/base.js"),
+            "https://www.youtube.com/s/player/32ecd6ef/player_ias_tcl.vflset/en_US/base.js"
+        );
+        assert_eq!(
+            url("/s/player/12345678/player_es6.vflset/en_US/base.js"),
+            "https://www.youtube.com/s/player/12345678/player_ias.vflset/en_US/base.js"
+        );
+        // Unknown variants are kept as served.
+        assert_eq!(
+            url("/s/player/12345678/player_new.vflset/en_US/base.js"),
+            "https://www.youtube.com/s/player/12345678/player_new.vflset/en_US/base.js"
+        );
+        assert_eq!(construct_player_url("/s/player/12345678/"), None);
+    }
+
+    #[test]
+    fn signature_timestamp_uses_a_configured_sts_only_for_the_same_family() {
+        let client = Client::new();
+        let ytcfg = |sts: i64| {
+            let mut map = Map::new();
+            map.insert("STS".into(), sts.into());
+            map
+        };
+        let tcl = "https://www.youtube.com/s/player/32ecd6ef/player_ias_tcl.vflset/en_US/base.js";
+        let ias = "https://www.youtube.com/s/player/12345678/player_ias.vflset/en_US/base.js";
+        assert_eq!(
+            signature_timestamp(&client, &ytcfg(20802001), tcl),
+            Some(20802001)
+        );
+        assert_eq!(
+            signature_timestamp(&client, &ytcfg(20522), ias),
+            Some(20522)
+        );
+        assert_eq!(
+            player_signature_timestamp("x={signatureTimestamp:20802001,y:1}"),
+            Some(20802001)
+        );
+        assert_eq!(player_signature_timestamp("sts :20802"), Some(20802));
+        assert_eq!(player_signature_timestamp("no timestamp"), None);
     }
 }

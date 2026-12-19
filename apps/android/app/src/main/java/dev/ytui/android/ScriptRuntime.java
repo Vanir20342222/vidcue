@@ -97,7 +97,8 @@ public final class ScriptRuntime {
         IsolateStartupParameters limits = new IsolateStartupParameters();
         // The adjacent feature checks are required (and kept) for lint's RequiresFeature.
         if (sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_ISOLATE_MAX_HEAP_SIZE))
-          limits.setMaxHeapSizeBytes(128L * 1024 * 1024);
+          // Current (8-digit STS) players need more than 128 MiB while solving.
+          limits.setMaxHeapSizeBytes(256L * 1024 * 1024);
         if (sandbox.isFeatureSupported(
             JavaScriptSandbox.JS_FEATURE_EVALUATE_WITHOUT_TRANSACTION_LIMIT))
           limits.setMaxEvaluationReturnSizeBytes(1024 * 1024);
