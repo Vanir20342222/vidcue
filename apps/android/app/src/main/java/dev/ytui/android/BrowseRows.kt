@@ -109,7 +109,8 @@ internal fun SongRow(
     ) {
         if (number != null)
             Box(Modifier.width(32.dp), contentAlignment = Alignment.Center) {
-                if (current) PlayingBars(playing, color = MaterialTheme.colorScheme.onBackground)
+                if (pendingAudioFor(media)) PendingAudioMark()
+                else if (current) PlayingBars(playing, color = MaterialTheme.colorScheme.onBackground)
                 else
                     Text(
                         "$number",
@@ -122,12 +123,13 @@ internal fun SongRow(
                 Artwork(media, Modifier.fillMaxSize(), thumbnails, shape = MediaTokens.small)
                 // The current song carries bars on its cover, still while paused, so it is marked
                 // by more than the accent title's colour.
-                if (current)
+                val resolving = pendingAudioFor(media)
+                if (current || resolving)
                     Box(
                         Modifier.matchParentSize().background(MediaTokens.videoScrim.copy(alpha = 0.45f)),
                         contentAlignment = Alignment.Center,
                     ) {
-                        PlayingBars(playing)
+                        if (resolving) PendingAudioMark() else PlayingBars(playing)
                     }
             }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
