@@ -4,7 +4,7 @@
 - **PR:** <!-- add once the PR exists -->
 - **Milestone:** M9
 - **Platforms:** Android
-- **Status:** unit verified; host live check of the real OkHttp client against YouTube edge nodes
+- **Status:** unit verified; host live check of the real OkHttp client; emulator live playback
 
 ## What it does
 The owner's 0.3.0-beta.18 timings showed songs that never started: cached (`cache=ready`) and cold
@@ -47,6 +47,7 @@ no error shown.
 | --- | --- | --- | --- |
 | Dead primaries | 36 songs from three searches resolved with yt-dlp 2026.12.12 on this host; `curl` 4 KiB range on the primary, `rr<fvip>---<mn[1]>`, `rr<n>---<mn[1]>` and the redirector | 7 primaries unreachable (all in one `sn-2oh0j5-*` site); `rr<fvip>---<mn[1]>` returned 206 in 45–80 ms for all 7, over IPv6; redirector sent all 7 back to the dead primary | host live |
 | Real client, before/after | Temporary JVM test (not committed): `PlaybackHttp.newClient` with the failover vs. the same OkHttp settings without it, 64 KiB `range=` fetch of the 7 dead and 5 healthy URLs | Before: all 7 dead failed after 8.0 s (`SocketTimeoutException`), and one "healthy" node was dead over IPv4. After: all 7 served by the backup in 134–972 ms; the IPv4-dead node 94 ms; healthy nodes 32–96 ms (before 131–400 ms) | host live |
+| In the app | Emulator (API 35 x86_64), debug build of this branch, opt-in `LiveMediaLoadingTest#liveSongsStartWithinAHundredMilliseconds` (`-e vidcue_live measure`) with dQw4w9WgXcQ and two dead-primary songs | 5Ti0YTES5uM (prefetched) played from the backup: the report shows `edge=backup`, and playback continued past 3 s. dQw4w9WgXcQ played (cold 5021 ms, prefetched 616 ms on the software emulator). Media3's `AudioStart` debug log put the playout start 200–430 ms before the event's raise time | emulator live |
 | Unit tests | `./gradlew :app:testDebugUnitTest` | 400 tests, 0 failures, 7 skipped; new `MediaHostFailoverTest` (10), `PlaybackHttpTest` family cases, `StartupTimingsTest` edge/phase case | unit |
 | Build | `:app:compileDebugAndroidTestKotlin :app:lintDebug` | pass | build |
 
@@ -54,6 +55,8 @@ no error shown.
 - Not measured on the owner's phone or network. Whether their stalls were dead primaries is
   inferred from the timings (no network response for 7–28 s) and the share seen here (19%). The
   next report shows `edge=backup` where the backup served.
+- On the emulator, YouTube asked for sign-in on most other songs (the host's IPv4 exit is
+  bot-checked), so the in-app sample is two songs, one of them over the backup.
 - The output-wake saving and the corrected `audio_track_ms` were not measured on a device.
 - A cold tap still pays for the extraction (`player_ms` 110–320 ms in beta.18) and one connection
   setup. Only rows resolved ahead of the tap skip both.
