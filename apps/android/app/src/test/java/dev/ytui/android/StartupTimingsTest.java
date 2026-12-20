@@ -25,6 +25,19 @@ public final class StartupTimingsTest {
   }
 
   @Test
+  public void theBackupEdgeNodeAndTheExtractorStepsAreReported() {
+    long token = StartupTimings.begin(5000, false);
+    StartupTimings.stage(token, "js", 640);
+    StartupTimings.stage(token, "clients", 210);
+    StartupTimings.presentation(token, "1080", "dash-indexed");
+    StartupTimings.edgeBackup(token);
+    String line = "";
+    for (String text : StartupTimings.report().split("\n")) if (text.contains("js_ms=640")) line = text;
+    assertTrue(line, line.contains("clients_ms=210 js_ms=640"));
+    assertTrue(line, line.contains("transport=dash-indexed edge=backup"));
+  }
+
+  @Test
   public void subsecondGoalIncludesPlayingAndKeepsByteReadinessSeparateFromResolution() {
     long token = StartupTimings.begin(1000, true);
     StartupTimings.resolved(token, 1002, true);

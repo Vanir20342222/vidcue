@@ -21,6 +21,10 @@ final class StartupTimings {
     "visitor",
     "player",
     "manifest",
+    "webpage",
+    "clients",
+    "js",
+    "fallback",
     "stream",
     "decoder",
     "ready",
@@ -43,6 +47,7 @@ final class StartupTimings {
     String quality = "unknown", transport = "unknown";
     long ended = -1;
     long audioTrack = -1;
+    boolean edgeBackup;
     int byteCache = -1, playerCache = -1, sourceCache = -1;
     long[] stages = new long[PHASES.length];
 
@@ -149,6 +154,12 @@ final class StartupTimings {
     }
   }
 
+  /** The stream's primary edge node did not answer and its backup served the bytes. */
+  static synchronized void edgeBackup(long id) {
+    Sample sample = find(id);
+    if (sample != null) sample.edgeBackup = true;
+  }
+
   static synchronized void mediaType(long id, boolean video) {
     Sample sample = find(id);
     if (sample != null && sample.handoff < 0) sample.video = video;
@@ -247,6 +258,7 @@ final class StartupTimings {
           .append(sample.quality)
           .append(" transport=")
           .append(sample.transport);
+      if (sample.edgeBackup) text.append(" edge=backup");
       if (sample.sourceCache >= 0)
         text.append(" source_preloaded_reused=").append(sample.sourceCache == 1);
       if (sample.playerCache >= 0)
