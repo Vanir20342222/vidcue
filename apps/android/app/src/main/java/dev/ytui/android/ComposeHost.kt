@@ -254,8 +254,9 @@ private fun YtuiApp(activity: RustActivity, vm: YtuiViewModel = viewModel()) {
             .collectAsState(false)
     val anythingPlaying by
         remember(vm) { vm.player.map { it.playing }.distinctUntilChanged() }.collectAsState(false)
-    // Music and Radio pages keep the output awake so a chosen song starts at once.
-    WarmAudioOutputWhile(tab in 2..3 && !anythingPlaying)
+    // Every page with songs or videos keeps the output awake so a chosen item starts at once.
+    // Waking an idle output took up to 447 ms on a Galaxy Tab S9. Movies play long items.
+    WarmAudioOutputWhile(tab != 4 && !anythingPlaying)
     val ready by vm.ready.collectAsState()
     // Notifications matter once something plays (background controls) or downloads (progress),
     // so the permission is asked then, with a reason in view, not on the first look at Home.

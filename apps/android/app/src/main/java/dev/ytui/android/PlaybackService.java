@@ -397,11 +397,14 @@ public final class PlaybackService extends MediaSessionService {
                 && time.windowIndex == player.getCurrentMediaItemIndex()
                 && time.timeline.equals(player.getCurrentTimeline())) {
               // The callback reaches this (main) thread after the output began; the supplied
-              // playout start is wall time, so map it onto the monotonic clock. Never earlier
-              // than the event itself was raised on the playback thread.
+              // playout start is wall time, so map it onto the monotonic clock. Media3 raises
+              // the event only once the device's AudioTrack timestamp advances, or after it
+              // stopped waiting for one (500 ms), and derives the playout start back from the
+              // played position. The raise time is that detection delay, not the output, so
+              // only the handoff bounds the start from below.
               long now = SystemClock.elapsedRealtime();
               long playout = now - Math.max(0, System.currentTimeMillis() - playoutStartSystemTimeMs);
-              StartupTimings.audioOutput(startupToken, Math.min(now, Math.max(playout, time.realtimeMs)));
+              StartupTimings.audioOutput(startupToken, Math.min(now, Math.max(playout, startupAt)));
               if (BuildConfig.DEBUG)
                 android.util.Log.d("AudioStart", "raised_ms=" + (time.realtimeMs - startupAt)
                     + " playout_ms=" + (playout - startupAt) + " delivered_ms=" + (now - startupAt));
@@ -1134,6 +1137,9 @@ public final class PlaybackService extends MediaSessionService {
                   if (network && responseSeen.compareAndSet(false, true))
                     StartupTimings.stage(
                         networkToken, "net_response", SystemClock.elapsedRealtime() - networkStart);
+                  if (network && source instanceof HttpDataSource && MediaHostFailover.servedByBackup(
+                      ((HttpDataSource) source).getResponseHeaders()))
+                    StartupTimings.edgeBackup(networkToken);
                 }
 
                 @Override

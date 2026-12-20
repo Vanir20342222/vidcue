@@ -32,14 +32,19 @@ internal object AudioOutputWarmth {
     private val generation = AtomicLong()
     @Volatile private var playing = 0L
 
-    /** Starts the silent stream unless one runs or something (ours or another app) plays. */
+    /**
+     * Starts the silent stream unless one runs or something (ours or another app) plays. A
+     * stream started with [forMs] ends by itself after that long, so a tap whose song never
+     * starts cannot leave the output awake.
+     */
     @Synchronized
-    fun start(context: android.content.Context) {
+    fun start(context: android.content.Context, forMs: Long = Long.MAX_VALUE) {
         val audio = context.getSystemService(AudioManager::class.java) ?: return
         if (playing != 0L && playing == generation.get()) return
         if (audio.isMusicActive) return
         val mine = generation.incrementAndGet()
         playing = mine
+        val startedAt = android.os.SystemClock.elapsedRealtime()
         Thread({
                     val track =
                         runCatching {
@@ -76,7 +81,11 @@ internal object AudioOutputWarmth {
                         track.play()
                         if (BuildConfig.DEBUG) android.util.Log.d("AudioWarmth", "Output warm")
                         // A blocking write paces the loop at real time; it uses no CPU between.
-                        while (generation.get() == mine && track.write(silence, 0, silence.size) >= 0) Unit
+                        while (
+                            generation.get() == mine &&
+                                android.os.SystemClock.elapsedRealtime() - startedAt < forMs &&
+                                track.write(silence, 0, silence.size) >= 0
+                        ) Unit
                     } catch (_: Exception) {
                         // Warmth is only an optimisation; any audio error just ends it.
                     } finally {

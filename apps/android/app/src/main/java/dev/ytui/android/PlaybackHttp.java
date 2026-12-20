@@ -29,7 +29,8 @@ final class PlaybackHttp {
     long nextAccount = NativeBridge.accountIntent();
     if (shared == null || network != nextNetwork || account != nextAccount) {
       if (shared != null) shared.connectionPool().evictAll();
-      shared = newClient(ProxySelector.getDefault()).build();
+      streamFamily = 0;
+      shared = MediaHostFailover.attach(newClient(ProxySelector.getDefault()).build());
       network = nextNetwork;
       account = nextAccount;
     }
@@ -48,30 +49,68 @@ final class PlaybackHttp {
             .followRedirects(true)
             .followSslRedirects(false)
             .retryOnConnectionFailure(true)
-            .cookieJar(CookieJar.NO_COOKIES);
+            .cookieJar(CookieJar.NO_COOKIES)
+            // An unreachable YouTube edge node moves to the backup its URL names.
+            .addInterceptor(new MediaHostFailover());
     if (proxy != null) builder.proxySelector(proxy);
     return builder;
   }
 
   static final int CONNECT_TIMEOUT_SECONDS = 4;
 
+  /**
+   * Address family of the stream URLs' {@code ip} parameter on this route: 4, 6, or 0 when none
+   * was seen. A YouTube stream URL is issued for the address the extractor reached YouTube from.
+   * A backup edge node serves it only over that family and redirects the other one back to the
+   * primary, which may be the very node that does not answer.
+   */
+  private static volatile int streamFamily;
+
+  static void noteStream(okhttp3.HttpUrl url) {
+    if (!isMediaHost(url.host())) return;
+    String ip = url.queryParameter("ip");
+    if (ip == null) {
+      List<String> path = url.pathSegments();
+      for (int i = 1; i + 1 < path.size() && ip == null; i++)
+        if ("ip".equals(path.get(i))) ip = path.get(i + 1);
+    }
+    if (ip != null && ip.indexOf(':') >= 0) streamFamily = 6;
+    else if (ip != null && ip.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}")) streamFamily = 4;
+  }
+
+  static int streamFamily() {
+    return streamFamily;
+  }
+
+  static boolean isMediaHost(String host) {
+    host = host.toLowerCase(java.util.Locale.ROOT);
+    return host.equals("googlevideo.com") || host.endsWith(".googlevideo.com");
+  }
+
   private static List<InetAddress> lookup(String host) throws UnknownHostException {
-    return ordered(Dns.SYSTEM.lookup(host));
+    return ordered(Dns.SYSTEM.lookup(host), isMediaHost(host) && streamFamily == 6);
+  }
+
+  static List<InetAddress> ordered(List<InetAddress> addresses) {
+    return ordered(addresses, false);
   }
 
   /**
    * IPv4 first, then alternating families. OkHttp 4 tries addresses one after another, so a VPN
    * that publishes AAAA records but drops IPv6 would otherwise cost a connect timeout per IPv6
-   * address. IPv6-only networks (DNS64) return no IPv4 address and are unaffected.
+   * address. IPv6-only networks (DNS64) return no IPv4 address and are unaffected. Media hosts
+   * start with IPv6 when the stream was issued for an IPv6 address: the extractor reached
+   * YouTube over it on this route, so it works here.
    */
-  static List<InetAddress> ordered(List<InetAddress> addresses) {
+  static List<InetAddress> ordered(List<InetAddress> addresses, boolean ipv6First) {
     List<InetAddress> v4 = new ArrayList<>(), v6 = new ArrayList<>();
     for (InetAddress address : addresses) (address instanceof Inet4Address ? v4 : v6).add(address);
     if (v4.isEmpty() || v6.isEmpty()) return addresses;
+    List<InetAddress> first = ipv6First ? v6 : v4, second = ipv6First ? v4 : v6;
     List<InetAddress> out = new ArrayList<>(addresses.size());
     for (int i = 0; i < Math.max(v4.size(), v6.size()); i++) {
-      if (i < v4.size()) out.add(v4.get(i));
-      if (i < v6.size()) out.add(v6.get(i));
+      if (i < first.size()) out.add(first.get(i));
+      if (i < second.size()) out.add(second.get(i));
     }
     return out;
   }
@@ -89,6 +128,25 @@ final class PlaybackHttp {
           return cancellation == null ? call : cancellation.track(call);
         };
     return new OkHttpDataSource.Factory(calls).setDefaultRequestProperties(headers);
+  }
+
+  /**
+   * Connects to the edge nodes of a resolved stream ahead of a tap. The tap then skips connection
+   * setup, and a node that does not answer is known before anyone waits on it.
+   */
+  static void preconnect(org.json.JSONObject stream) {
+    if (stream == null || stream.optBoolean("live")) return;
+    try {
+      OkHttpClient current = client();
+      java.util.Set<String> hosts = new java.util.HashSet<>();
+      for (String key : new String[] {"url", "audio_url"}) {
+        String url = stream.isNull(key) ? "" : stream.optString(key);
+        okhttp3.HttpUrl parsed = okhttp3.HttpUrl.parse(url);
+        if (parsed != null && hosts.add(parsed.host())) MediaHostFailover.preconnect(current, url);
+      }
+    } catch (RuntimeException unavailable) {
+      // Only an optimisation; the request itself still connects and fails over.
+    }
   }
 
   static void warm() {

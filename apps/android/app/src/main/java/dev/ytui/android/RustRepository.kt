@@ -1195,24 +1195,20 @@ internal class YtuiViewModel(
         prepareVisibleNow(cards)
     }
 
-    /** Settings, connectivity (a binder call) and JNI checks stay off the main thread. */
+    /**
+     * Settings, connectivity (a binder call) and JNI checks stay off the main thread.
+     *
+     * While something plays, the rows are only resolved and their edge nodes connected: picking
+     * the next song is then as fast as a prepared one, and the playing item keeps its bandwidth
+     * and its own next-item preload.
+     */
     private suspend fun prepareVisibleNow(cards: List<MediaCard>) {
-        if (
-            playbackJob?.isActive == true ||
-                playerOpen.value ||
-                player.value.value.optBoolean("playing")
-        )
-            return
+        if (playbackJob?.isActive == true || playerOpen.value) return
         val candidates =
             cards.filter { !it.collection && !it.live && PlaybackCache.allowed(it.value) }.take(3)
         val quality = config.value.optJSONObject("download")?.optString("quality", "1080") ?: "1080"
         for ((index, media) in candidates.withIndex()) {
-            if (
-                playbackJob?.isActive == true ||
-                    playerOpen.value ||
-                    player.value.value.optBoolean("playing")
-            )
-                return
+            if (playbackJob?.isActive == true || playerOpen.value) return
             try {
                 val account = NativeBridge.accountIntent()
                 val network = NetworkSettings.revision.get()
@@ -1225,7 +1221,8 @@ internal class YtuiViewModel(
                         "speculative" to true,
                     )
                 if (playbackJob?.isActive == true || playerOpen.value) return
-                if (index == 0)
+                PlaybackHttp.preconnect(resolved)
+                if (index == 0 && !player.value.value.optBoolean("playing"))
                     PlaybackCache.prefetchResolved(
                         media.value,
                         media.audio,
@@ -1358,6 +1355,9 @@ internal class YtuiViewModel(
                 )
         if (!download) playbackJob?.cancel()
         if (!download) PlaybackCache.pauseBytes()
+        // Wake the speaker path while the stream resolves; it ends itself if nothing starts.
+        if (!download && !preview && !player.value.value.optBoolean("playing"))
+            AudioOutputWarmth.start(MediaBridge.context, forMs = 15_000)
         if (prepareSurface) prepareVideoSurface(media, timing, restoreOpen)
         val pendingShown = AudioTapPending.shows(audio, download, preview, timing)
         if (!download) pendingAudio.value = if (pendingShown) PendingAudio(timing, media) else null

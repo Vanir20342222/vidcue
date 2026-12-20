@@ -67,6 +67,20 @@ public final class PlaybackHttpTest {
   }
 
   @Test
+  public void theStreamUrlsAddressFamilyIsReadFromYouTubeHostsOnly() {
+    PlaybackHttp.noteStream(
+        HttpUrl.get("https://rr1---sn-a.googlevideo.com/videoplayback?ip=2001%3Adb8%3A%3A1&mn=sn-a"));
+    assertEquals(6, PlaybackHttp.streamFamily());
+    PlaybackHttp.noteStream(HttpUrl.get("https://example.com/videoplayback?ip=192.0.2.1"));
+    assertEquals(6, PlaybackHttp.streamFamily());
+    PlaybackHttp.noteStream(
+        HttpUrl.get("https://rr1---sn-a.googlevideo.com/videoplayback/id/x/ip/192.0.2.1/sq/0"));
+    assertEquals(4, PlaybackHttp.streamFamily());
+    PlaybackHttp.noteStream(HttpUrl.get("https://rr1---sn-a.googlevideo.com/videoplayback?ip=x"));
+    assertEquals(4, PlaybackHttp.streamFamily());
+  }
+
+  @Test
   public void addressesStartWithIpv4AndAlternateFamilies() throws Exception {
     java.net.InetAddress v6a = java.net.InetAddress.getByName("2001:db8::1");
     java.net.InetAddress v6b = java.net.InetAddress.getByName("2001:db8::2");
@@ -78,6 +92,10 @@ public final class PlaybackHttpTest {
     // One family only (including IPv6-only DNS64 networks): unchanged.
     java.util.List<java.net.InetAddress> v6only = java.util.Arrays.asList(v6a, v6b);
     assertSame(v6only, PlaybackHttp.ordered(v6only));
+    // A media host whose stream was issued for an IPv6 address starts with IPv6.
+    assertEquals(
+        java.util.Arrays.asList(v6a, v4a, v6b, v4b),
+        PlaybackHttp.ordered(java.util.Arrays.asList(v4a, v4b, v6a, v6b), true));
     assertEquals(4000, PlaybackHttp.newClient(null).build().connectTimeoutMillis());
   }
 }
