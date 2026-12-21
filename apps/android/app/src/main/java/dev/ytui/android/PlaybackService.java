@@ -207,6 +207,7 @@ public final class PlaybackService extends MediaSessionService {
   JSONArray sponsors = new JSONArray();
   boolean skipSponsors = true, historyEnabled = true, pausedByUser = false, playbackRecorded;
   int reconnectCount = 0;
+  private final NetworkResume networkResume = new NetworkResume();
   // Rejoins of the live edge after falling behind the window; reset once playback is ready.
   int liveBehindRecoveries = 0;
   int streamRefreshCount = 0;
@@ -621,6 +622,8 @@ public final class PlaybackService extends MediaSessionService {
                           + (httpStatus(e) == 0 ? e.getErrorCodeName() : "HTTP " + httpStatus(e))
                           + "). Tap Play to retry or Next to skip.";
               publish();
+              if (networkResume.failed(e.errorCode, !pausedByUser, SystemClock.elapsedRealtime()))
+                handler.post(PlaybackService.this::continueAfterNetworkLoss);
             }
           }
 
@@ -999,6 +1002,7 @@ public final class PlaybackService extends MediaSessionService {
     // A preview must not invalidate the interrupted collection.
     if (!request.optBoolean("preview")) NativeBridge.activateContext(nextContext);
     generation++;
+    networkResume.cancel();
     startupAt = SystemClock.elapsedRealtime();
     firstFrameMs = startMs = 0;
     if (startupToken != request.optLong("startup_token"))
@@ -2017,6 +2021,7 @@ public final class PlaybackService extends MediaSessionService {
     StartupTimings.ended(startupToken, "failed", SystemClock.elapsedRealtime());
     error = "Could not refresh playback. Tap Play to retry or Next to skip.";
     publish();
+    awaitNetwork();
   }
 
   void reconnect() {
@@ -2066,6 +2071,7 @@ public final class PlaybackService extends MediaSessionService {
                           else {
                             error = "Live stream reconnect limit reached";
                             publish();
+                            awaitNetwork();
                           }
                         }
                       });
@@ -2073,6 +2079,40 @@ public final class PlaybackService extends MediaSessionService {
               });
         },
         (1L << attempt) * 1000);
+  }
+
+  /** The engine could not reach the service either: continue when a network arrives. */
+  private void awaitNetwork() {
+    networkResume.failed(
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+        !pausedByUser,
+        SystemClock.elapsedRealtime());
+  }
+
+  /** A default network is up (main thread). */
+  static void networkAvailable() {
+    PlaybackService service = current;
+    if (service != null && service.networkResume.online(SystemClock.elapsedRealtime()))
+      service.continueAfterNetworkLoss();
+  }
+
+  /** What tapping Play does after an error, unless something else happened meanwhile. */
+  private void continueAfterNetworkLoss() {
+    if (current != this
+        || pausedByUser
+        || navigationPending
+        || streamRefreshing
+        || player.getMediaItemCount() == 0
+        || player.getPlaybackState() != Player.STATE_IDLE
+        || !PlaybackPolicy.mayAutoPlay(
+            MediaBridge.uiVisible,
+            MobileSettings.enabled("background_playback"),
+            currentRequest.optBoolean("preview"))) return;
+    error = "";
+    reconnectCount = 0;
+    if (isLive()) player.seekToDefaultPosition();
+    player.prepare();
+    publish();
   }
 
   void next() {
