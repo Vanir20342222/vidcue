@@ -94,4 +94,12 @@ public final class PlaybackPolicyTest {
     assertEquals("012 - Song.webm", PlaybackPolicy.exportName("Song", "webm", 11));
     assertEquals("999 - Song.mp4", PlaybackPolicy.exportName("Song", "mp4", 998));
   }
+
+  @Test
+  public void onlyALongRunThatPlayedRenewsTheRetryBudget() {
+    long run = PlaybackPolicy.HEALTHY_RUN_MS;
+    assertTrue(PlaybackPolicy.healthyRun(1_000, 1_000 + run));
+    assertFalse(PlaybackPolicy.healthyRun(1_000, 999 + run));
+    assertFalse("never played", PlaybackPolicy.healthyRun(0, 10 * run));
+  }
 }

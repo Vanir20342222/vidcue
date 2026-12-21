@@ -210,6 +210,8 @@ public final class PlaybackService extends MediaSessionService {
   // Rejoins of the live edge after falling behind the window; reset once playback is ready.
   int liveBehindRecoveries = 0;
   int streamRefreshCount = 0;
+  /** The current source has played; cleared whenever a source is handed to the player. */
+  private boolean sourcePlayed;
   boolean streamRefreshing;
   SharedPreferences prefs;
 
@@ -571,6 +573,7 @@ public final class PlaybackService extends MediaSessionService {
           public void onPlayerError(PlaybackException e) {
             // Errors from the item being left must not cancel a newer Next/Previous intent.
             if (navigationPending || streamRefreshing) return;
+            renewRetryBudgets();
             StringBuilder trace = new StringBuilder(e.getErrorCodeName()).append("\n");
             Throwable cause = e;
             for (int i = 0; cause != null && i < 4; i++, cause = cause.getCause()) {
@@ -635,6 +638,7 @@ public final class PlaybackService extends MediaSessionService {
               if (currentRequest.optBoolean("preview")) {
                 finishPreview();
               } else if (isLive()) {
+                renewRetryBudgets();
                 if (reconnectCount < 3) reconnect();
                 else {
                   error = "Live stream disconnected; reconnect limit reached";
@@ -678,6 +682,7 @@ public final class PlaybackService extends MediaSessionService {
 
           @Override
           public void onIsPlayingChanged(boolean playing) {
+            if (playing) sourcePlayed = true;
             if (playing
                 && player.isPlaying()
                 && player.getPlaybackState() == Player.STATE_READY
@@ -1001,6 +1006,7 @@ public final class PlaybackService extends MediaSessionService {
     generation++;
     startupAt = SystemClock.elapsedRealtime();
     firstFrameMs = startMs = 0;
+    sourcePlayed = false;
     if (startupToken != request.optLong("startup_token"))
       StartupTimings.ended(startupToken, "cancelled", startupAt);
     currentRequest = request;
@@ -2017,6 +2023,14 @@ public final class PlaybackService extends MediaSessionService {
     StartupTimings.ended(startupToken, "failed", SystemClock.elapsedRealtime());
     error = "Could not refresh playback. Tap Play to retry or Next to skip.";
     publish();
+  }
+
+  /** Failures after a long healthy run start counting again (see PlaybackPolicy). */
+  private void renewRetryBudgets() {
+    if (!PlaybackPolicy.healthyRun(sourcePlayed ? startupAt : 0, SystemClock.elapsedRealtime()))
+      return;
+    reconnectCount = 0;
+    streamRefreshCount = 0;
   }
 
   void reconnect() {

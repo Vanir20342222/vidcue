@@ -15,6 +15,18 @@ final class PlaybackPolicy {
   /** After a stall, resume with enough margin not to stall again within a second. */
   static final int REBUFFER_MS = 1_500;
 
+  /**
+   * A stream that played this long since it was last started works. Later failures get the full
+   * number of automatic reconnects and refreshes again; otherwise a station or a long video stops
+   * for good after a few drops, even hours apart.
+   */
+  static final long HEALTHY_RUN_MS = 5 * 60_000;
+
+  /** {@code startedAt} is when the current source was handed to the player, 0 if it never played. */
+  static boolean healthyRun(long startedAt, long now) {
+    return startedAt > 0 && now - startedAt >= HEALTHY_RUN_MS;
+  }
+
   /** Every automatic start must re-check visibility, including delayed handoffs. */
   static boolean mayAutoPlay(boolean uiVisible, boolean backgroundPlayback, boolean preview) {
     return uiVisible || (backgroundPlayback && !preview);
