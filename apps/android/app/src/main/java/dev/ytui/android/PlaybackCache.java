@@ -59,7 +59,8 @@ final class PlaybackCache {
         .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
         .setUpstreamDataSourceFactory(
             new DefaultDataSource.Factory(
-                MediaBridge.context, IndexedRangeDataSource.factory(http)));
+                MediaBridge.context,
+                RenewingDataSource.factory(IndexedRangeDataSource.factory(http))));
   }
 
   static DataSource.Factory preparedSource(JSONObject stream, PlaybackHttp.Cancellation gate) {
