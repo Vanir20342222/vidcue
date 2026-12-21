@@ -686,11 +686,11 @@ pub async fn put_settings(
     )
     .map_err(|t| err(StatusCode::BAD_REQUEST, t))?;
     let user = ctx.session.user.id;
-    let autoplay = new.autoplay;
+    let saved = new.clone();
     state
         .store
         .call(move |conn| {
-            dbw::save_settings(conn, guild, &new, user, dbw::now_s() * 1000)?;
+            dbw::save_settings(conn, guild, &saved, user, dbw::now_s() * 1000)?;
             dbw::audit(conn, Some(guild), Some(user), "settings.update", &json!({}))
         })
         .await
@@ -698,8 +698,8 @@ pub async fn put_settings(
             tracing::warn!("settings save failed: {e:#}");
             err(StatusCode::INTERNAL_SERVER_ERROR, "Saving failed.")
         })?;
-    // The running player keeps its own autoplay flag; follow the saved value.
-    let _ = ctx.player.op(Op::Autoplay(Some(autoplay))).await;
+    // The running player read its settings when it started; hand it the new ones.
+    let _ = ctx.player.apply_settings(new).await;
     Ok(ok("Saved."))
 }
 

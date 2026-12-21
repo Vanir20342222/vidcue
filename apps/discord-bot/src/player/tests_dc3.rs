@@ -1107,3 +1107,73 @@ async fn a_queue_change_retargets_the_prefetch() {
     playing(&player, "Song c").await;
     assert_eq!(h.calls_for("c"), [(vid("c"), false)]);
 }
+
+/// Settings saved on the dashboard used to reach a running player only after a restart.
+#[tokio::test(start_paused = true)]
+async fn saved_settings_reach_the_running_player() {
+    let h = Harness::new(120, None).await;
+    let player = h.players.get(GUILD);
+    player.join(VOICE).await.unwrap();
+    h.backend.clear_calls();
+    let settings = GuildSettings {
+        idle_leave_seconds: 600,
+        autoplay: false,
+        default_volume: 20,
+        ..GuildSettings::default()
+    };
+    player.apply_settings(settings.clone()).await.unwrap();
+    let status = player.status().await.unwrap();
+    assert!(!status.autoplay);
+    assert_eq!(status.volume_percent, 100, "the current volume stays");
+    tokio::time::sleep(Duration::from_secs(300)).await;
+    assert!(
+        h.backend.calls().is_empty(),
+        "the old 2 min timeout is gone"
+    );
+    // 24/7 cancels the timer altogether.
+    player
+        .apply_settings(GuildSettings {
+            stay_24_7: true,
+            ..settings.clone()
+        })
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(3600)).await;
+    assert!(h.backend.calls().is_empty(), "24/7 stays");
+    player.apply_settings(settings).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(601)).await;
+    assert_eq!(player.status().await.unwrap().phase, Phase::Idle);
+    assert_eq!(h.backend.calls(), [Call::Leave]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn switching_24_7_changes_what_an_empty_channel_does() {
+    let h = Harness::new(0, None).await;
+    h.set_humans(VOICE, 1);
+    let player = h.players.get(GUILD);
+    player.join(VOICE).await.unwrap();
+    player
+        .enqueue(songs(&["a"], ALICE), Position::End, false)
+        .await
+        .unwrap();
+    playing(&player, "Song a").await;
+    h.set_humans(VOICE, 0);
+    wait_for(&player, |s| s.paused).await;
+    let stay = GuildSettings {
+        stay_24_7: true,
+        idle_leave_seconds: 0,
+        ..GuildSettings::default()
+    };
+    player.apply_settings(stay.clone()).await.unwrap();
+    tokio::time::sleep(ALONE_GRACE * 3).await;
+    assert_eq!(player.status().await.unwrap().phase, Phase::Ready);
+    player
+        .apply_settings(GuildSettings {
+            stay_24_7: false,
+            ..stay
+        })
+        .await
+        .unwrap();
+    tokio::time::sleep(ALONE_GRACE * 2).await;
+    assert_eq!(player.status().await.unwrap().phase, Phase::Idle);
+}
