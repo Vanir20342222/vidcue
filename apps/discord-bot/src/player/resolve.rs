@@ -137,6 +137,37 @@ pub fn rate_limited(message: &str) -> bool {
     .any(|part| text.contains(part))
 }
 
+/// Whether an error says the network or a service was unavailable, not that this video cannot
+/// be played: the same video may work in a moment.
+pub fn transient(message: &str) -> bool {
+    let text = message.to_ascii_lowercase();
+    [
+        "timed out",
+        "timeout",
+        "did not supply a stream in time",
+        "name resolution",
+        "name or service not known",
+        "dns error",
+        "failed to lookup address",
+        "network is unreachable",
+        "no route to host",
+        "connection refused",
+        "connection reset",
+        "connection aborted",
+        "connection closed",
+        "error sending request",
+        "remote end closed connection",
+        "http error 500",
+        "http error 502",
+        "http error 503",
+        "http error 504",
+        "could not start",
+        "resolver closed",
+    ]
+    .iter()
+    .any(|part| text.contains(part))
+}
+
 /// Mirrors `vidcue_services::native::fallback_eligible`: extractor limitations that the
 /// external yt-dlp may handle. A rate limit outranks everything else.
 ///

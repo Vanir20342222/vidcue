@@ -772,6 +772,32 @@ async fn a_restart_restores_the_queue_and_position() {
     );
 }
 
+/// A 24/7 live stream or a long mix fails now and then. Failures hours apart must not add up.
+#[tokio::test(start_paused = true)]
+async fn failures_after_long_playback_do_not_use_up_the_retries() {
+    let mut h = Harness::new(0, None).await;
+    h.sources.live.lock().unwrap().insert(vid("l"));
+    let player = h.players.get(GUILD);
+    player.join(VOICE).await.unwrap();
+    player
+        .enqueue(songs(&["l", "b"], ALICE), Position::End, false)
+        .await
+        .unwrap();
+    playing(&player, "Song l").await;
+    for _ in 0..4 * MAX_RETRIES {
+        h.end(Some(Duration::from_secs(1800)));
+        playing(&player, "Song l").await;
+    }
+    assert!(h.announcements().is_empty(), "never skipped");
+    // Failures right after each restart still are.
+    for _ in 0..=MAX_RETRIES {
+        h.fail(Some(Duration::from_secs(2)));
+        tokio::task::yield_now().await;
+        wait_for(&player, |s| !s.loading).await;
+    }
+    playing(&player, "Song b").await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn loop_queue_never_requeues_an_item_that_cannot_play() {
     let mut h = Harness::new(0, None).await;

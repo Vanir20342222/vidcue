@@ -14,7 +14,7 @@ use vidcue_providers::sponsorblock::Segment;
 
 use super::links::valid_video_id;
 use super::queue::{AddedVia, Entry, SourceRef};
-use super::resolve::{ResolveError, Resolver};
+use super::resolve::{ResolveError, Resolver, transient};
 use super::source::{SourceInput, SourceSpec};
 use vidcue_linkresolve::{Matched, Resolver as LinkResolver};
 
@@ -372,7 +372,26 @@ pub fn track_of_entry(entry: &Entry, video_id: &str) -> vidcue_linkresolve::Trac
     }
 }
 
+/// Wait before a source is tried again after a network failure.
+const TRANSIENT_RETRY: Duration = Duration::from_secs(3);
+
 impl LiveSources {
+    /// [`Self::direct`], tried a second time when the network failed rather than the video.
+    async fn direct_retrying(
+        &self,
+        source: &SourceRef,
+        fresh: bool,
+    ) -> Result<Playable, LoadError> {
+        match self.direct(source, fresh).await {
+            Err(LoadError::Failed(reason)) if transient(&reason) => {
+                tracing::info!("network failure, trying once more: {reason}");
+                tokio::time::sleep(TRANSIENT_RETRY).await;
+                self.direct(source, fresh).await
+            }
+            result => result,
+        }
+    }
+
     /// One source as it is, without looking for alternatives.
     async fn direct(&self, source: &SourceRef, fresh: bool) -> Result<Playable, LoadError> {
         match source {
@@ -450,7 +469,7 @@ impl LiveSources {
                 Matched::Direct(page) => SourceRef::Page { url: page.url },
                 Matched::Unresolved(reason) => return Err(LoadError::Failed(reason)),
             };
-            match self.direct(&source, fresh).await {
+            match self.direct_retrying(&source, fresh).await {
                 Ok(playable) => {
                     return Ok(Playable {
                         resolved: Some(Box::new(source)),
@@ -458,6 +477,10 @@ impl LiveSources {
                     });
                 }
                 Err(LoadError::RateLimited) => return Err(LoadError::RateLimited),
+                // Says nothing about this upload: other uploads would fail the same way.
+                Err(LoadError::Failed(reason)) if transient(&reason) => {
+                    return Err(LoadError::Failed(reason));
+                }
                 Err(LoadError::Failed(reason)) => {
                     let id = match &source {
                         SourceRef::Youtube { video_id, .. } => video_id.clone(),
@@ -515,7 +538,12 @@ impl Sources for LiveSources {
                 self.play_track(&meta, fresh, vec![video_id.clone()]).await
             }
             SourceRef::Youtube { video_id, .. } if !entry.live => {
-                match self.direct(&entry.source, fresh).await {
+                match self.direct_retrying(&entry.source, fresh).await {
+                    // Avoiding the video for hours would replace songs with other uploads
+                    // long after an outage.
+                    Err(LoadError::Failed(reason)) if transient(&reason) => {
+                        Err(LoadError::Failed(reason))
+                    }
                     Err(LoadError::Failed(reason)) => {
                         // Blocked here (sign-in, age gate, region) or removed: another
                         // upload of the same song usually plays.
@@ -534,7 +562,7 @@ impl Sources for LiveSources {
                     other => other,
                 }
             }
-            other => self.direct(other, fresh).await,
+            other => self.direct_retrying(other, fresh).await,
         }
     }
 
@@ -711,5 +739,83 @@ mod tests {
         assert_eq!(spec.user_agent.as_deref(), Some("fixture/1"));
         assert_eq!(spec.headers.len(), 1);
         assert!(spec.copies_audio());
+    }
+
+    /// Fails with each error in turn.
+    struct Failing(std::sync::Mutex<Vec<&'static str>>);
+
+    impl super::super::resolve::NativeExtractor for Failing {
+        fn extract(
+            &self,
+            _: &str,
+            _: &str,
+            _: Option<String>,
+            _: Option<PathBuf>,
+        ) -> Result<serde_json::Value, String> {
+            let mut errors = self.0.lock().unwrap();
+            assert!(!errors.is_empty(), "asked more often than expected");
+            Err(errors.remove(0).to_owned())
+        }
+    }
+
+    fn failing_sources(errors: &[&'static str]) -> LiveSources {
+        let native = Arc::new(Failing(std::sync::Mutex::new(errors.to_vec())));
+        LiveSources {
+            catalog: Catalog::new().unwrap(),
+            resolver: Arc::new(
+                Resolver::new(
+                    native,
+                    PathBuf::from("/nonexistent/yt-dlp"),
+                    PathBuf::from("node"),
+                    Box::new(|_| None),
+                )
+                .unwrap()
+                .with_node(None),
+            ),
+            library_root: PathBuf::from("/nonexistent"),
+            bad_videos: Default::default(),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_outage_does_not_blacklist_the_video() {
+        let entry = entry_from_media(
+            &media("abcdefghijk", MediaKind::Song),
+            true,
+            None,
+            AddedVia::Slash,
+        )
+        .unwrap();
+        let down = "error sending request: dns error: failed to lookup address information";
+        let sources = failing_sources(&[down, down]);
+        let err = sources.playable(&entry, false).await.unwrap_err();
+        assert!(
+            matches!(&err, LoadError::Failed(r) if r.contains("dns error")),
+            "{err:?}"
+        );
+        assert!(sources.bad_videos.list().is_empty());
+        // A verdict about the video itself still avoids it.
+        let sources = failing_sources(&["This video is private"]);
+        assert!(sources.playable(&entry, false).await.is_err());
+        assert_eq!(sources.bad_videos.list(), ["abcdefghijk"]);
+    }
+
+    #[test]
+    fn network_failures_are_told_apart_from_verdicts() {
+        for text in [
+            "yt-dlp timed out",
+            "yt-dlp failed: ERROR: Unable to download API page: <urlopen error [Errno -3] Temporary failure in name resolution>",
+            "HTTP Error 503: Service Unavailable",
+        ] {
+            assert!(transient(text), "{text}");
+        }
+        for text in [
+            "Video unavailable",
+            "Sign in to confirm you're not a bot",
+            "HTTP Error 403 from the stream host",
+            "This video is not available in your country",
+        ] {
+            assert!(!transient(text), "{text}");
+        }
     }
 }
