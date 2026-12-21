@@ -2,6 +2,19 @@ package dev.ytui.android;
 
 /** The Rust MediaKind JSON contract uses lowercase names. */
 final class PlaybackPolicy {
+  /**
+   * Playback starts as soon as {@link #START_BUFFER_MS} is buffered (startup latency is
+   * unchanged), then the loader keeps 30-60 s ahead. The former 5-20 s window turned any slow CDN
+   * request, network handoff or stream renewal into a visible stall.
+   */
+  static final int MIN_BUFFER_MS = 30_000;
+
+  static final int MAX_BUFFER_MS = 60_000;
+  static final int START_BUFFER_MS = 100;
+
+  /** After a stall, resume with enough margin not to stall again within a second. */
+  static final int REBUFFER_MS = 1_500;
+
   /** Every automatic start must re-check visibility, including delayed handoffs. */
   static boolean mayAutoPlay(boolean uiVisible, boolean backgroundPlayback, boolean preview) {
     return uiVisible || (backgroundPlayback && !preview);

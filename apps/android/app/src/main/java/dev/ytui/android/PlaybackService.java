@@ -325,7 +325,12 @@ public final class PlaybackService extends MediaSessionService {
                     .PreloadStatus.specifiedRangeLoaded(250))
             .setRenderersFactory(renderers)
             .setLoadControl(new DefaultLoadControl.Builder()
-                .setBufferDurationsMs(5000, 20000, 100, 750).build());
+                .setBufferDurationsMs(
+                    PlaybackPolicy.MIN_BUFFER_MS,
+                    PlaybackPolicy.MAX_BUFFER_MS,
+                    PlaybackPolicy.START_BUFFER_MS,
+                    PlaybackPolicy.REBUFFER_MS)
+                .build());
     player = preloadBuilder.buildExoPlayer();
     // Build the preload manager only for an eligible, byte-warmed candidate.
     player.setAudioAttributes(
@@ -1118,6 +1123,11 @@ public final class PlaybackService extends MediaSessionService {
                 ? new androidx.media3.datasource.DefaultDataSource.Factory(this, http)
                 : sourceNetwork == null ? PlaybackCache.source(stream)
                     : PlaybackCache.preparedSource(stream, sourceNetwork);
+    if (!request.optBoolean("offline")
+        && !request.optBoolean("local")
+        && !media.optBoolean("live")
+        && !stream.optBoolean("live")
+        && !request.optBoolean("preview")) registerRenewal(request);
     long networkToken = token, networkStart = startedAt;
     java.util.concurrent.atomic.AtomicBoolean responseSeen =
         new java.util.concurrent.atomic.AtomicBoolean();
@@ -1167,7 +1177,11 @@ public final class PlaybackService extends MediaSessionService {
                   public long getRetryDelayMsFor(
                       androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo
                           info) {
+                    // A refused CDN URL was already renewed once by RenewingDataSource;
+                    // retrying it with backoff only delays the service's full refresh.
                     return rateLimited(info.exception)
+                            || StreamRenewal.refused(info.exception)
+                                && IndexedRangeDataSource.youtubeCdn(info.loadEventInfo.uri)
                         ? C.TIME_UNSET
                         : super.getRetryDelayMsFor(info);
                   }
@@ -1932,6 +1946,22 @@ public final class PlaybackService extends MediaSessionService {
     String host = android.net.Uri.parse(media.optString("url")).getHost();
     return Arrays.asList("youtube.com", "www.youtube.com", "music.youtube.com", "youtu.be")
         .contains(host);
+  }
+
+  /**
+   * Lets the data source swap a refused CDN URL of this item for a fresh one without stopping
+   * playback (see StreamRenewal). The resolution matches refreshStream's.
+   */
+  private void registerRenewal(JSONObject request) throws JSONException {
+    JSONObject resolve =
+        new JSONObject()
+            .put("op", "resolve")
+            .put("media", request.getJSONObject("media"))
+            .put("audio", request.optBoolean("audio"))
+            .put("quality", request.optString("quality", playbackQuality))
+            .put("audio_language", request.optString("audio_language", ""))
+            .put("fresh", true);
+    StreamRenewal.register(request.getJSONObject("stream"), () -> rpc(resolve));
   }
 
   void refreshStream() {
