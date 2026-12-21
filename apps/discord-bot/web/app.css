@@ -683,6 +683,8 @@ input[type="range"]:disabled::-webkit-slider-thumb { transform: scale(0); }
 .pl-stats { display: flex; align-items: center; gap: var(--s5); color: var(--text-2); font-weight: 600; font-variant-numeric: tabular-nums; }
 .stat { display: inline-flex; align-items: center; gap: 6px; }
 .stat svg.i { width: 18px; height: 18px; color: var(--text-3); }
+.pl-source { color: var(--text-2); text-decoration: none; min-width: 0; }
+.pl-source:hover, .pl-source:focus-visible { color: var(--text); text-decoration: underline; }
 .pl-art { width: 100%; aspect-ratio: 1; border-radius: var(--r-md); object-fit: cover; background: var(--solid-2); box-shadow: var(--shadow-3); }
 .pl-art.gen { font-size: 300px; }
 .pl-art.ph { display: grid; place-items: center; color: var(--text-3); }
