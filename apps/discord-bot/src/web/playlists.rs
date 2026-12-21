@@ -1,5 +1,5 @@
 //! Saved playlists on the dashboard: list, open, create (empty, from the queue or from a
-//! link), play, add, remove, move, rename and delete. Same rules as `/playlist`: anyone in the
+//! link), refresh from that link, play, add, remove, move, rename and delete. Same rules as `/playlist`: anyone in the
 //! server may create and play; changing a playlist is for its creator and DJs.
 
 use axum::Json;
@@ -169,7 +169,9 @@ pub async fn create(
             )
             .await
             .map_err(|t| err(StatusCode::BAD_REQUEST, &t))?;
-            (entries, Some(link), notice)
+            // Only a real link is kept as the source a refresh reloads from.
+            let source = is_link(&link).then_some(link);
+            (entries, source, notice)
         }
         _ => (Vec::new(), None, None),
     };
@@ -212,6 +214,68 @@ pub async fn create(
         Json(json!({ "ok": true, "text": text, "playlist": info_json(&ctx, &created, &[]) }))
             .into_response(),
     )
+}
+
+fn is_link(text: &str) -> bool {
+    text.starts_with("https://") || text.starts_with("http://")
+}
+
+/// Reloads a playlist saved from a link: its songs become the source's current songs.
+/// Edits made since (added, removed or moved songs) are replaced; the dashboard asks first.
+pub async fn refresh(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    Path((guild, id)): Path<(u64, i64)>,
+) -> ApiResult {
+    let ctx = guard(&state, &headers, guild, true).await?;
+    let info = load(&state, &ctx, id).await?;
+    if !may_edit(&ctx, &info) {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "Only its creator and DJs can change this playlist.",
+        ));
+    }
+    let Some(link) = info.source_url.clone().filter(|l| is_link(l)) else {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "This playlist was not saved from a link.",
+        ));
+    };
+    let user = ctx.session.user.id;
+    if !state.limiter.try_acquire(user) {
+        return Err(err(StatusCode::TOO_MANY_REQUESTS, "Slow down a little."));
+    }
+    let (entries, notice) = music::resolve_query_with(
+        &state.config,
+        &ctx.link.catalog,
+        &link,
+        SearchSource::Auto,
+        user,
+    )
+    .await
+    .map_err(|t| err(StatusCode::BAD_GATEWAY, &t))?;
+    if entries.is_empty() {
+        // Keep the saved songs rather than emptying the playlist on a bad answer.
+        return Err(err(StatusCode::BAD_GATEWAY, "That link has no songs now."));
+    }
+    let count = entries.len();
+    let before = state
+        .store
+        .call(move |conn| playlists::replace_items(conn, id, &entries))
+        .await
+        .map_err(db_error)?;
+    audit(
+        &state,
+        &ctx,
+        "playlist.refresh",
+        json!({ "id": id, "before": before, "tracks": count }),
+    );
+    let mut text = format!("Updated “{}”: {count} songs (was {before}).", info.name);
+    if let Some(notice) = notice {
+        text.push(' ');
+        text.push_str(&notice);
+    }
+    Ok(ok(&text))
 }
 
 #[derive(Deserialize)]

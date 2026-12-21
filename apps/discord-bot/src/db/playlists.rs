@@ -118,32 +118,56 @@ pub fn create(
 /// Appends entries; returns how many were added.
 pub fn append(conn: &mut Connection, playlist: i64, entries: &[Entry]) -> anyhow::Result<usize> {
     let tx = conn.transaction()?;
+    insert_items(&tx, playlist, entries)?;
+    tx.commit()?;
+    Ok(entries.len())
+}
+
+fn insert_items(
+    tx: &rusqlite::Transaction<'_>,
+    playlist: i64,
+    entries: &[Entry],
+) -> anyhow::Result<()> {
     let start: f64 = tx.query_row(
         "SELECT COALESCE(MAX(pos), -1) + 1 FROM playlist_items WHERE playlist_id = ?1",
         [playlist],
         |r| r.get(0),
     )?;
-    {
-        let mut insert = tx.prepare(
-            "INSERT INTO playlist_items (playlist_id, pos, kind, source_ref, title, artist,
-                 duration_ms, artwork_url)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        )?;
-        for (i, e) in entries.iter().enumerate() {
-            insert.execute(params![
-                playlist,
-                start + i as f64,
-                e.source.kind(),
-                serde_json::to_string(&e.source)?,
-                e.title,
-                e.artist,
-                e.duration_ms.map(|d| d as i64),
-                e.artwork,
-            ])?;
-        }
+    let mut insert = tx.prepare(
+        "INSERT INTO playlist_items (playlist_id, pos, kind, source_ref, title, artist,
+             duration_ms, artwork_url)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+    )?;
+    for (i, e) in entries.iter().enumerate() {
+        insert.execute(params![
+            playlist,
+            start + i as f64,
+            e.source.kind(),
+            serde_json::to_string(&e.source)?,
+            e.title,
+            e.artist,
+            e.duration_ms.map(|d| d as i64),
+            e.artwork,
+        ])?;
     }
+    Ok(())
+}
+
+/// Replaces every item with `entries` in one transaction: a refresh from the playlist's
+/// source link. Returns how many items it held before.
+pub fn replace_items(
+    conn: &mut Connection,
+    playlist: i64,
+    entries: &[Entry],
+) -> anyhow::Result<usize> {
+    let tx = conn.transaction()?;
+    let before = tx.execute(
+        "DELETE FROM playlist_items WHERE playlist_id = ?1",
+        [playlist],
+    )?;
+    insert_items(&tx, playlist, entries)?;
     tx.commit()?;
-    Ok(entries.len())
+    Ok(before)
 }
 
 /// The playlist's items in order, as queue entries requested by `requester`.
@@ -325,6 +349,36 @@ mod tests {
         let mut conn = crate::db::open_in_memory().unwrap();
         crate::db::migrate(&mut conn).unwrap();
         conn
+    }
+
+    #[test]
+    fn replace_items_swaps_the_snapshot_and_keeps_the_source_link() {
+        let mut conn = conn();
+        let link = "https://open.spotify.com/playlist/fixture";
+        let id = create(&conn, G, "Later", Some(7), Some(link))
+            .unwrap()
+            .unwrap();
+        append(
+            &mut conn,
+            id,
+            &[test_entry("a", None), test_entry("b", None)],
+        )
+        .unwrap();
+        let fresh = [
+            test_entry("b", None),
+            test_entry("c", None),
+            test_entry("d", None),
+        ];
+        assert_eq!(replace_items(&mut conn, id, &fresh).unwrap(), 2);
+        let titles: Vec<_> = items(&conn, id, None, AddedVia::Web)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.title)
+            .collect();
+        let want: Vec<_> = fresh.iter().map(|e| e.title.clone()).collect();
+        assert_eq!(titles, want);
+        let info = get(&conn, G, id).unwrap().unwrap();
+        assert_eq!((info.tracks, info.source_url.as_deref()), (3, Some(link)));
     }
 
     #[test]

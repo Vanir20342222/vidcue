@@ -54,6 +54,7 @@ const ICONS = {
   lock: { s: "M6.5 11h11a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 19.5v-7A1.5 1.5 0 0 1 6.5 11zM8 11V8a4 4 0 0 1 8 0v3" },
   sort: { s: "M7 4v16M3.5 16.5 7 20l3.5-3.5M17 20V4M13.5 7.5 17 4l3.5 3.5" },
   folder: { s: "M3 7.5A1.5 1.5 0 0 1 4.5 6h4.4l2 2.2h8.6A1.5 1.5 0 0 1 21 9.7v8.8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z" },
+  refresh: { s: "M20 11a8 8 0 0 0-14.9-3.5M4 4v4h4M4 13a8 8 0 0 0 14.9 3.5M20 20v-4h-4" },
   link: { s: "M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1" },
   servers: { s: "M5.5 4h4A1.5 1.5 0 0 1 11 5.5v4A1.5 1.5 0 0 1 9.5 11h-4A1.5 1.5 0 0 1 4 9.5v-4A1.5 1.5 0 0 1 5.5 4zM14.5 4h4A1.5 1.5 0 0 1 20 5.5v4a1.5 1.5 0 0 1-1.5 1.5h-4A1.5 1.5 0 0 1 13 9.5v-4A1.5 1.5 0 0 1 14.5 4zM5.5 13h4a1.5 1.5 0 0 1 1.5 1.5v4A1.5 1.5 0 0 1 9.5 20h-4A1.5 1.5 0 0 1 4 18.5v-4A1.5 1.5 0 0 1 5.5 13zM14.5 13h4a1.5 1.5 0 0 1 1.5 1.5v4a1.5 1.5 0 0 1-1.5 1.5h-4a1.5 1.5 0 0 1-1.5-1.5v-4a1.5 1.5 0 0 1 1.5-1.5z" },
   check: { s: "M5 12.5l4.5 4.5L19 7" },
@@ -893,6 +894,22 @@ async function saveQueue() {
   } catch (e) { toast(e.message, true); return false; }
 }
 
+// Saves a pasted playlist or album link as a playlist without queueing it. The server
+// keeps the link, so the playlist can be refreshed from its source later.
+async function saveLink(link) {
+  const v = await dialog({ icon: "save", title: "Save for later", ok: "Save", okIcon: "save", fields: [NAME_FIELD()] });
+  if (!v) return false;
+  toast("Saving…");
+  try {
+    const r = await api(`/api/g/${S.guild}/playlists`, { json: { name: v.name, from: "link", link } });
+    toast(r.text);
+    return true;
+  } catch (e) { toast(e.message, true); return false; }
+}
+
+const isWebLink = (u) => /^https?:\/\//.test(u || "");
+const hostOf = (u) => { try { return new URL(u).hostname.replace(/^(www|open|music)\./, ""); } catch { return ""; } };
+
 const NAME_FIELD = (value = "") => ({ name: "name", icon: "playlists", placeholder: "Playlist name", value, max: 60 });
 
 // The one dialog: an icon and a title, optional fields, one confirm button and a close icon.
@@ -1113,10 +1130,12 @@ function row(e, isLink) {
   const can = S.data.me.can_add;
   const local = e.kind === "local";
   const add = () => enqueue(e.ref, "end", isLink || local ? undefined : searchSource === "library" ? "library" : undefined);
-  const acts = rowActions(e, can ? [
-    ["playNext", "Play next", () => enqueue(e.ref, "next"), { add: true }],
-    ["addQueue", "Add to queue", add, { add: true, cls: "keep" }],
-  ] : []);
+  const acts = rowActions(e, [
+    can ? ["playNext", "Play next", () => enqueue(e.ref, "next"), { add: true }] : null,
+    can ? ["addQueue", "Add to queue", add, { add: true, cls: "keep" }] : null,
+    // Anyone may save a link as a playlist, even outside a voice channel.
+    isLink ? ["save", "Save for later", () => saveLink(e.ref)] : null,
+  ]);
   return h("div.row" + (can ? ".clickable" : ""), { on: { click: async (ev) => { if (can && !ev.target.closest("button") && await add()) confirmed(acts.querySelector(".keep")); } } },
     cover(e, "thumb"),
     trackText(e, e.kind === "link" ? "" : e.artist || ""),
@@ -1236,12 +1255,17 @@ async function viewPlaylist(main, id) {
           h("h1.pl-title", { text: p.name }),
           h("div.pl-stats", {},
             h("span.stat", { title: `${p.tracks} songs` }, icon("note"), String(p.tracks)),
-            p.duration_ms ? h("span.stat", { title: "Length" }, icon("clock"), dur(p.duration_ms)) : null),
+            p.duration_ms ? h("span.stat", { title: "Length" }, icon("clock"), dur(p.duration_ms)) : null,
+            isWebLink(p.source_url) ? h("a.stat.pl-source", { href: p.source_url, target: "_blank", rel: "noopener noreferrer", title: "Saved from this link" }, icon("link"), hostOf(p.source_url) || "Source") : null),
           h("div.np-actions", {},
             h("button.icon-btn.play.xl", { type: "button", title: "Play", "aria-label": "Play", disabled: !can || !p.tracks, on: { click: () => play({}) } }, icon("play")),
             iconBtn("shuffle", "Shuffle", () => play({ shuffle: true }), { disabled: !can || !p.tracks }),
             iconBtn("playNext", "Play next", () => play({ position: "next" }), { disabled: !can || !p.tracks }),
             p.can_edit ? iconBtn("add", "Add songs", async () => { const v = await dialog({ icon: "add", title: "Add songs", ok: "Add", okIcon: "add", fields: [{ name: "query", icon: "search", placeholder: "Song or link" }] }); if (v) { toast("Adding…"); post("add", v); } }) : null,
+            p.can_edit && isWebLink(p.source_url) ? iconBtn("refresh", "Update from the link", async () => {
+              if (!(await dialog({ icon: "refresh", title: "Update from the link? This replaces edits made here.", ok: "Update", okIcon: "refresh", fields: [] }))) return;
+              toast("Updating…"); post("refresh", {});
+            }) : null,
             p.can_edit ? iconBtn("edit", "Rename", async () => { const v = await dialog({ icon: "edit", title: "Rename", ok: "Save", fields: [NAME_FIELD(p.name)] }); if (v) post("rename", v); }) : null,
             p.can_edit ? iconBtn("trash", "Delete playlist", async () => {
               if (!(await dialog({ icon: "trash", title: `Delete “${p.name}”?`, ok: "Delete", okIcon: "trash", danger: true }))) return;

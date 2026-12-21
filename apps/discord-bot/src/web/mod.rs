@@ -145,6 +145,10 @@ pub fn router(state: WebState) -> Router {
         .route("/api/g/{guild}/playlists/{id}/move", post(playlists::move_item))
         .route("/api/g/{guild}/playlists/{id}/rename", post(playlists::rename))
         .route(
+            "/api/g/{guild}/playlists/{id}/refresh",
+            post(playlists::refresh),
+        )
+        .route(
             "/api/g/{guild}/settings",
             get(api::get_settings).post(api::put_settings),
         )

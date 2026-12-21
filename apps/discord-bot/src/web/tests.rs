@@ -287,6 +287,16 @@ async fn api_needs_a_session_and_writes_need_csrf() {
         StatusCode::FORBIDDEN,
         "playlist reorder without CSRF"
     );
+    let refresh = Request::post("/api/g/100000000000000001/playlists/1/refresh")
+        .header(header::COOKIE, &cookie)
+        .body(Body::empty())
+        .unwrap();
+    let r = router(st.clone()).oneshot(refresh).await.unwrap();
+    assert_eq!(
+        r.status(),
+        StatusCode::FORBIDDEN,
+        "playlist refresh without CSRF"
+    );
     // Playlist rows are addressed by item id; the old position shape is refused outright
     // rather than read as a position that could point at another song.
     for (path, body) in [
