@@ -192,6 +192,17 @@ impl Harness {
         });
     }
 
+    /// `playable` calls for one song.
+    fn calls_for(&self, short: &str) -> Vec<(String, bool)> {
+        let id = vid(short);
+        let calls = self.sources.calls.lock().unwrap();
+        calls.iter().filter(|(v, _)| *v == id).cloned().collect()
+    }
+
+    fn prepared(&self) -> Vec<Option<SourceSpec>> {
+        self.backend.state.lock().unwrap().prepared.clone()
+    }
+
     fn announcements(&mut self) -> Vec<String> {
         let mut out = Vec::new();
         while let Ok(a) = self.announced.try_recv() {
@@ -299,8 +310,9 @@ async fn a_failing_stream_is_re_resolved_at_its_position_then_skipped() {
             spec(&vid("a")).starting_at(Duration::from_secs(90)),
         ]
     );
-    let calls = h.sources.calls.lock().unwrap().clone();
-    assert_eq!(calls[1..], [(vid("a"), true), (vid("a"), true)]);
+    // Song b, next in the queue, is resolved once while a plays; a's restarts use fresh URLs.
+    assert_eq!(h.calls_for("b"), [(vid("b"), false)]);
+    assert_eq!(h.calls_for("a")[1..], [(vid("a"), true), (vid("a"), true)]);
 
     // Third failure: skipped with a message.
     h.fail(None);
@@ -376,10 +388,7 @@ async fn unresolvable_items_are_skipped_and_rate_limits_halt() {
     // /resume tries again with a fresh URL.
     assert_eq!(player.op(Op::Resume).await.unwrap(), "Resumed.");
     playing(&player, "Song b").await;
-    assert_eq!(
-        h.sources.calls.lock().unwrap().last(),
-        Some(&(vid("b"), true))
-    );
+    assert_eq!(h.calls_for("b").last(), Some(&(vid("b"), true)));
 }
 
 /// 2026-12-18: YouTube refused every stream and the player skipped through 65 songs in five
@@ -757,7 +766,7 @@ async fn a_restart_restores_the_queue_and_position() {
     );
     assert!((gain - 0.7).abs() < 1e-6);
     assert_eq!(
-        h2.sources.calls.lock().unwrap().clone(),
+        h2.calls_for("a"),
         [(vid("a"), true)],
         "a restart never trusts a cached URL"
     );
@@ -1036,4 +1045,65 @@ async fn a_join_command_while_away_forgets_the_old_channel() {
     tokio::time::sleep(Duration::from_secs(5)).await;
     assert!(!h.backend.calls().contains(&Call::Join(VOICE)));
     assert_eq!(player.status().await.unwrap().channel, Some(OTHER));
+}
+
+/// Owner request 2026-12-21: no loading between songs. The next song resolves while the
+/// current one plays, its ffmpeg starts in the last 20 s, and the end starts it without a
+/// second resolve.
+#[tokio::test(start_paused = true)]
+async fn the_next_song_is_resolved_early_and_warmed_before_the_end() {
+    let h = Harness::new(0, None).await;
+    let player = h.players.get(GUILD);
+    player.join(VOICE).await.unwrap();
+    player
+        .enqueue(songs(&["a", "b"], ALICE), Position::End, false)
+        .await
+        .unwrap();
+    playing(&player, "Song a").await;
+    wait_for(&player, |_| !h.calls_for("b").is_empty()).await;
+    assert!(h.prepared().is_empty(), "not warmed long before the end");
+
+    // 165 s into the 180 s song: inside the last 20 s.
+    tokio::time::sleep(Duration::from_secs(165)).await;
+    wait_for(&player, |_| !h.prepared().is_empty()).await;
+    assert_eq!(h.prepared(), [Some(spec(&vid("b")))]);
+
+    h.finish();
+    playing(&player, "Song b").await;
+    assert_eq!(h.plays(), [spec(&vid("a")), spec(&vid("b"))]);
+    assert_eq!(
+        h.calls_for("b"),
+        [(vid("b"), false)],
+        "resolved once, ahead"
+    );
+}
+
+/// A queue change that puts another song next prefetches that one, and a warmed-up song that
+/// is no longer next is discarded.
+#[tokio::test(start_paused = true)]
+async fn a_queue_change_retargets_the_prefetch() {
+    let h = Harness::new(0, None).await;
+    let player = h.players.get(GUILD);
+    player.join(VOICE).await.unwrap();
+    player
+        .enqueue(songs(&["a", "b"], ALICE), Position::End, false)
+        .await
+        .unwrap();
+    playing(&player, "Song a").await;
+    tokio::time::sleep(Duration::from_secs(165)).await;
+    wait_for(&player, |_| !h.prepared().is_empty()).await;
+
+    player
+        .enqueue(songs(&["c"], BOB), Position::Next, false)
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    wait_for(&player, |_| h.prepared().len() >= 3).await;
+    assert_eq!(
+        h.prepared(),
+        [Some(spec(&vid("b"))), None, Some(spec(&vid("c")))]
+    );
+    h.finish();
+    playing(&player, "Song c").await;
+    assert_eq!(h.calls_for("c"), [(vid("c"), false)]);
 }

@@ -254,6 +254,11 @@ enum Internal {
         generation: u64,
         segments: Vec<Segment>,
     },
+    /// The next item, resolved while the current one plays.
+    Prefetched {
+        generation: u64,
+        result: Result<Playable, LoadError>,
+    },
 }
 
 /// Sends commands to one guild's player task.

@@ -37,6 +37,8 @@ struct FakeState {
     track: u64,
     /// What songbird's `Call::current_channel` would say.
     connected: Option<ChannelId>,
+    /// `prepare` requests, kept apart from `calls` so the existing call lists stay exact.
+    prepared: Vec<Option<SourceSpec>>,
 }
 
 #[derive(Default)]
@@ -144,6 +146,10 @@ impl AudioBackend for FakeBackend {
             .calls
             .push(Call::Control(control));
         Ok(())
+    }
+
+    async fn prepare(&self, _guild: GuildId, source: Option<SourceSpec>) {
+        self.state.lock().unwrap().prepared.push(source);
     }
 
     async fn connected_channel(&self, _guild: GuildId) -> Option<ChannelId> {

@@ -4,6 +4,9 @@
 use super::watchdog::{Action, Input, Watchdog};
 use super::*;
 
+#[path = "prefetch.rs"]
+mod prefetch;
+
 struct Current {
     track: TrackId,
     /// The spec this track started from; `spec.start` is its offset in the input.
@@ -107,6 +110,9 @@ pub(super) struct Actor<B: AudioBackend> {
     /// Bumped whenever a load starts or is cancelled.
     load_gen: u64,
     loading: bool,
+    /// The next item, resolved (and near the end warmed up) before it is needed.
+    prefetch: Option<prefetch::Prefetch>,
+    prefetch_gen: u64,
     autoplaying: bool,
     /// Where the current item resumes while nothing plays it (rate limit, leave, restore).
     resume_at: Duration,
@@ -170,6 +176,8 @@ impl<B: AudioBackend> Actor<B> {
             item_gen: 0,
             load_gen: 0,
             loading: false,
+            prefetch: None,
+            prefetch_gen: 0,
             autoplaying: false,
             resume_at: Duration::ZERO,
             retries: 0,
@@ -577,6 +585,7 @@ impl<B: AudioBackend> Actor<B> {
                 if std::mem::take(&mut self.pending_pause) {
                     self.pause_track(true).await;
                 }
+                self.prefetch_next().await;
                 Ok(())
             }
             Err(err) => {
@@ -641,6 +650,19 @@ impl<B: AudioBackend> Actor<B> {
             return;
         }
         self.loading = true;
+        // Resolved while the previous item played: no wait on YouTube. It goes through the
+        // internal queue like any load, handled on the actor's next turn.
+        if start.is_zero()
+            && !fresh
+            && let Some(result) = self.take_prefetched(&entry)
+        {
+            let _ = self.internal_tx.send(Internal::Loaded {
+                generation: self.load_gen,
+                start,
+                result,
+            });
+            return;
+        }
         let (sources, tx, generation) = (
             self.services.sources.clone(),
             self.internal_tx.clone(),
@@ -679,6 +701,9 @@ impl<B: AudioBackend> Actor<B> {
                 segments,
             } if generation == self.item_gen => {
                 self.segments = segments;
+            }
+            Internal::Prefetched { generation, result } => {
+                self.on_prefetched(generation, result).await;
             }
             _ => {}
         }
@@ -1258,6 +1283,7 @@ impl<B: AudioBackend> Actor<B> {
         if self.loading {
             return;
         }
+        self.prefetch_next().await;
         let Some(current) = self.current.as_ref() else {
             return;
         };
