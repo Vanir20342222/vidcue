@@ -17,6 +17,9 @@ use super::mpv::{Lives, Load, Mpv, Snapshot};
 use crate::app::{App, Prefs, Route, ToastAction, ToastKind};
 use crate::backend::{Backend, op};
 
+#[path = "preload.rs"]
+mod preload;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Source {
     Stream,
@@ -43,6 +46,8 @@ pub struct Now {
     pub context_entry: bool,
     pub from_history: bool,
     pub committed: bool,
+    /// The engine took the queue commit, so a peek now returns what follows this item.
+    pub settled: bool,
     pub renewed: bool,
     pub token: u64,
     pub resume_at: Option<f64>,
@@ -79,6 +84,7 @@ impl Now {
             context_entry: false,
             from_history: false,
             committed: false,
+            settled: false,
             renewed: false,
             token,
             resume_at: None,
@@ -168,6 +174,10 @@ pub struct Player {
     pub fullscreen: bool,
     pub lyrics: crate::lyrics::Lyrics,
     handled_end: u64,
+    preload: Option<preload::Preload>,
+    preload_next: bool,
+    /// Bumped whenever Up next changes, so a preload can be checked against it.
+    queue_rev: u64,
     loaded_token: Option<u64>,
     last_saved: f64,
     token: u64,
@@ -216,6 +226,9 @@ impl Player {
             fullscreen: false,
             lyrics: Default::default(),
             handled_end: 0,
+            preload: None,
+            preload_next: true,
+            queue_rev: 0,
             loaded_token: None,
             last_saved: 0.0,
             token: 0,
@@ -264,6 +277,7 @@ impl Player {
     pub fn apply_config(&mut self, c: &Config) {
         self.resume = c.resume_on_play;
         self.autoplay = c.autoplay_related;
+        self.preload_next = c.preload_next;
         self.seek_seconds = c.seek_seconds.clamp(1, 600) as f64;
         self.sponsor_mode = c.playback_sponsorblock.clone();
         self.quality = c.download.quality.clone();
@@ -373,8 +387,15 @@ impl Player {
                     .filter_map(|m| serde_json::from_value(m.clone()).ok())
                     .collect();
                 app.player.context = v["context"].clone();
+                app.player.queue_rev += 1;
             }
         });
+    }
+
+    /// The next item's URL when it is already preloaded in mpv.
+    #[cfg(test)]
+    pub fn preloaded(&self) -> Option<&str> {
+        self.preload.as_ref().and_then(preload::Preload::url)
     }
 
     /// Context items (the tail after the queue), as the engine reports them.
@@ -702,75 +723,12 @@ fn resolve(app: &mut App, token: u64, fresh: bool, start: Option<f64>) {
         now.resolving = false;
         match r {
             Ok(v) => {
-                let url = v["url"].as_str().unwrap_or_default().to_owned();
-                if url.is_empty() {
+                let captions_on = app.player.captions_on;
+                let Some(load_spec) = apply_resolved(now, &v, captions_on, start) else {
                     now.error = Some("The provider returned no playable stream".into());
                     return;
-                }
-                now.live = v["live"].as_bool().unwrap_or(now.media.live);
-                now.qualities = v["video_qualities"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_u64)
-                    .map(|q| q as u32)
-                    .collect();
-                now.audio_tracks = v["audio_tracks"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|t| {
-                        Some((
-                            t["language"].as_str()?.to_owned(),
-                            t["label"].as_str().unwrap_or_default().to_owned(),
-                        ))
-                    })
-                    .collect();
-                if now.audio_language.is_none() {
-                    now.audio_language = v["audio_language"].as_str().map(str::to_owned);
-                }
-                now.captions = v["catalog"]["captions"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|c| {
-                        Some((
-                            c["label"].as_str()?.to_owned(),
-                            c["url"].as_str()?.to_owned(),
-                        ))
-                    })
-                    .take(40)
-                    .collect();
-                now.resolution_route = v["resolution_route"].as_str().map(str::to_owned);
-                fill_metadata(&mut now.media, &v);
-                now.headers = v["headers"]
-                    .as_object()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
-                    .collect();
-                let captions_on = app.player.captions_on;
-                let caption = captions_on
-                    .then(|| preferred_caption(&now.captions))
-                    .flatten();
-                now.caption = caption;
-                let load_spec = Load {
-                    url,
-                    audio_url: v["audio_url"]
-                        .as_str()
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned),
-                    headers: now.headers.clone(),
-                    start: start.or(now.resume_at),
-                    title: Some(now.media.title.clone()),
-                    subtitles: now
-                        .captions
-                        .iter()
-                        .map(|(l, u)| (u.clone(), l.clone()))
-                        .collect(),
-                    audio_only: now.audio,
-                    ..Default::default()
                 };
+                let caption = now.caption;
                 load(app, token, load_spec);
                 if let Some(i) = caption {
                     app.player.set_caption(Some(i));
@@ -795,6 +753,77 @@ fn resolve(app: &mut App, token: u64, fresh: bool, start: Option<f64>) {
             }
         }
     });
+}
+
+/// Fills `now` from a `resolve` reply and returns the file to load; `None` without a stream.
+fn apply_resolved(now: &mut Now, v: &Value, captions_on: bool, start: Option<f64>) -> Option<Load> {
+    let url = v["url"].as_str().unwrap_or_default().to_owned();
+    if url.is_empty() {
+        return None;
+    }
+    now.live = v["live"].as_bool().unwrap_or(now.media.live);
+    now.qualities = v["video_qualities"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_u64)
+        .map(|q| q as u32)
+        .collect();
+    now.audio_tracks = v["audio_tracks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| {
+            Some((
+                t["language"].as_str()?.to_owned(),
+                t["label"].as_str().unwrap_or_default().to_owned(),
+            ))
+        })
+        .collect();
+    if now.audio_language.is_none() {
+        now.audio_language = v["audio_language"].as_str().map(str::to_owned);
+    }
+    now.captions = v["catalog"]["captions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| {
+            Some((
+                c["label"].as_str()?.to_owned(),
+                c["url"].as_str()?.to_owned(),
+            ))
+        })
+        .take(40)
+        .collect();
+    now.resolution_route = v["resolution_route"].as_str().map(str::to_owned);
+    fill_metadata(&mut now.media, v);
+    now.headers = v["headers"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+        .collect();
+    let caption = captions_on
+        .then(|| preferred_caption(&now.captions))
+        .flatten();
+    now.caption = caption;
+    Some(Load {
+        url,
+        audio_url: v["audio_url"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
+        headers: now.headers.clone(),
+        start: start.or(now.resume_at),
+        title: Some(now.media.title.clone()),
+        subtitles: now
+            .captions
+            .iter()
+            .map(|(l, u)| (u.clone(), l.clone()))
+            .collect(),
+        audio_only: now.audio,
+        ..Default::default()
+    })
 }
 
 fn preferred_caption(captions: &[(String, String)]) -> Option<usize> {
@@ -994,6 +1023,9 @@ pub fn next(app: &mut App, automatic: bool) {
         return;
     }
     save_position(&app.be, &now, &app.player.snap);
+    if preload::skip_to(app, automatic) {
+        return;
+    }
     let context_id = now.context_id.clone();
     let mut req = json!({ "shuffle": app.player.shuffle });
     if let Some(c) = &context_id {
@@ -1131,6 +1163,10 @@ pub fn tick(app: &mut App, tx: &mut Tx) -> bool {
     let sig = app.player.signature();
     let mut changed = sig != app.player.signature;
     app.player.signature = sig;
+    // mpv moved on to the preloaded next item by itself.
+    if preload::take_over(app) {
+        return true;
+    }
     let Some(now) = app.player.now.clone() else {
         return changed;
     };
@@ -1153,9 +1189,15 @@ pub fn tick(app: &mut App, tx: &mut Tx) -> bool {
             );
         }
         if let Some(ctx) = &now.context_id {
-            app.be.call(op("queue_commit", json!({ "url": now.media.url, "context_entry": now.context_entry, "context_id": ctx })), |app, _, _| {
+            let token = now.token;
+            app.be.call(op("queue_commit", json!({ "url": now.media.url, "context_entry": now.context_entry, "context_id": ctx })), move |app, _, _| {
+                if let Some(n) = app.player.now.as_mut().filter(|n| n.token == token) {
+                    n.settled = true;
+                }
                 app.player.refresh_up_next(&app.be)
             });
+        } else if let Some(n) = &mut app.player.now {
+            n.settled = true;
         }
         changed = true;
     }
@@ -1192,6 +1234,7 @@ pub fn tick(app: &mut App, tx: &mut Tx) -> bool {
         }
         return true;
     }
+    preload::tick(app);
 
     // SponsorBlock: skip, or just mark segments.
     if app.player.sponsor_mode == "skip"

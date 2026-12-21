@@ -52,6 +52,9 @@ pub struct Snapshot {
     pub generation: u64,
     /// Bumped on completion or failure, including after replaying the same file.
     pub end_sequence: u64,
+    /// mpv's playlist entry id of the file playing now; a preloaded entry that took over
+    /// shows up here first.
+    pub entry_id: i64,
 }
 
 /// One file to play.
@@ -247,10 +250,34 @@ struct Inner {
     target: AtomicU64,
     stop: AtomicBool,
     pending_subs: Mutex<Vec<(String, String)>>,
+    /// The next file, already in mpv's playlist so it opens and buffers before this one ends.
+    queued: Mutex<Option<(i64, Load)>>,
     frames: AtomicU64,
 }
 
 impl Inner {
+    /// Clears what described the previous file, for `load` starting now.
+    fn reset_for(&self, load: &Load) {
+        {
+            let mut s = self.snapshot.lock().unwrap();
+            s.loaded = false;
+            s.eof = false;
+            s.error = None;
+            s.time = load.start.unwrap_or(0.0);
+            s.duration = None;
+            s.title = load.title.clone();
+            s.sub_text = None;
+            s.video_size = None;
+            s.dims = (0, 0);
+            s.generation += 1;
+        }
+        self.lives.set_progress(0.0);
+        self.lives.buffered.set(0.0);
+        self.lives.time.set("0:00");
+        self.lives.time_of.set("0:00 / 0:00");
+        *self.pending_subs.lock().unwrap() = load.subtitles.clone();
+    }
+
     fn wake(&self) {
         if let Some(w) = self.waker.lock().unwrap().as_ref() {
             w();
@@ -291,6 +318,9 @@ impl Mpv {
             ("demuxer-max-bytes", "192MiB"),
             ("demuxer-max-back-bytes", "64MiB"),
             ("demuxer-readahead-secs", "30"),
+            // Open and buffer the next playlist entry while this one finishes.
+            ("prefetch-playlist", "yes"),
+            ("gapless-audio", "weak"),
             ("network-timeout", "20"),
             ("sub-visibility", "no"),
             ("sub-auto", "no"),
@@ -321,6 +351,7 @@ impl Mpv {
             target: AtomicU64::new((1280u64 << 32) | 720),
             stop: AtomicBool::new(false),
             pending_subs: Mutex::default(),
+            queued: Mutex::default(),
             frames: AtomicU64::new(0),
         });
         for (i, (name, format)) in OBSERVED.iter().enumerate() {
@@ -422,23 +453,8 @@ impl Mpv {
     }
 
     pub fn load(&self, load: &Load) {
-        {
-            let mut s = self.inner.snapshot.lock().unwrap();
-            s.loaded = false;
-            s.eof = false;
-            s.error = None;
-            s.time = load.start.unwrap_or(0.0);
-            s.duration = None;
-            s.title = load.title.clone();
-            s.sub_text = None;
-            s.video_size = None;
-            s.dims = (0, 0);
-            s.generation += 1;
-        }
-        self.inner.lives.set_progress(0.0);
-        self.inner.lives.buffered.set(0.0);
-        self.inner.lives.time.set("0:00");
-        self.inner.lives.time_of.set("0:00 / 0:00");
+        *self.inner.queued.lock().unwrap() = None;
+        self.inner.reset_for(load);
         self.inner.surface.clear();
         self.command(&["change-list", "http-header-fields", "clr", ""]);
         let mut user_agent = String::new();
@@ -485,12 +501,53 @@ impl Mpv {
         self.set("force-media-title", load.title.as_deref().unwrap_or(""));
         self.set_flag("pause", load.paused);
         self.set_flag("mute", load.muted);
-        *self.inner.pending_subs.lock().unwrap() = load.subtitles.clone();
         self.command_async(&["loadfile", &load.url, "replace"]);
         self.inner.wake();
     }
 
+    /// Puts `load` after the playing file, replacing any earlier preload. mpv opens it ahead
+    /// of time (`prefetch-playlist`) and switches to it at the end without a gap. Returns the
+    /// entry's id, which [`Snapshot::entry_id`] reports once it plays.
+    pub fn preload(&self, load: &Load) -> Option<i64> {
+        self.clear_preload();
+        let options = preload_options(load);
+        if !self.command(&["loadfile", &load.url, "append", "-1", &options]) {
+            return None;
+        }
+        let mut count: i64 = 0;
+        let mut id: i64 = 0;
+        let ok = unsafe {
+            mpv_get_property(
+                self.inner.mpv.0,
+                c("playlist-count").as_ptr(),
+                MPV_FORMAT_INT64,
+                (&mut count as *mut i64).cast(),
+            ) >= 0
+                && count > 0
+                && mpv_get_property(
+                    self.inner.mpv.0,
+                    c(&format!("playlist/{}/id", count - 1)).as_ptr(),
+                    MPV_FORMAT_INT64,
+                    (&mut id as *mut i64).cast(),
+                ) >= 0
+        };
+        if !ok {
+            self.clear_preload();
+            return None;
+        }
+        *self.inner.queued.lock().unwrap() = Some((id, load.clone()));
+        Some(id)
+    }
+
+    /// Drops the preloaded next file; the playing one continues.
+    pub fn clear_preload(&self) {
+        if self.inner.queued.lock().unwrap().take().is_some() {
+            self.command(&["playlist-clear"]);
+        }
+    }
+
     pub fn stop(&self) {
+        *self.inner.queued.lock().unwrap() = None;
         self.command(&["stop"]);
         self.inner.surface.clear();
         let mut s = self.inner.snapshot.lock().unwrap();
@@ -604,6 +661,65 @@ fn level(v: &Value, key: &str) -> Option<f32> {
     }
 }
 
+/// `loadfile` per-file options for a preloaded entry. Each value is length-quoted (`%N%`), so
+/// commas in signed URLs and headers pass through; every option the next file needs is set
+/// here because `load` changed the global values for the playing one.
+fn preload_options(load: &Load) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut push = |k: &str, v: &str| out.push(format!("{k}=%{}%{v}", v.len()));
+    let mut user_agent = "Mozilla/5.0".to_owned();
+    let mut headers = Vec::new();
+    for (k, v) in &load.headers {
+        if k.eq_ignore_ascii_case("user-agent") {
+            user_agent = v.clone();
+        } else if !k.contains(['\r', '\n']) && !v.contains(['\r', '\n']) {
+            headers.push(format!("{k}: {v}"));
+        }
+    }
+    push("user-agent", &user_agent);
+    push("http-header-fields", &escape_list(&headers));
+    push(
+        "audio-files",
+        &load
+            .audio_url
+            .iter()
+            .map(|a| escape_path(a))
+            .collect::<String>(),
+    );
+    push(
+        "start",
+        &load
+            .start
+            .filter(|s| *s > 1.0)
+            .map(|s| format!("{s:.3}"))
+            .unwrap_or_else(|| "none".into()),
+    );
+    push(
+        "end",
+        &load
+            .end
+            .map(|e| format!("{e:.3}"))
+            .unwrap_or_else(|| "none".into()),
+    );
+    push("vid", if load.audio_only { "no" } else { "auto" });
+    push("force-media-title", load.title.as_deref().unwrap_or(""));
+    out.join(",")
+}
+
+/// A string-list value: items joined by `,`, with `\` and `,` escaped.
+fn escape_list(items: &[String]) -> String {
+    items
+        .iter()
+        .map(|i| i.replace('\\', "\\\\").replace(',', "\\,"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// A one-item path list: `\` and the `:` separator escaped.
+fn escape_path(p: &str) -> String {
+    p.replace('\\', "\\\\").replace(':', "\\:")
+}
+
 fn event_loop(inner: &Inner) {
     let mpv = inner.mpv.0;
     loop {
@@ -614,6 +730,25 @@ fn event_loop(inner: &Inner) {
         match ev.event_id {
             MPV_EVENT_NONE => continue,
             MPV_EVENT_SHUTDOWN => return,
+            MPV_EVENT_START_FILE => {
+                let id = unsafe { (*(ev.data as *const mpv_event_start_file)).playlist_entry_id };
+                let took_over = {
+                    let mut q = inner.queued.lock().unwrap();
+                    q.take_if(|(qid, _)| *qid == id).map(|(_, load)| load)
+                };
+                if let Some(load) = &took_over {
+                    inner.reset_for(load);
+                    if load.audio_only {
+                        inner.surface.clear();
+                    }
+                    // Forget the finished entry; the playlist only ever holds now and next.
+                    let args = [c("playlist-clear")];
+                    let mut ptrs = [args[0].as_ptr(), std::ptr::null()];
+                    unsafe { mpv_command_async(mpv, 0, ptrs.as_mut_ptr()) };
+                }
+                inner.snapshot.lock().unwrap().entry_id = id;
+                inner.wake();
+            }
             MPV_EVENT_FILE_LOADED => {
                 refresh_size(inner);
                 let subs = std::mem::take(&mut *inner.pending_subs.lock().unwrap());
@@ -1124,6 +1259,154 @@ mod tests {
             mpv.frames() - before
         );
         assert_eq!(mpv.snapshot().video_size, Some((640, 360)));
+        drop(mpv);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A preloaded entry takes over at the end without a reload, with its own per-file
+    /// options (commas in headers, `:` in the external audio path) intact.
+    #[test]
+    fn a_preloaded_file_takes_over_at_the_end_with_its_own_options() {
+        let dir = std::env::temp_dir().join(format!("vidcue-preload-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let make = |name: &str, args: &[&str]| {
+            let out = dir.join(name);
+            std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-y"])
+                .args(args)
+                .arg(&out)
+                .status()
+                .is_ok_and(|s| s.success())
+                .then_some(out)
+        };
+        let lavfi = |src: &str| {
+            [
+                "-f".to_owned(),
+                "lavfi".to_owned(),
+                "-i".to_owned(),
+                src.to_owned(),
+            ]
+        };
+        let a = make(
+            "a.mp4",
+            &[
+                lavfi("testsrc2=size=320x180:rate=30:duration=1.5"),
+                lavfi("sine=duration=1.5"),
+            ]
+            .concat()
+            .iter()
+            .map(String::as_str)
+            .chain([
+                "-shortest",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+            ])
+            .collect::<Vec<_>>(),
+        );
+        let b = make(
+            "b.mp4",
+            &lavfi("testsrc2=size=320x180:rate=30:duration=1.5")
+                .iter()
+                .map(String::as_str)
+                .chain(["-c:v", "libx264", "-pix_fmt", "yuv420p"])
+                .collect::<Vec<_>>(),
+        );
+        let audio = make(
+            "b:audio,1.m4a",
+            &lavfi("sine=frequency=660:duration=1.5")
+                .iter()
+                .map(String::as_str)
+                .chain(["-c:a", "aac"])
+                .collect::<Vec<_>>(),
+        );
+        let (Some(a), Some(b), Some(audio)) = (a, b, audio) else {
+            eprintln!("ffmpeg unavailable; skipping");
+            return;
+        };
+        let mpv = Mpv::new(NativeSurface::new()).expect("libmpv starts");
+        mpv.set("ao", "null");
+        mpv.load(&Load {
+            url: a.to_string_lossy().into(),
+            title: Some("A".into()),
+            start: Some(0.0),
+            ..Default::default()
+        });
+        // As in the app, the next file is queued once this one is playing.
+        let start = std::time::Instant::now();
+        while start.elapsed() < std::time::Duration::from_secs(15) && !mpv.snapshot().loaded {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let id = mpv
+            .preload(&Load {
+                url: b.to_string_lossy().into(),
+                audio_url: Some(audio.to_string_lossy().into()),
+                headers: vec![("X-Test".into(), "one, two".into())],
+                title: Some("B".into()),
+                ..Default::default()
+            })
+            .expect("preload accepted");
+        let start = std::time::Instant::now();
+        let mut snap = mpv.snapshot();
+        while start.elapsed() < std::time::Duration::from_secs(15)
+            && !(snap.entry_id == id && snap.loaded)
+        {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            snap = mpv.snapshot();
+        }
+        assert_eq!(snap.entry_id, id, "{snap:?}");
+        assert!(snap.loaded && snap.error.is_none(), "{snap:?}");
+        assert!(!snap.eof, "the first file never stopped at its end");
+        assert_eq!(snap.title.as_deref(), Some("B"));
+        let prop = |name: &str| unsafe {
+            let mut node = std::mem::zeroed::<mpv_node>();
+            assert!(
+                mpv_get_property(
+                    mpv.inner.mpv.0,
+                    c(name).as_ptr(),
+                    MPV_FORMAT_NODE,
+                    (&mut node as *mut mpv_node).cast(),
+                ) >= 0,
+                "{name}"
+            );
+            let v = node_to_json(&node);
+            mpv_free_node_contents(&mut node);
+            v
+        };
+        assert_eq!(
+            prop("http-header-fields"),
+            serde_json::json!(["X-Test: one, two"])
+        );
+        assert_eq!(
+            prop("audio-files"),
+            serde_json::json!([audio.to_string_lossy()])
+        );
+        let start = std::time::Instant::now();
+        while start.elapsed() < std::time::Duration::from_secs(5)
+            && !mpv
+                .snapshot()
+                .tracks
+                .to_string()
+                .contains("\"external\":true")
+        {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(
+            mpv.snapshot()
+                .tracks
+                .to_string()
+                .contains("\"external\":true"),
+            "the external audio opened: {}",
+            mpv.snapshot().tracks
+        );
+        assert_eq!(
+            prop("playlist-count"),
+            serde_json::json!(1),
+            "the finished entry left the playlist"
+        );
         drop(mpv);
         let _ = std::fs::remove_dir_all(&dir);
     }
