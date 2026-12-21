@@ -37,10 +37,7 @@ pub struct Downloads {
 
 impl Downloads {
     pub fn new(be: &Backend) -> Self {
-        let mut queue: DownloadQueue = std::fs::read(be.paths.file("downloads.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+        let mut queue = load_queue(&be.paths.file("downloads.json"));
         for j in &mut queue.jobs {
             j.restart_recovery();
         }
@@ -87,6 +84,33 @@ impl Downloads {
             let _ = vidcue_providers::paths::atomic_write(&be.paths.file("downloads.json"), &bytes);
         }
     }
+}
+
+/// Reads the saved queue. A file this version cannot read (damaged, or written by a newer
+/// Vidcue) is kept beside it: the next save would otherwise erase the list of downloads.
+fn load_queue(path: &Path) -> DownloadQueue {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("vidcue: the download list could not be read ({e})");
+            }
+            return DownloadQueue::default();
+        }
+    };
+    serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+        let kept = path.with_extension(format!("unreadable-{}", vidcue_core::schedule::unix_now()));
+        match std::fs::rename(path, &kept) {
+            Ok(()) => eprintln!(
+                "vidcue: the download list was unreadable; kept as {}",
+                kept.display()
+            ),
+            Err(e) => {
+                eprintln!("vidcue: the download list was unreadable and could not be kept ({e})")
+            }
+        }
+        DownloadQueue::default()
+    })
 }
 
 pub fn enter(app: &mut App) {
@@ -724,6 +748,26 @@ fn open_folder(tx: &mut Tx, dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unreadable_queue_is_kept_and_a_good_one_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("downloads.json");
+        assert!(load_queue(&path).jobs.is_empty());
+        let job = Job::new(Media::default(), Default::default());
+        let good = serde_json::to_vec(&DownloadQueue { jobs: vec![job] }).unwrap();
+        std::fs::write(&path, &good).unwrap();
+        assert_eq!(load_queue(&path).jobs.len(), 1);
+        std::fs::write(&path, &good[..good.len() / 2]).unwrap();
+        assert!(load_queue(&path).jobs.is_empty());
+        assert!(!path.exists(), "moved aside");
+        let kept: Vec<_> = std::fs::read_dir(dir.path()).unwrap().flatten().collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(
+            std::fs::read(kept[0].path()).unwrap(),
+            good[..good.len() / 2]
+        );
+    }
 
     #[test]
     fn byte_sizes_read_naturally() {
