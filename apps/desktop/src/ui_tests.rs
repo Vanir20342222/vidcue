@@ -507,3 +507,101 @@ fn desktop_autoplay_advances_after_video_and_song_end() {
         }
     }
 }
+
+/// The next item is resolved and buffered while this one plays, then takes over with no
+/// reload and no stop at the end; Next with a preload switches to it as well.
+#[cfg(unix)]
+#[test]
+fn desktop_queue_preloads_the_next_item_and_switches_without_a_stop() {
+    use crate::player::{mpv::Mpv, session};
+    use vidcue_core::{Media, MediaKind};
+
+    let fixtures = tempfile::tempdir().unwrap();
+    let paths: Vec<_> = ["one", "two", "three"]
+        .iter()
+        .map(|n| fixtures.path().join(format!("{n}.wav")))
+        .collect();
+    let made = std::process::Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=2.5",
+        ])
+        .arg(&paths[0])
+        .status();
+    if !made.is_ok_and(|s| s.success()) {
+        eprintln!("ffmpeg unavailable; skipping");
+        return;
+    }
+    for p in &paths[1..] {
+        std::fs::copy(&paths[0], p).unwrap();
+    }
+    let songs: Vec<Media> = paths
+        .iter()
+        .enumerate()
+        .map(|(i, p)| Media {
+            url: p.to_str().unwrap().into(),
+            title: format!("Song {}", i + 1),
+            kind: MediaKind::Song,
+            ..Default::default()
+        })
+        .collect();
+    let mut rt = runtime(None);
+    assert!(rt.state.config.preload_next);
+    let mpv = Mpv::new(rt.state.player.surface.clone()).unwrap();
+    assert!(mpv.set("ao", "null"));
+    rt.state.player.mpv = Some(mpv);
+    session::play(
+        &mut rt.state,
+        songs[0].clone(),
+        session::PlayOptions {
+            context: session::Context::List(songs.clone()),
+            background: true,
+            ..Default::default()
+        },
+    );
+    let wait = |rt: &mut Runtime<App>, what: &str, done: &dyn Fn(&App) -> bool| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !done(&rt.state) {
+            assert!(
+                rt.state.player.snap.eof.then_some(()).is_none(),
+                "{what}: stopped at an end"
+            );
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{what}: {:?}",
+                rt.state.player.snap
+            );
+            rt.frame(1.0 / 60.0);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let playing = |url: String| {
+        move |a: &App| {
+            a.player
+                .now
+                .as_ref()
+                .is_some_and(|n| n.media.url == url && n.committed)
+        }
+    };
+    let preloaded = |url: String| move |a: &App| a.player.preloaded() == Some(url.as_str());
+    wait(&mut rt, "song 1 plays", &playing(songs[0].url.clone()));
+    wait(&mut rt, "song 2 preloads", &preloaded(songs[1].url.clone()));
+    let generation = rt.state.player.snap.generation;
+    // Song 1 ends; mpv is already on song 2.
+    wait(&mut rt, "song 2 takes over", &playing(songs[1].url.clone()));
+    assert_eq!(
+        rt.state.player.snap.generation,
+        generation + 1,
+        "one switch, no reload"
+    );
+    // Next mid-song uses song 3's preload.
+    wait(&mut rt, "song 3 preloads", &preloaded(songs[2].url.clone()));
+    session::next(&mut rt.state, false);
+    wait(&mut rt, "Next plays song 3", &playing(songs[2].url.clone()));
+    assert_eq!(rt.state.player.snap.generation, generation + 2);
+    assert_eq!(rt.state.player.preloaded(), None, "nothing follows song 3");
+}
