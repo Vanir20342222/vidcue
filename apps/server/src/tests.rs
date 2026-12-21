@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use std::net::SocketAddr;
 use tower::ServiceExt;
 
+mod quota;
 mod social_realtime;
 
 #[derive(Clone)]
