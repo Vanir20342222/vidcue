@@ -1096,12 +1096,12 @@ impl SyncEngine {
         loop {
             let now = now_ms();
             let key_ok = self.usable_key().is_some();
-            let batch: Vec<_> = lock(&self.outbox)
-                .due(now, usize::MAX)
-                .into_iter()
-                .filter(|op| key_ok || op.collection != "secrets")
-                .take(outbox::PUSH_BATCH)
-                .collect();
+            let due = lock(&self.outbox).due(now, usize::MAX);
+            let batch = outbox::batch(
+                due.into_iter()
+                    .filter(|op| key_ok || op.collection != "secrets"),
+                outbox::PUSH_BATCH,
+            );
             if batch.is_empty() {
                 return Ok(());
             }
@@ -1132,7 +1132,7 @@ impl SyncEngine {
                     lock(&self.state).rejected_count += rejected;
                     self.save_outbox()?;
                     self.save_state()?;
-                    if batch.len() < outbox::PUSH_BATCH || done.is_empty() {
+                    if done.is_empty() {
                         return Ok(());
                     }
                 }
@@ -1203,12 +1203,11 @@ impl SyncEngine {
     async fn push_shared(&self, playlist: Uuid) -> Result<()> {
         loop {
             let name = playlist.to_string();
-            let batch: Vec<_> = lock(&self.shared_outbox)
-                .due(now_ms(), usize::MAX)
-                .into_iter()
-                .filter(|op| op.collection == name)
-                .take(SHARED_PUSH_BATCH)
-                .collect();
+            let due = lock(&self.shared_outbox).due(now_ms(), usize::MAX);
+            let batch = outbox::batch(
+                due.into_iter().filter(|op| op.collection == name),
+                SHARED_PUSH_BATCH,
+            );
             if batch.is_empty() {
                 return Ok(());
             }
@@ -1233,7 +1232,7 @@ impl SyncEngine {
                     lock(&self.shared_outbox).complete(&done);
                     lock(&self.state).rejected_count += rejected;
                     self.save_shared_outbox()?;
-                    if batch.len() < SHARED_PUSH_BATCH || done.is_empty() {
+                    if done.is_empty() {
                         return Ok(());
                     }
                 }
