@@ -38,6 +38,28 @@ const MAX_SOCKETS_PER_DEVICE: usize = 3;
 const MAX_WS_MESSAGE: usize = 32 * 1024;
 const HUB_CAPACITY: usize = 256;
 
+/// Liveness of one WebSocket (overridable in tests).
+#[derive(Clone, Copy, Debug)]
+pub struct WsTiming {
+    /// Interval of server pings and revocation checks.
+    pub ping: Duration,
+    /// A client that sent nothing for this long, not even a pong, is gone: phones that
+    /// lose their network never close the connection.
+    pub idle: Duration,
+    /// A peer that does not take a frame within this time is gone too.
+    pub send: Duration,
+}
+
+impl Default for WsTiming {
+    fn default() -> Self {
+        Self {
+            ping: Duration::from_secs(25),
+            idle: Duration::from_secs(60),
+            send: Duration::from_secs(10),
+        }
+    }
+}
+
 /// Argon2 uses ~19 MiB per hash; at most this many run at once so a login flood cannot
 /// exhaust memory. Requests that wait longer than `HASH_WAIT` get 503.
 static HASHING: Semaphore = Semaphore::const_new(4);
@@ -77,6 +99,7 @@ pub struct Inner {
     push_locks: Mutex<HashMap<Uuid, Arc<tokio::sync::Mutex<()>>>>,
     /// Overridable clock for tests.
     pub clock: fn() -> i64,
+    pub ws: WsTiming,
 }
 
 impl AppState {
@@ -92,6 +115,7 @@ impl AppState {
             tickets: Mutex::default(),
             push_locks: Mutex::default(),
             clock: now_ms,
+            ws: WsTiming::default(),
         }))
     }
     pub(crate) fn now(&self) -> i64 {
@@ -1135,6 +1159,18 @@ async fn ws(
         .on_upgrade(move |socket| ws_session(state, device, slot, socket)))
 }
 
+fn text(event: &Value) -> Message {
+    Message::Text(event.to_string().into())
+}
+
+/// Sends one frame; false when the connection failed or the peer stopped reading.
+async fn ws_send(socket: &mut WebSocket, message: Message, limit: Duration) -> bool {
+    matches!(
+        tokio::time::timeout(limit, socket.send(message)).await,
+        Ok(Ok(()))
+    )
+}
+
 async fn ws_session(state: AppState, device: Device, _slot: SocketSlot, mut socket: WebSocket) {
     use axum::extract::ws::CloseFrame;
     let close = |code: u16| {
@@ -1143,6 +1179,7 @@ async fn ws_session(state: AppState, device: Device, _slot: SocketSlot, mut sock
             reason: "".into(),
         }))
     };
+    let timing = state.0.ws;
     let mut rx = state.0.hub.subscribe(device.user);
     // Dropping the connection (any exit path) removes this socket's presence.
     let mut conn = crate::presence::connected(&state, &device).await;
@@ -1156,14 +1193,11 @@ async fn ws_session(state: AppState, device: Device, _slot: SocketSlot, mut sock
         "server_ms": state.now(),
         "features": crate::presence::FEATURES,
     });
-    if socket
-        .send(Message::Text(hello.to_string().into()))
-        .await
-        .is_err()
-    {
+    if !ws_send(&mut socket, text(&hello), timing.send).await {
         return;
     }
-    let mut ticker = tokio::time::interval(Duration::from_secs(25));
+    let mut heard = tokio::time::Instant::now();
+    let mut ticker = tokio::time::interval(timing.ping);
     ticker.tick().await;
     loop {
         tokio::select! {
@@ -1172,46 +1206,54 @@ async fn ws_session(state: AppState, device: Device, _slot: SocketSlot, mut sock
                     let revoked = (event["type"] == "device_revoked" && event["device_id"] == json!(device.device))
                         || (event["type"] == "devices_revoked" && event["keep"] != json!(device.device));
                     if revoked {
-                        let _ = socket.send(Message::Close(None)).await;
+                        ws_send(&mut socket, Message::Close(None), timing.send).await;
                         return;
                     }
                     if !crate::presence::delivers(&event, device.device) { continue; }
-                    if socket.send(Message::Text(event.to_string().into())).await.is_err() { return; }
+                    if !ws_send(&mut socket, text(&event), timing.send).await { return; }
                 }
                 // Missed events: tell the device to pull everything newer than it has and
                 // to refetch presence and any open Jam room.
                 Err(broadcast::error::RecvError::Lagged(_)) => {
                     let seq = sync::latest_seq(&state.0.db, device.user).await.unwrap_or(0);
                     let msg = json!({ "type": "changed", "seq": seq, "resync": true });
-                    if socket.send(Message::Text(msg.to_string().into())).await.is_err() { return; }
+                    if !ws_send(&mut socket, text(&msg), timing.send).await { return; }
                 }
                 Err(broadcast::error::RecvError::Closed) => return,
             },
-            incoming = socket.recv() => match incoming {
-                Some(Ok(Message::Text(text))) => {
-                    let outcome = crate::presence::on_message(&mut conn, &text).await;
-                    if let Some(reply) = outcome.reply
-                        && socket.send(Message::Text(reply.to_string().into())).await.is_err()
-                    {
+            incoming = socket.recv() => {
+                heard = tokio::time::Instant::now();
+                match incoming {
+                    Some(Ok(Message::Text(frame))) => {
+                        let outcome = crate::presence::on_message(&mut conn, &frame).await;
+                        if let Some(reply) = outcome.reply
+                            && !ws_send(&mut socket, text(&reply), timing.send).await
+                        {
+                            return;
+                        }
+                        if let Some(code) = outcome.close {
+                            ws_send(&mut socket, close(code), timing.send).await;
+                            return;
+                        }
+                    }
+                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                    Some(Ok(Message::Binary(_))) => {
+                        ws_send(&mut socket, close(crate::presence::CLOSE_UNSUPPORTED), timing.send).await;
                         return;
                     }
-                    if let Some(code) = outcome.close {
-                        let _ = socket.send(close(code)).await;
-                        return;
-                    }
+                    _ => return,
                 }
-                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
-                Some(Ok(Message::Binary(_))) => {
-                    let _ = socket.send(close(crate::presence::CLOSE_UNSUPPORTED)).await;
-                    return;
-                }
-                _ => return,
             },
             _ = ticker.tick() => {
                 // Keeps proxies from timing out idle sockets and drops revoked devices.
-                let active = matches!(device_by_id(&state, device.device).await, Ok(Some(_)));
-                if !active || socket.send(Message::Ping(Vec::new().into())).await.is_err() {
-                    let _ = socket.send(Message::Close(None)).await;
+                // Only a definite answer ends the session: a database restart must not
+                // disconnect every device at once.
+                let gone = matches!(device_by_id(&state, device.device).await, Ok(None));
+                if gone || heard.elapsed() > timing.idle {
+                    ws_send(&mut socket, Message::Close(None), timing.send).await;
+                    return;
+                }
+                if !ws_send(&mut socket, Message::Ping(Vec::new().into()), timing.send).await {
                     return;
                 }
             }

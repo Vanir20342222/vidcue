@@ -1674,3 +1674,45 @@ async fn websocket_presence_handoff_remote_and_jam() {
     assert_eq!(codes.iter().filter(|t| *t == "pong").count(), 20);
     assert_eq!(codes.last().map(String::as_str), Some("error"));
 }
+
+/// A phone that loses its network never closes the connection. It must not stay online or
+/// hold one of the device's few socket slots.
+#[tokio::test]
+async fn silent_sockets_are_closed_and_answering_ones_stay() {
+    let Some((pool, _guard)) = fresh_db().await else {
+        return;
+    };
+    let (mut state, _) = app(&pool);
+    Arc::get_mut(&mut state.0).unwrap().ws = api::WsTiming {
+        ping: Duration::from_millis(50),
+        idle: Duration::from_millis(400),
+        send: Duration::from_secs(1),
+    };
+    let c = Client {
+        app: api::router(state.clone()),
+        ip: None,
+        peer: None,
+    };
+    let alice = user(&c, &pool, "alice").await;
+    let phone = pair(&c, &alice, "Phone").await;
+    let addr = serve(&state).await;
+    // Reading the stream is what answers pings.
+    let (mut laptop, _) = connect(addr, &alice.token).await;
+    let (phone_ws, _) = connect(addr, &phone.token).await;
+    let phone_id: Uuid = phone.device.parse().unwrap();
+    assert!(state.0.hub.device_online(phone_id));
+    let gone = expect(&mut laptop, "presence_gone").await;
+    assert_eq!(gone["device_id"], phone.device.as_str());
+    // The slot is released right after presence, when the session task ends.
+    for _ in 0..100 {
+        if !state.0.hub.device_online(phone_id) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(!state.0.hub.device_online(phone_id));
+    drop(phone_ws);
+    // The answering socket outlives several idle periods.
+    send(&mut laptop, json!({"type": "ping", "rid": 1, "t0": 5})).await;
+    assert_eq!(expect(&mut laptop, "pong").await["t0"], 5);
+}
