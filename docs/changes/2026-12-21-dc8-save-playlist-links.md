@@ -1,7 +1,7 @@
 # DC8: save a playlist link for later and update it from its source
 
 - **Date:** 2026-12-21
-- **PR:** #<number>
+- **PR:** #215
 - **Milestone:** DC8
 - **Platforms:** Discord bot dashboard
 - **Status:** fixture/unit verified
