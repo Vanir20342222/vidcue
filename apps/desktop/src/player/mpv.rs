@@ -511,7 +511,11 @@ impl Mpv {
     pub fn preload(&self, load: &Load) -> Option<i64> {
         self.clear_preload();
         let options = preload_options(load);
-        if !self.command(&["loadfile", &load.url, "append", "-1", &options]) {
+        // mpv 0.38 added the index argument before the options; 0.37 (Ubuntu 24.04) takes the
+        // options third and refuses four arguments.
+        let queued = self.command(&["loadfile", &load.url, "append", "-1", &options])
+            || self.command(&["loadfile", &load.url, "append", &options]);
+        if !queued {
             return None;
         }
         let mut count: i64 = 0;
