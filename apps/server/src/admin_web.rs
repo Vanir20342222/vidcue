@@ -827,8 +827,8 @@ async fn login_inner(state: &AppState, ip: ClientIp, form: LoginForm) -> ApiResu
     let username = auth::normalize_username(&form.username).unwrap_or_default();
     let (ip_key, user_ip_key, user_key) = (
         // The same keys as /api/login: both entry points share one budget.
-        format!("login-ip:{}", ip.0),
-        format!("login:{username}:{}", ip.0),
+        format!("login-ip:{}", ip.throttle_key()),
+        format!("login:{username}:{}", ip.throttle_key()),
         format!("login:{username}"),
     );
     let mut ids = state

@@ -85,7 +85,11 @@ impl AppState {
             db,
             public_url: settings.public_url.trim_end_matches('/').to_owned(),
             key: settings.key,
-            trusted_proxies: settings.trusted_proxies,
+            trusted_proxies: settings
+                .trusted_proxies
+                .iter()
+                .map(IpAddr::to_canonical)
+                .collect(),
             proxies_only: settings.proxies_only,
             hub: Hub::default(),
             realtime: Default::default(),
@@ -142,11 +146,26 @@ pub(crate) async fn argon<T: Send + 'static>(
 #[derive(Clone, Copy, Debug)]
 pub struct ClientIp(pub IpAddr);
 
+impl ClientIp {
+    /// What attempt limits count as one client. An IPv6 customer gets a whole /64, so
+    /// single addresses there would give one attacker 2^64 separate budgets.
+    pub fn throttle_key(&self) -> String {
+        match self.0 {
+            IpAddr::V4(ip) => ip.to_string(),
+            IpAddr::V6(ip) => {
+                let network = ip.to_bits() & (u128::MAX << 64);
+                format!("{}/64", std::net::Ipv6Addr::from_bits(network))
+            }
+        }
+    }
+}
+
 async fn network_guard(State(state): State<AppState>, mut req: Request, next: Next) -> Response {
     let peer = req
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
-        .map_or(IpAddr::V4(Ipv4Addr::LOCALHOST), |c| c.0.ip());
+        // A dual-stack listener reports IPv4 peers as ::ffff:a.b.c.d.
+        .map_or(IpAddr::V4(Ipv4Addr::LOCALHOST), |c| c.0.ip().to_canonical());
     let trusted = state.0.trusted_proxies.contains(&peer);
     if state.0.proxies_only && !trusted && !peer.is_loopback() {
         return ApiError(StatusCode::FORBIDDEN, "Use the public HTTPS address".into())
@@ -158,6 +177,7 @@ async fn network_guard(State(state): State<AppState>, mut req: Request, next: Ne
                 .get("x-real-ip")
                 .and_then(|v| v.to_str().ok())
                 .and_then(|v| v.trim().parse::<IpAddr>().ok())
+                .map(|ip| ip.to_canonical())
         })
         .flatten()
         .unwrap_or(peer);
@@ -554,7 +574,7 @@ async fn signup(
     if let Some(problem) = auth::password_problem(&body.password) {
         return Err(ApiError::bad(problem));
     }
-    let ip_key = format!("invite:{}", ip.0);
+    let ip_key = format!("invite:{}", ip.throttle_key());
     let ids = state
         .attempt(
             &[(throttle::CODES_IP, &ip_key)],
@@ -668,7 +688,7 @@ async fn signup_confirm(
     let now = state.now();
     let (key, ip_key) = (
         format!("confirm:{}", body.signup_id),
-        format!("confirm:{}", ip.0),
+        format!("confirm:{}", ip.throttle_key()),
     );
     let ids = state
         .attempt(
@@ -742,8 +762,8 @@ async fn login(
     let now = state.now();
     let username = auth::normalize_username(&body.username).unwrap_or_default();
     let (ip_key, user_ip_key, user_key) = (
-        format!("login-ip:{}", ip.0),
-        format!("login:{username}:{}", ip.0),
+        format!("login-ip:{}", ip.throttle_key()),
+        format!("login:{username}:{}", ip.throttle_key()),
         format!("login:{username}"),
     );
     let mut ids = state
@@ -948,7 +968,7 @@ async fn pairing_claim(
     Json(body): Json<ClaimBody>,
 ) -> ApiResult {
     let now = state.now();
-    let ip_key = format!("pairing:{}", ip.0);
+    let ip_key = format!("pairing:{}", ip.throttle_key());
     let ids = state
         .attempt(
             &[(throttle::CODES_IP, &ip_key)],

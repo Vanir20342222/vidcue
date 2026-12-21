@@ -1057,3 +1057,42 @@ async fn recovery_reset_key_relay_and_library_sync() {
 }
 
 mod personal;
+
+/// Limits count an IPv6 customer (a /64) as one client, and the reverse proxy is
+/// recognised when the listener reports its address as IPv4-mapped.
+#[tokio::test]
+async fn ipv6_neighbours_share_one_budget() {
+    let Some((pool, _guard)) = fresh_db().await else {
+        return;
+    };
+    let c = Client {
+        peer: Some("[::ffff:127.0.0.1]:4000".parse().unwrap()),
+        ..client(&pool)
+    };
+    let claim = json!({ "code": "AAAAAAAAAA" });
+    let mut last = StatusCode::OK;
+    for i in 0..=crate::throttle::CODES_IP.limit {
+        let from = c.from(&format!("2001:db8:1:2::{i:x}"));
+        last = from.post("/api/pairing/claim", None, claim.clone()).await.0;
+    }
+    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+    let neighbour = c.from("2001:db8:1:3::1");
+    let (status, _) = neighbour.post("/api/pairing/claim", None, claim).await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "another network is not affected"
+    );
+}
+
+#[test]
+fn throttle_keys_group_ipv6_by_network() {
+    let key = |ip: &str| api::ClientIp(ip.parse().unwrap()).throttle_key();
+    assert_eq!(key("203.0.113.9"), "203.0.113.9");
+    assert_eq!(key("2001:db8:1:2:aaaa::1"), "2001:db8:1:2::/64");
+    assert_eq!(
+        key("2001:db8:1:2::1"),
+        key("2001:db8:1:2:ffff:ffff:ffff:ffff")
+    );
+    assert_ne!(key("2001:db8:1:2::1"), key("2001:db8:1:3::1"));
+}
