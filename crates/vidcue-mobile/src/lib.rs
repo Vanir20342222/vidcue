@@ -22,6 +22,7 @@ mod parked;
 mod resolution;
 mod resolve_budget;
 mod social_ops;
+mod state_files;
 mod sync_bridge;
 mod sync_stores;
 mod user_error;
@@ -102,6 +103,7 @@ impl Engine {
     pub fn new(root: &Path, cache: &Path) -> Result<Self> {
         std::fs::create_dir_all(root)?;
         std::fs::create_dir_all(cache)?;
+        let recovered = state_files::recover(root)?;
         let config: Config =
             read_json(&root.join("config.json"))?.unwrap_or_else(mobile_default_config);
         config.validate()?;
@@ -113,7 +115,7 @@ impl Engine {
             session:None,notice:Some("Stored account is unavailable; reconnect or disconnect it. Saved media and downloads are intact.".into()),
         });
         let session = stored.session.map(Arc::new);
-        let mut account_notice = stored.notice;
+        let mut account_notice = stored.notice.or(recovered);
         if account::clear_transient_auth(cache).is_err() {
             account_notice=Some("An older private session staging file could not be removed; reconnect or clear the app cache after stopping playback.".into());
         }
