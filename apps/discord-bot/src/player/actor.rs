@@ -438,6 +438,10 @@ impl<B: AudioBackend> Actor<B> {
             Command::Status { reply } => {
                 let _ = reply.send(self.status());
             }
+            Command::Save { reply } => {
+                self.persist();
+                let _ = reply.send(());
+            }
             Command::TakeDiagnostics { reply } => {
                 let _ = reply.send(self.watchdog.take_diagnostics());
             }

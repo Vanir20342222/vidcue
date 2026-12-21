@@ -127,6 +127,9 @@ fn check_config() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// How long a stop waits for the players to save (a player that is joining voice answers late).
+const SAVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
 async fn serve() -> anyhow::Result<()> {
     let config = Arc::new(Config::from_env()?);
     let secrets = Secrets::load()?;
@@ -165,6 +168,7 @@ async fn serve() -> anyhow::Result<()> {
         let _ = web_stop.wait_for(|stop| *stop).await;
     }));
 
+    let bot = link.clone();
     let mut client = discord::client(config.clone(), health.clone(), &token, store, link).await?;
     let shards = client.shard_manager.clone();
     let mut discord_task = tokio::spawn(async move { client.start().await });
@@ -189,6 +193,14 @@ async fn serve() -> anyhow::Result<()> {
         }
     };
     let _ = stop_tx.send(true);
+    // Before the gateway closes: losing the voice connection would change what is saved.
+    if let Some(bot) = bot.get()
+        && tokio::time::timeout(SAVE_TIMEOUT, bot.players.save_all())
+            .await
+            .is_err()
+    {
+        tracing::warn!("a player was busy; its last periodic snapshot is used after the restart");
+    }
     shards.shutdown_all().await;
     health.set_gateway_connected(false);
     if !web_done {
