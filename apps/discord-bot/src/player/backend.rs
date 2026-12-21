@@ -12,6 +12,7 @@ use async_trait::async_trait;
 use poise::serenity_prelude::{ChannelId, GuildId};
 use songbird::error::JoinError;
 use songbird::events::context_data::DisconnectReason;
+use songbird::input::Input;
 use songbird::model::CloseCode;
 use songbird::tracks::{Track, TrackHandle};
 use songbird::{CoreEvent, Event, EventContext, EventHandler, Songbird, TrackEvent};
@@ -98,6 +99,9 @@ pub trait AudioBackend: Send + Sync + 'static {
         volume: f32,
     ) -> anyhow::Result<TrackId>;
     async fn control(&self, guild: GuildId, control: TrackControl) -> anyhow::Result<()>;
+    /// Gets `source` ready to start the moment `play` asks for exactly that spec: its process
+    /// started and its first packets parsed. `None` discards a prepared source.
+    async fn prepare(&self, _guild: GuildId, _source: Option<SourceSpec>) {}
     /// The channel the bot's connection is in right now, as the gateway last reported it.
     /// `None` once Discord removed the bot (or it left). Never waits on the audio mixer.
     async fn connected_channel(&self, guild: GuildId) -> Option<ChannelId>;
@@ -193,6 +197,15 @@ impl EventHandler for TrackRelay {
 struct GuildState {
     events: EventTx,
     track: Option<(TrackId, TrackHandle)>,
+    /// The next track's ffmpeg, started and probed ahead (see [`AudioBackend::prepare`]).
+    prepared: Option<Prepared>,
+}
+
+struct Prepared {
+    id: u64,
+    spec: SourceSpec,
+    /// `None` while ffmpeg connects and the Ogg header is parsed.
+    input: Option<Input>,
 }
 
 /// songbird 0.6.1 (DAVE through davey). Tracks are [`FfmpegSource`]s.
@@ -200,7 +213,7 @@ pub struct SongbirdBackend {
     manager: Arc<Songbird>,
     ffmpeg: PathBuf,
     next_id: AtomicU64,
-    guilds: Mutex<HashMap<GuildId, GuildState>>,
+    guilds: Arc<Mutex<HashMap<GuildId, GuildState>>>,
 }
 
 impl SongbirdBackend {
@@ -209,7 +222,7 @@ impl SongbirdBackend {
             manager,
             ffmpeg,
             next_id: AtomicU64::new(1),
-            guilds: Mutex::new(HashMap::new()),
+            guilds: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -262,6 +275,7 @@ impl AudioBackend for SongbirdBackend {
             .or_insert(GuildState {
                 events,
                 track: None,
+                prepared: None,
             });
         self.manager
             .join(guild, channel)
@@ -299,12 +313,24 @@ impl AudioBackend for SongbirdBackend {
             .map(|g| g.events.clone())
             .context("not connected to voice")?;
         let call = self.manager.get(guild).context("not connected to voice")?;
-        let input = FfmpegSource::spawn(&self.ffmpeg, &source)
-            .with_context(|| format!("start {}", self.ffmpeg.display()))?;
+        // A prepared source for this spec starts at once; any other is dropped (and its
+        // ffmpeg killed).
+        let prepared = self
+            .guilds()
+            .get_mut(&guild)
+            .and_then(|g| g.prepared.take())
+            .filter(|p| p.spec == source)
+            .and_then(|p| p.input);
+        let input = match prepared {
+            Some(input) => input,
+            None => FfmpegSource::spawn(&self.ffmpeg, &source)
+                .with_context(|| format!("start {}", self.ffmpeg.display()))?
+                .into(),
+        };
         let handle = call
             .lock()
             .await
-            .play_only(Track::new(input.into()).volume(volume));
+            .play_only(Track::new(input).volume(volume));
         let track = TrackId(self.next());
         for event in [TrackEvent::End, TrackEvent::Error] {
             let relay = TrackRelay {
@@ -340,6 +366,7 @@ impl AudioBackend for SongbirdBackend {
             TrackControl::Stop => {
                 if let Some(state) = self.guilds().get_mut(&guild) {
                     state.track = None;
+                    state.prepared = None;
                 }
                 handle.stop()
             }
@@ -351,6 +378,46 @@ impl AudioBackend for SongbirdBackend {
             Err(_) if matches!(control, TrackControl::Stop | TrackControl::Volume(_)) => Ok(()),
             Err(err) => Err(anyhow::Error::new(err).context("track control")),
         }
+    }
+
+    async fn prepare(&self, guild: GuildId, source: Option<SourceSpec>) {
+        let id = self.next();
+        {
+            let mut guilds = self.guilds();
+            let Some(state) = guilds.get_mut(&guild) else {
+                return;
+            };
+            state.prepared = source.clone().map(|spec| Prepared {
+                id,
+                spec,
+                input: None,
+            });
+        }
+        let Some(spec) = source else { return };
+        let input: Input = match FfmpegSource::spawn(&self.ffmpeg, &spec) {
+            Ok(source) => source.into(),
+            Err(err) => {
+                tracing::warn!(guild = %guild, "prepare failed: {err:#}");
+                return;
+            }
+        };
+        // Connecting and parsing the first packets can take a while; the actor keeps going.
+        let guilds = self.guilds.clone();
+        tokio::spawn(async move {
+            use songbird::input::codecs::{get_codec_registry, get_probe};
+            let parsed = input
+                .make_playable_async(get_codec_registry(), get_probe())
+                .await;
+            let mut guilds = guilds.lock().unwrap_or_else(|e| e.into_inner());
+            if let Ok(input) = parsed
+                && let Some(p) = guilds
+                    .get_mut(&guild)
+                    .and_then(|g| g.prepared.as_mut())
+                    .filter(|p| p.id == id)
+            {
+                p.input = Some(input);
+            }
+        });
     }
 
     async fn connected_channel(&self, guild: GuildId) -> Option<ChannelId> {
