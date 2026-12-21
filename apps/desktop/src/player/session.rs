@@ -48,7 +48,8 @@ pub struct Now {
     pub committed: bool,
     /// The engine took the queue commit, so a peek now returns what follows this item.
     pub settled: bool,
-    pub renewed: bool,
+    /// When its stream was last renewed after a failure (see [`may_renew`]).
+    pub renewed: Option<f64>,
     pub token: u64,
     pub resume_at: Option<f64>,
     pub details: Value,
@@ -85,7 +86,7 @@ impl Now {
             from_history: false,
             committed: false,
             settled: false,
-            renewed: false,
+            renewed: None,
             token,
             resume_at: None,
             details: Value::Null,
@@ -908,7 +909,8 @@ pub fn play_resolved(
         .player
         .now
         .as_ref()
-        .is_some_and(|n| n.media.url == media.url && n.renewed);
+        .filter(|n| n.media.url == media.url)
+        .and_then(|n| n.renewed);
     if let Some(prev) = app.player.now.take() {
         save_position(&app.be, &prev, &app.player.snap);
     }
@@ -922,7 +924,7 @@ pub fn play_resolved(
         token,
     );
     now.resolving = false;
-    // A re-resolve of the same title after a failure keeps its one renewal spent.
+    // A re-resolve of the same title after a failure keeps its renewal spent for a while.
     now.renewed = renewed;
     now.provenance = provenance;
     now.captions = captions;
@@ -931,6 +933,14 @@ pub fn play_resolved(
     app.player.now = Some(now);
     app.go(Route::Watch);
     load(app, token, spec);
+}
+
+/// A failed stream is renewed again only after this long, so a stream that never works ends in
+/// an error instead of a loop, while a long video or mix survives every expired URL.
+const RENEW_AGAIN: f64 = 300.0;
+
+fn may_renew(last: Option<f64>, clock: f64) -> bool {
+    last.is_none_or(|at| clock - at >= RENEW_AGAIN)
 }
 
 /// Re-resolves the current item from scratch at the current position.
@@ -1202,15 +1212,16 @@ pub fn tick(app: &mut App, tx: &mut Tx) -> bool {
         changed = true;
     }
 
-    // A failed stream: renew once at the same place, then show the error.
+    // A failed stream: renew at the same place; a second failure soon after is shown.
     if let Some(err) = snap.error.clone()
         && snap.end_sequence != app.player.handled_end
     {
         app.player.handled_end = snap.end_sequence;
-        let renewable = matches!(now.source, Source::Stream | Source::Movie(_)) && !now.renewed;
+        let renewable = matches!(now.source, Source::Stream | Source::Movie(_))
+            && may_renew(now.renewed, clock);
         if renewable {
             if let Some(n) = &mut app.player.now {
-                n.renewed = true;
+                n.renewed = Some(clock);
             }
             retry(app, tx);
         } else if let Some(n) = &mut app.player.now {
@@ -1394,6 +1405,16 @@ mod tests {
         let i = preferred_caption(&c).unwrap();
         assert!(i < c.len());
         assert_eq!(preferred_caption(&[]), None);
+    }
+
+    #[test]
+    fn a_stream_is_renewed_again_only_after_a_while() {
+        assert!(may_renew(None, 10.0));
+        assert!(
+            !may_renew(Some(10.0), 11.0),
+            "failing again at once shows the error"
+        );
+        assert!(may_renew(Some(10.0), 10.0 + RENEW_AGAIN));
     }
 
     #[test]

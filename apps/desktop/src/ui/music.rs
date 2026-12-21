@@ -259,7 +259,7 @@ fn info_block(app: &App, now: &Now, w: f32, full: bool) -> El {
                         |s: &mut App, tx: &mut Tx| {
                             if let Some(n) = &mut s.player.now {
                                 n.error = None;
-                                n.renewed = false;
+                                n.renewed = None;
                             }
                             session::retry(s, tx)
                         },
