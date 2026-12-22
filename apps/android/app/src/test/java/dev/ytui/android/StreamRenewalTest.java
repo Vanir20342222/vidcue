@@ -207,4 +207,23 @@ public final class StreamRenewalTest {
     assertTrue(PlaybackPolicy.MAX_BUFFER_MS >= PlaybackPolicy.MIN_BUFFER_MS);
     assertTrue(PlaybackPolicy.REBUFFER_MS > PlaybackPolicy.START_BUFFER_MS);
   }
+
+  /** Hours of playback can meet more refusals than one bad minute may. */
+  @Test
+  public void oldRenewalsDoNotCountForever() throws Exception {
+    AtomicInteger resolves = new AtomicInteger();
+    java.util.concurrent.atomic.AtomicLong now = new java.util.concurrent.atomic.AtomicLong();
+    JSONObject old = stream("sn-0");
+    StreamRenewal.register(old, () -> stream("sn-" + resolves.incrementAndGet()), now::get);
+    String first = old.getString("url"), url = first;
+    for (int i = 0; i < 4 * StreamRenewal.MAX_RENEWALS; i++) {
+      now.addAndGet(StreamRenewal.RENEWAL_WINDOW_MS);
+      url = StreamRenewal.renew(url);
+      assertNotNull("renewal " + i, url);
+    }
+    // The player keeps asking for the URL it started with.
+    assertEquals(url, StreamRenewal.current(first));
+    for (int i = 1; i < StreamRenewal.MAX_RENEWALS; i++) url = StreamRenewal.renew(url);
+    assertNull("still bounded within the window", StreamRenewal.renew(url));
+  }
 }

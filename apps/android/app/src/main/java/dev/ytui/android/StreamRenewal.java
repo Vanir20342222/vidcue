@@ -20,8 +20,9 @@ import org.json.JSONObject;
  * fresh URL of the same format ({@code itag} and {@code xtags}), and repeats the same byte range.
  * Buffered media keeps playing meanwhile, so a renewal within the buffer is not visible.
  *
- * <p>An item is renewed at most {@link #MAX_RENEWALS} times. Concurrent loaders (video and audio)
- * share one resolution. When nothing matches, the original failure surfaces and the service's
+ * <p>An item is renewed at most {@link #MAX_RENEWALS} times within {@link #RENEWAL_WINDOW_MS}, so a
+ * refusal that renewing cannot fix ends quickly while an hours-long video keeps going. Concurrent
+ * loaders (video and audio) share one resolution. When nothing matches, the original failure surfaces and the service's
  * full refresh still applies.
  */
 final class StreamRenewal {
@@ -30,6 +31,7 @@ final class StreamRenewal {
   }
 
   static final int MAX_RENEWALS = 3;
+  static final long RENEWAL_WINDOW_MS = 10 * 60_000;
   static final long RESOLVE_TIMEOUT_MS = 20_000;
   private static final int REGISTRY_URLS = 64;
   private static final Pattern BASE_URL = Pattern.compile("<BaseURL>([^<]{1,8192})</BaseURL>");
@@ -55,17 +57,27 @@ final class StreamRenewal {
   private final ExecutorService executor;
   private final Map<String, String> replacements = new HashMap<>();
   private final Set<String> known = new LinkedHashSet<>();
-  private int renewals;
+  private final java.util.function.LongSupplier clock;
+
+  /** When this item was renewed, oldest first; only the last {@link #RENEWAL_WINDOW_MS} count. */
+  private final Deque<Long> renewals = new ArrayDeque<>();
   private Future<JSONObject> inFlight;
 
-  StreamRenewal(Resolver resolver, ExecutorService executor) {
+  StreamRenewal(
+      Resolver resolver, ExecutorService executor, java.util.function.LongSupplier clock) {
     this.resolver = resolver;
     this.executor = executor;
+    this.clock = clock;
   }
 
   /** Makes every CDN URL of {@code stream} renewable through {@code resolver}. */
   static StreamRenewal register(JSONObject stream, Resolver resolver) {
-    StreamRenewal renewal = new StreamRenewal(resolver, RESOLVERS);
+    return register(stream, resolver, () -> System.nanoTime() / 1_000_000);
+  }
+
+  static StreamRenewal register(
+      JSONObject stream, Resolver resolver, java.util.function.LongSupplier clock) {
+    StreamRenewal renewal = new StreamRenewal(resolver, RESOLVERS, clock);
     renewal.adopt(urls(stream));
     return renewal;
   }
@@ -95,7 +107,7 @@ final class StreamRenewal {
 
   synchronized String latest(String url) {
     String at = url;
-    for (int hops = 0; hops <= MAX_RENEWALS; hops++) {
+    for (int hops = 0; hops <= replacements.size(); hops++) {
       String next = replacements.get(at);
       if (next == null) return at;
       at = next;
@@ -114,8 +126,11 @@ final class StreamRenewal {
       // Another loader of this item already renewed past the refused URL.
       if (!now.equals(refused)) return now;
       if (inFlight == null) {
-        if (renewals >= MAX_RENEWALS) return null;
-        renewals++;
+        long at = clock.getAsLong();
+        while (!renewals.isEmpty() && at - renewals.peekFirst() >= RENEWAL_WINDOW_MS)
+          renewals.removeFirst();
+        if (renewals.size() >= MAX_RENEWALS) return null;
+        renewals.addLast(at);
         inFlight = executor.submit(resolver::resolve);
       }
       pending = inFlight;

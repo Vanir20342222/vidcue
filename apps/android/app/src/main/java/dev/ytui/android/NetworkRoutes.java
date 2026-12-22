@@ -40,6 +40,8 @@ final class NetworkRoutes {
             @Override
             public void onAvailable(Network network) {
               if (update(network.getNetworkHandle())) routeChanged();
+              // DNS and a VPN's routes settle a moment after the network is announced.
+              MediaBridge.main.postDelayed(PlaybackService::networkAvailable, 1000);
             }
           });
     } catch (RuntimeException unavailable) {
