@@ -200,6 +200,63 @@ public final class StreamRenewalTest {
     assertTrue(StreamRenewal.refused(new IOException(http(410, url))));
   }
 
+  /** Opens {@code url} through an upstream that refuses it until {@code servedAtMs}. */
+  private static String openHeldBack(LinkEmbargo embargo, java.util.concurrent.atomic.AtomicLong now,
+      long servedAtMs, String url, AtomicInteger renewals) throws Exception {
+    List<String> asked = new ArrayList<>();
+    DataSource upstream =
+        new Fake(new byte[4]) {
+          @Override
+          public long open(DataSpec spec) throws IOException {
+            asked.add(spec.uri.toString());
+            if (now.get() < servedAtMs && spec.uri.toString().equals(url)) throw http(403, url);
+            return super.open(spec);
+          }
+        };
+    new RenewingDataSource(upstream, u -> u,
+            refused -> { renewals.incrementAndGet(); return cdn("sn-fresh", 140, ""); }, embargo)
+        .open(new DataSpec(Uri.parse(url)));
+    return asked.get(asked.size() - 1);
+  }
+
+  @Test
+  public void aBrandNewLinkIsAskedAgainInsteadOfReplaced() throws Exception {
+    java.util.concurrent.atomic.AtomicLong now = new java.util.concurrent.atomic.AtomicLong(1000);
+    LinkEmbargo embargo = new LinkEmbargo(now::get, now::addAndGet);
+    AtomicInteger renewals = new AtomicInteger();
+    String url = cdn("sn-new", 140, "");
+    assertEquals(url, openHeldBack(embargo, now, 1000 + 2800, url, renewals));
+    assertEquals("The same link worked after 2.8 s", 0, renewals.get());
+    assertTrue(now.get() >= 3800 && now.get() < 3800 + 2 * LinkEmbargo.STEP_MS);
+    // It has served now: a refusal midway means it is used up.
+    long later = now.get();
+    assertEquals(cdn("sn-fresh", 140, ""), openHeldBack(embargo, now, Long.MAX_VALUE, url, renewals));
+    assertEquals(1, renewals.get());
+    assertEquals("No waiting for a link that worked before", later, now.get());
+  }
+
+  @Test
+  public void aLinkThatStaysRefusedIsReplacedAfterAFewSeconds() throws Exception {
+    java.util.concurrent.atomic.AtomicLong now = new java.util.concurrent.atomic.AtomicLong();
+    LinkEmbargo embargo = new LinkEmbargo(now::get, now::addAndGet);
+    AtomicInteger renewals = new AtomicInteger();
+    openHeldBack(embargo, now, Long.MAX_VALUE, cdn("sn-dead", 140, ""), renewals);
+    assertEquals(1, renewals.get());
+    assertTrue("waited " + now.get(), now.get() <= LinkEmbargo.WINDOW_MS + LinkEmbargo.STEP_MS);
+  }
+
+  @Test
+  public void aCancelledLoaderStopsWaitingAtOnce() throws Exception {
+    LinkEmbargo embargo = new LinkEmbargo(() -> 0, milliseconds -> { throw new InterruptedException(); });
+    embargo.asked("link");
+    try {
+      embargo.waitFor("link");
+      fail();
+    } catch (java.io.InterruptedIOException expected) {
+      assertTrue("The interruption must stay visible", Thread.interrupted());
+    }
+  }
+
   @Test
   public void startupGateStaysSmallWhileTheBufferGrows() {
     assertEquals(100, PlaybackPolicy.START_BUFFER_MS);
