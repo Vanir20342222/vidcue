@@ -1523,6 +1523,9 @@ impl<B: AudioBackend> Actor<B> {
         if !premature || at >= PLAYED_ENOUGH {
             self.failed_in_row = 0;
         }
+        if at.saturating_sub(current.spec.start) >= RETRY_RESET {
+            self.retries = 0;
+        }
         if !premature {
             self.record_finished(&entry, false, listened);
             self.next_item(true).await;

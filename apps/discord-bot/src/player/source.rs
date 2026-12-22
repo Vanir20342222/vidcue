@@ -15,6 +15,8 @@ use songbird::input::{ChildContainer, Input};
 
 /// Opus bitrate when re-encoding (plan §1 audio data flow).
 pub const OPUS_BITRATE: &str = "128k";
+/// ffmpeg reconnects when a network read or write makes no progress for this long (µs).
+const STALL_TIMEOUT_US: &str = "15000000";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SourceInput {
@@ -116,6 +118,9 @@ pub fn ffmpeg_args(spec: &SourceSpec) -> Vec<OsString> {
             "1",
             "-reconnect_delay_max",
             "5",
+            // Without it a connection that goes silent blocks ffmpeg, and the song, forever.
+            "-rw_timeout",
+            STALL_TIMEOUT_US,
         ]);
         if let Some(ua) = spec.user_agent.as_deref().filter(|ua| single_line(ua)) {
             push(&["-user_agent", ua]);
@@ -331,6 +336,8 @@ mod tests {
             "1",
             "-reconnect_delay_max",
             "5",
+            "-rw_timeout",
+            "15000000",
             "-user_agent",
             "dcbot-test/1",
             "-headers",
@@ -525,5 +532,69 @@ mod tests {
         let spec = SourceSpec::file(&opus).starting_at(Duration::from_millis(500));
         assert!(spec.copies_audio());
         assert_ogg_opus(&run_source(&spec));
+    }
+
+    /// The media host stops sending mid-file without closing. ffmpeg must give up on that
+    /// connection and fetch the rest over a new one.
+    #[test]
+    fn a_silent_media_host_is_reconnected() {
+        use std::io::{Read, Write};
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join("sine.wav");
+        make_fixture(&wav, &["-ac", "2"]);
+        let body = std::fs::read(&wav).unwrap();
+        let total = body.len();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/a.wav", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let mut silent = Vec::new();
+            for (n, stream) in listener.incoming().enumerate() {
+                let mut stream = stream.unwrap();
+                let mut request = Vec::new();
+                let mut byte = [0u8; 1];
+                while !request.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap_or(0) == 1 {
+                    request.push(byte[0]);
+                }
+                let request = String::from_utf8_lossy(&request).to_ascii_lowercase();
+                let from: usize = request
+                    .split("range: bytes=")
+                    .nth(1)
+                    .and_then(|r| r.split('-').next()?.parse().ok())
+                    .unwrap_or(0);
+                let head = format!(
+                    "HTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {from}-{}/{total}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    total - 1,
+                    total - from
+                );
+                let _ = stream.write_all(head.as_bytes());
+                if n == 0 {
+                    let _ = stream.write_all(&body[..total / 2]);
+                    silent.push(stream);
+                } else {
+                    let _ = stream.write_all(&body[from..]);
+                }
+            }
+        });
+        let spec = SourceSpec {
+            input: SourceInput::Url(url),
+            ..SourceSpec::file(&wav)
+        };
+        let mut argv = ffmpeg_args(&spec);
+        let at = argv.iter().position(|a| a == "-rw_timeout").unwrap();
+        argv[at + 1] = "1000000".into();
+        let started = std::time::Instant::now();
+        let out = Command::new("ffmpeg").args(argv).output().unwrap();
+        assert_ogg_opus(&out.stdout);
+        // The whole second of audio arrived, not only the half before the silence.
+        let whole = run_source(&SourceSpec::file(&wav)).len();
+        assert!(
+            out.stdout.len() * 10 >= whole * 9,
+            "{} of {whole} bytes",
+            out.stdout.len()
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(14),
+            "waited for the stall"
+        );
     }
 }

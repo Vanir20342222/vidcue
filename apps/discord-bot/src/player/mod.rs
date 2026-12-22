@@ -52,6 +52,10 @@ const COMMAND_QUEUE: usize = 32;
 const REMOVAL_POLL: Duration = Duration::from_millis(100);
 /// Restarts of one item after a stream failure before it is skipped.
 pub const MAX_RETRIES: u32 = 2;
+/// A restart that then played this long worked: later failures get the full retry budget
+/// again. Otherwise a 24/7 live stream or a long mix is dropped after its third hiccup, even
+/// hours apart.
+pub const RETRY_RESET: Duration = Duration::from_secs(300);
 /// Items in a row that could not play (load failed, or skipped after the retries) before the
 /// player stops and keeps the rest of the queue: when YouTube refuses every stream, skipping
 /// would burn through the whole queue in minutes.
