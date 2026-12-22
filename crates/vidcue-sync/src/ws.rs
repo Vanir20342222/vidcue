@@ -26,6 +26,9 @@ pub const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 pub const MAX_BACKOFF: Duration = Duration::from_secs(60);
 /// A connection that stayed up this long resets the backoff.
 pub const STABLE_AFTER: Duration = Duration::from_secs(60);
+/// The server pings every 25 s. After this much silence the connection is dead, although
+/// TCP may not notice for many minutes (Wi-Fi to mobile data, sleep, a NAT that forgot it).
+pub const SERVER_SILENCE: Duration = Duration::from_secs(70);
 const MAX_MESSAGE: usize = 4 * 1024 * 1024;
 pub const OFFLINE: &str = "device offline";
 
@@ -102,6 +105,10 @@ enum Ended {
 impl WsClient {
     /// Starts connecting in the background on the current Tokio runtime.
     pub fn connect(origin: &str, token: &str, device_id: Uuid) -> Result<Self> {
+        Self::connect_with(origin, token, device_id, SERVER_SILENCE)
+    }
+
+    fn connect_with(origin: &str, token: &str, device_id: Uuid, silence: Duration) -> Result<Self> {
         let url = ws_url(origin)?;
         let connector = if url.starts_with("wss:") {
             tls()?
@@ -121,6 +128,7 @@ impl WsClient {
             events.clone(),
             state_tx,
             shared.clone(),
+            silence,
         ));
         Ok(Self {
             tx,
@@ -222,12 +230,18 @@ async fn run(
     events: broadcast::Sender<ServerEvent>,
     state: watch::Sender<WsState>,
     shared: Arc<Shared>,
+    silence: Duration,
 ) {
     let mut backoff = Duration::from_secs(1);
     loop {
         let _ = state.send(WsState::Connecting);
         let ended = match open(&url, &token, connector.clone()).await {
-            Ok(stream) => session(stream, device_id, &mut rx, &events, &state, &shared).await,
+            Ok(stream) => {
+                session(
+                    stream, device_id, &mut rx, &events, &state, &shared, silence,
+                )
+                .await
+            }
             Err(Unauthorized(true)) => Ended::SignedOut,
             Err(Unauthorized(false)) => Ended::Retry(false),
         };
@@ -322,15 +336,19 @@ async fn session(
     events: &broadcast::Sender<ServerEvent>,
     state: &watch::Sender<WsState>,
     shared: &Shared,
+    silence: Duration,
 ) -> Ended {
     let started = tokio::time::Instant::now();
     let stable = || started.elapsed() >= STABLE_AFTER;
     let (mut sink, mut source) = stream.split();
     // Frames queued while disconnected are stale (presence, pings): drop them.
     while rx.try_recv().is_ok() {}
+    let mut heard = tokio::time::Instant::now();
     loop {
         tokio::select! {
+            _ = tokio::time::sleep_until(heard + silence) => return Ended::Retry(stable()),
             incoming = source.next() => {
+                heard = tokio::time::Instant::now();
                 let text = match incoming {
                     Some(Ok(Message::Text(text))) => text,
                     Some(Ok(Message::Ping(payload))) => {
@@ -408,5 +426,36 @@ mod tests {
             "ws://127.0.0.1:8080/api/ws"
         );
         assert!(tls().is_ok());
+    }
+
+    /// A server that goes silent without closing is left and reconnected; one that only
+    /// pings is kept.
+    #[tokio::test]
+    async fn a_silent_connection_is_replaced_and_a_pinging_one_kept() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let silence = Duration::from_millis(300);
+        let client = WsClient::connect_with(&origin, "token", Uuid::new_v4(), silence).unwrap();
+        let accept = async || {
+            let (tcp, _) = tokio::time::timeout(Duration::from_secs(10), listener.accept())
+                .await
+                .expect("a connection within 10 s")
+                .unwrap();
+            tokio_tungstenite::accept_async(tcp).await.unwrap()
+        };
+        let silent = accept().await;
+        // Still open on this side; only the client's own timer can end it.
+        let mut pinging = accept().await;
+        drop(silent);
+        for _ in 0..15 {
+            pinging
+                .send(Message::Ping(Vec::new().into()))
+                .await
+                .unwrap();
+            let pong = tokio::time::timeout(Duration::from_secs(5), pinging.next()).await;
+            assert!(matches!(pong, Ok(Some(Ok(Message::Pong(_))))), "{pong:?}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        drop(client);
     }
 }

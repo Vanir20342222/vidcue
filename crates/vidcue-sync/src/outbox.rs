@@ -12,6 +12,10 @@ use uuid::Uuid;
 pub const MAX_OPS: usize = 20_000;
 /// Operations per `POST /api/sync/push`.
 pub const PUSH_BATCH: usize = 500;
+/// Estimated request size per push. 500 large records would exceed the server's 2 MB body
+/// limit and the 1 MB default of a reverse proxy, and a refused push is retried unchanged,
+/// which would block every later write.
+pub const PUSH_BYTES: usize = 512 * 1024;
 pub const MAX_BACKOFF: Duration = Duration::from_secs(300);
 pub const RATE_LIMIT_BACKOFF: Duration = Duration::from_secs(60);
 pub const FULL_MESSAGE: &str = "Too many unsynced changes; connect to the server to sync them";
@@ -33,6 +37,23 @@ pub struct OutboxOp {
 pub struct Outbox {
     #[serde(default)]
     pub ops: Vec<OutboxOp>,
+}
+
+/// The first operations that fit one request: at most `max_ops` and about [`PUSH_BYTES`],
+/// but always at least one.
+pub fn batch(ops: impl IntoIterator<Item = OutboxOp>, max_ops: usize) -> Vec<OutboxOp> {
+    let mut bytes = 0;
+    let mut out: Vec<OutboxOp> = Vec::new();
+    for op in ops {
+        let value = op.value.as_ref().map_or(4, |v| v.to_string().len());
+        // Ids, clock and field names of one operation.
+        bytes += value + op.key.len() + op.collection.len() + 160;
+        if out.len() >= max_ops || (bytes > PUSH_BYTES && !out.is_empty()) {
+            break;
+        }
+        out.push(op);
+    }
+    out
 }
 
 /// `min(2^attempts × 2 s, 5 min)` before jitter.
@@ -142,6 +163,29 @@ impl Outbox {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn batches_are_bounded_by_count_and_size() {
+        let op = |n: usize, bytes: usize| OutboxOp {
+            id: Uuid::new_v4(),
+            collection: "offline_playlists".into(),
+            key: format!("k{n}"),
+            value: Some(json!("x".repeat(bytes))),
+            clock: 1,
+            attempts: 0,
+            next_at: 0,
+        };
+        assert_eq!(
+            batch((0..600).map(|n| op(n, 10)), PUSH_BATCH).len(),
+            PUSH_BATCH
+        );
+        let large = batch((0..600).map(|n| op(n, 60_000)), PUSH_BATCH);
+        assert_eq!(large.len(), 8);
+        assert!(serde_json::to_vec(&large).unwrap().len() < PUSH_BYTES + 60_000);
+        assert_eq!(large[0].key, "k0", "order is kept");
+        assert_eq!(batch([op(0, PUSH_BYTES * 2), op(1, 1)], 10).len(), 1);
+        assert!(batch([], 10).is_empty());
+    }
 
     #[test]
     fn enqueue_coalesces_per_register() {
