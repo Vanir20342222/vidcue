@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 use vidcue_core::{Media, MediaKind};
 
 use super::{
-    App, Load, Now, Repeat, Sleep, Source, after_start, apply_resolved, is_audio_kind, op, youtube,
+    App, Load, Now, Repeat, Sleep, Source, after_start, apply_resolved, is_audio_kind,
+    is_local_path, op, youtube,
 };
 
 /// What a preload was made for; any change makes it stale.
@@ -195,12 +196,12 @@ fn fetch(app: &mut App, key: Key, previous: Option<Box<Ready>>) {
 }
 
 fn preloadable(m: &Media, now: &Now) -> bool {
-    let station = m.kind == MediaKind::Station || (!youtube(m) && !m.url.starts_with('/'));
+    let station = m.kind == MediaKind::Station || (!youtube(m) && !is_local_path(&m.url));
     m.url != now.media.url && !m.collection() && !m.live && !station
 }
 
 fn local_path(app: &App, media: &Media, audio: bool) -> Option<String> {
-    if media.url.starts_with('/') {
+    if is_local_path(&media.url) {
         Some(media.url.clone())
     } else {
         crate::downloads::local_file(app, media, audio)

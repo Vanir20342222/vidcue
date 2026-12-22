@@ -504,6 +504,18 @@ fn is_audio_kind(m: &Media) -> bool {
     matches!(m.kind, MediaKind::Song | MediaKind::Station)
 }
 
+/// Whether a media address is a file on this computer: `/home/…`, `C:\Users\…` or a
+/// `\\server\share` path. Web addresses never are.
+pub(crate) fn is_local_path(url: &str) -> bool {
+    let b = url.as_bytes();
+    let drive = b.len() > 3
+        && b[0].is_ascii_alphabetic()
+        && b[1] == b':'
+        && matches!(b[2], b'\\' | b'/')
+        && !url[2..].starts_with("//");
+    (url.starts_with('/') && !url.starts_with("//")) || drive || url.starts_with("\\\\")
+}
+
 fn youtube(m: &Media) -> bool {
     vidcue_core::http_url(&m.url)
         .ok()
@@ -529,11 +541,11 @@ pub fn play(app: &mut App, media: Media, opts: PlayOptions) {
     p.token += 1;
     let token = p.token;
     let station =
-        media.kind == MediaKind::Station || (!youtube(&media) && !media.url.starts_with('/'));
+        media.kind == MediaKind::Station || (!youtube(&media) && !is_local_path(&media.url));
     let audio = opts
         .audio
         .unwrap_or_else(|| is_audio_kind(&media) || station);
-    let local = if media.url.starts_with('/') {
+    let local = if is_local_path(&media.url) {
         Some(media.url.clone())
     } else {
         crate::downloads::local_file(app, &media, audio)
@@ -1381,6 +1393,28 @@ mod tests {
                     assert_eq!((u, v), (neutral, neutral), "{name}/{format}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn files_are_told_apart_from_web_addresses() {
+        for path in [
+            "/home/u/Music/a b.opus",
+            r"C:\Users\u\Music\a.opus",
+            "D:/Music/a.opus",
+            r"\\nas\music\a.opus",
+        ] {
+            assert!(is_local_path(path), "{path}");
+        }
+        for url in [
+            "https://www.youtube.com/watch?v=abcdefghijk",
+            "http://radio.invalid:8000/live",
+            "a://b/c",
+            "//radio.invalid/live",
+            "offline:recovery",
+            "",
+        ] {
+            assert!(!is_local_path(url), "{url}");
         }
     }
 
