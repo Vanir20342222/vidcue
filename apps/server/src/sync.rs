@@ -123,8 +123,12 @@ pub const PORTABLE_DOWNLOAD_FIELDS: &[&str] = &[
     "skip_duplicates",
 ];
 
-/// Per-user storage limits.
+/// Per-user storage limits. Deleted records keep a tombstone (other devices still have to
+/// learn about them) but do not count as records.
 pub const MAX_RECORDS_PER_USER: i64 = 100_000;
+/// Records and tombstones together: past this, deleting something the server never stored
+/// is refused, so tombstones cannot grow without bound.
+pub const MAX_ROWS_PER_USER: i64 = 2 * MAX_RECORDS_PER_USER;
 pub const MAX_BYTES_PER_USER: i64 = 64 * 1024 * 1024;
 
 pub const FILTER_KINDS: &[&str] = &["channel", "keyword", "shorts", "watched", "live"];
@@ -557,12 +561,13 @@ pub async fn push(
     .await?;
     let usage = tx
         .query_one(
-            "SELECT COUNT(*), COALESCE(SUM(octet_length(value::text)), 0)::BIGINT
+            "SELECT COUNT(value), COALESCE(SUM(octet_length(value::text)), 0)::BIGINT, COUNT(*)
              FROM sync_records WHERE user_id = $1",
             &[&user],
         )
         .await?;
-    let (mut records, mut bytes): (i64, i64) = (usage.get(0), usage.get(1));
+    let (mut records, mut bytes, mut rows): (i64, i64, i64) =
+        (usage.get(0), usage.get(1), usage.get(2));
     let mut results = Vec::with_capacity(ops.len());
     let mut latest = None;
     for op in ops {
@@ -573,19 +578,6 @@ pub async fn push(
                 continue;
             }
         };
-        // Deletes are always allowed so a full account can free space. The estimate
-        // counts replacements as growth, which errs on the safe side.
-        if let Some(v) = &value {
-            let size = v.to_string().len() as i64;
-            if records + 1 > MAX_RECORDS_PER_USER || bytes + size > MAX_BYTES_PER_USER {
-                results.push(OpResult::Rejected {
-                    reason: "storage quota reached; delete old history or items".into(),
-                });
-                continue;
-            }
-            records += 1;
-            bytes += size;
-        }
         let fresh = tx
             .execute(
                 "INSERT INTO sync_applied (user_id, op_id, applied_at) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
@@ -600,29 +592,54 @@ pub async fn push(
         let clock = clamp_clock(op.clock, now_ms);
         let stored = tx
             .query_opt(
-                "SELECT clock, device_id FROM sync_records
+                "SELECT clock, device_id, octet_length(value::text)::BIGINT AS size FROM sync_records
                  WHERE user_id = $1 AND collection = $2 AND key = $3 FOR UPDATE",
                 &[&user, &op.collection, &op.key],
             )
             .await?;
-        if let Some(row) = stored
+        if let Some(row) = &stored
             && !wins((clock, device), (row.get("clock"), row.get("device_id")))
         {
             results.push(OpResult::Superseded);
             continue;
         }
-        let seq: i64 = tx
+        let old_size: Option<i64> = stored.as_ref().and_then(|row| row.get("size"));
+        let refused = match &value {
+            Some(v) => {
+                let growth = v.to_string().len() as i64 - old_size.unwrap_or(0);
+                (old_size.is_none() && records >= MAX_RECORDS_PER_USER)
+                    || (growth > 0 && bytes + growth > MAX_BYTES_PER_USER)
+            }
+            // Deleting a stored record always works, so a full account can free space.
+            None => stored.is_none() && rows >= MAX_ROWS_PER_USER,
+        };
+        if refused {
+            // Not applied: the same operation may be sent again once there is room.
+            tx.execute(
+                "DELETE FROM sync_applied WHERE user_id = $1 AND op_id = $2",
+                &[&user, &op.id],
+            )
+            .await?;
+            results.push(OpResult::Rejected {
+                reason: "storage quota reached; delete old history or items".into(),
+            });
+            continue;
+        }
+        let row = tx
             .query_one(
                 "INSERT INTO sync_records (user_id, collection, key, value, clock, device_id, seq)
                  VALUES ($1, $2, $3, $4, $5, $6, nextval('sync_seq'))
                  ON CONFLICT (user_id, collection, key) DO UPDATE
                    SET value = EXCLUDED.value, clock = EXCLUDED.clock,
                        device_id = EXCLUDED.device_id, seq = EXCLUDED.seq
-                 RETURNING seq",
+                 RETURNING seq, octet_length(value::text)::BIGINT",
                 &[&user, &op.collection, &op.key, &value, &clock, &device],
             )
-            .await?
-            .get(0);
+            .await?;
+        let (seq, new_size): (i64, Option<i64>) = (row.get(0), row.get(1));
+        records += i64::from(new_size.is_some()) - i64::from(old_size.is_some());
+        bytes += new_size.unwrap_or(0) - old_size.unwrap_or(0);
+        rows += i64::from(stored.is_none());
         latest = Some(seq);
         results.push(OpResult::Applied { seq });
     }
