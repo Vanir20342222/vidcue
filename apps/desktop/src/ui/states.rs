@@ -89,7 +89,7 @@ fn copy(f: Failure, e: &ApiError) -> (&'static Icon, &'static str, String) {
 }
 
 /// The failure state for a feed page, with Retry (and Sign in when that is the fix).
-pub fn feed_error(app: &App, route: &FeedRoute, e: &ApiError) -> El {
+pub fn feed_error(app: &App, route: &FeedRoute, e: &ApiError, width: f32) -> El {
     let t = &app.theme;
     let f = classify(e);
     let (glyph, title, body) = copy(f, e);
@@ -126,10 +126,17 @@ pub fn feed_error(app: &App, route: &FeedRoute, e: &ApiError) -> El {
     }
     let details_key = format!("err-details:{}", route.key());
     let open = app.scratch.contains_key(&details_key);
+    // Offline with finished downloads: the message steps up and what you can still play
+    // follows it, so offline Home is a page you can use rather than a dead end.
+    let offline_files = if f == Failure::Offline {
+        downloaded(app)
+    } else {
+        Vec::new()
+    };
     let mut c = col()
         .key("feed-error")
         .w_full()
-        .pt(72.0)
+        .pt(if offline_files.is_empty() { 72.0 } else { 36.0 })
         .pb(48.0)
         .gap(12.0)
         .center()
@@ -191,7 +198,118 @@ pub fn feed_error(app: &App, route: &FeedRoute, e: &ApiError) -> El {
             );
         }
     }
-    c
+    if offline_files.is_empty() {
+        return c;
+    }
+    col()
+        .key("offline-page")
+        .w_full()
+        .child(c)
+        .child(downloaded_grid(app, &offline_files, width))
+}
+
+/// Finished downloads whose file is still on disk, newest first, with that file's path.
+fn downloaded(app: &App) -> Vec<(vidcue_core::Media, std::path::PathBuf, bool)> {
+    app.downloads
+        .queue
+        .jobs
+        .iter()
+        .rev()
+        .filter(|j| j.state == vidcue_core::JobState::Done)
+        .filter_map(|j| {
+            let path = j.outputs.iter().find(|p| p.is_file())?.clone();
+            Some((j.media.clone(), path, j.options.audio))
+        })
+        .collect()
+}
+
+/// "Downloaded": the files that play without a connection, on the shared grid.
+fn downloaded_grid(
+    app: &App,
+    files: &[(vidcue_core::Media, std::path::PathBuf, bool)],
+    width: f32,
+) -> El {
+    use crate::images::{Size, thumb_url};
+    use crate::ui::widgets;
+    let t = &app.theme;
+    let inner = (width - sz::PAGE_PAD * 2.0).max(320.0);
+    let (cols, card_w) = widgets::grid_cols(inner, widgets::Aspect::Wide);
+    let art_h = card_w * 9.0 / 16.0;
+    let mut grid = col().w_full().px(sz::PAGE_PAD).gap(20.0);
+    for chunk in files.chunks(cols.max(1)).take(3) {
+        let mut r = row().w_full().gap(widgets::GRID_GAP).items_start();
+        for (m, path, audio) in chunk {
+            let mut art = el()
+                .w(card_w)
+                .h(art_h)
+                .radius(sz::R_CARD)
+                .clip_rounded(sz::R_CARD)
+                .fill(t.raised);
+            art = match app.images.get(&thumb_url(m, Size::CARD), Size::CARD) {
+                Some(img) => art.child(
+                    el().w_full()
+                        .h_full()
+                        .pixels_fit(img.pixels(), rune::SurfaceFit::Fill),
+                ),
+                None => art.child(widgets::art_fallback(t, m, 30.0)),
+            };
+            art = art.child(
+                el().pin(None, None, Some(8.0), Some(8.0))
+                    .child(widgets::badge("Offline", t.accent, t.on_accent)),
+            );
+            let (mut media, file, audio) = (m.clone(), path.clone(), *audio);
+            media.url = file.to_string_lossy().into_owned();
+            r = r.child(
+                col()
+                    .key(format!("offline-{}", crate::ui::browse::short_hash(&m.url)))
+                    .w(card_w)
+                    .gap(8.0)
+                    .role("button")
+                    .label(format!("Play {}", m.title))
+                    .cursor(rune::Cursor::Pointer)
+                    .on_press(move |s: &mut App| {
+                        crate::player::session::play(
+                            s,
+                            media.clone(),
+                            crate::player::session::PlayOptions {
+                                audio: Some(audio),
+                                context: crate::player::session::Context::None,
+                                ..Default::default()
+                            },
+                        )
+                    })
+                    .child(art)
+                    .child(
+                        text(&m.title)
+                            .font(ty::TITLE)
+                            .color(t.text)
+                            .max_lines(2),
+                    )
+                    .child(text(&m.creator).font(ty::SMALL).color(t.muted).max_lines(1)),
+            );
+        }
+        grid = grid.child(r);
+    }
+    col()
+        .key("offline-downloaded")
+        .w_full()
+        .gap(14.0)
+        .pt(12.0)
+        .pb(40.0)
+        .child(
+            row()
+                .w_full()
+                .px(sz::PAGE_PAD)
+                .h(40.0)
+                .center_y()
+                .child(text("Downloaded").font(ty::SHELF).color(t.text))
+                .child(rune::spacer())
+                .child(
+                    widgets::button(t, "All downloads", None, Kind::Ghost)
+                        .on_press(|s: &mut App| s.go_root(Route::Downloads)),
+                ),
+        )
+        .child(grid)
 }
 
 use rune::El;

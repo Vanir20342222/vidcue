@@ -392,47 +392,86 @@ pub fn retry(s: &mut App, tx: &mut Tx) {
     session::retry(s, tx)
 }
 
-/// What the transport's primary slot (where play/pause sits) shows. A failed item gets Retry
-/// there, a retry or a new load in flight gets a spinner, so the big button is never a
-/// play/pause that can't do anything. The full player, the compact player and the capsule all
-/// follow this one rule.
+/// What the transport's primary slot (where play/pause sits) shows. A failed item gets the
+/// action that helps with its failure there (Retry, Sign in, Next or Remove), a retry or a new
+/// load in flight gets a spinner, so the big button is never a play/pause that can't do
+/// anything. The full player, the compact player and the capsule all follow this one rule.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Primary {
     Play,
     Pause,
     Loading,
-    Retry,
+    Recover(Recovery),
 }
 
 pub fn primary_state(app: &App) -> Primary {
     let p = &app.player;
     match &p.now {
-        Some(n) if n.error.is_some() => Primary::Retry,
+        Some(n) if n.error.is_some() => {
+            Primary::Recover(recovery(app).unwrap_or(Recovery::Retry))
+        }
         Some(n) if n.resolving => Primary::Loading,
         _ if p.snap.paused || p.snap.eof => Primary::Play,
         _ => Primary::Pause,
     }
 }
 
-/// Width the primary slot takes at `d` pt: the disc, or the wider labelled Retry pill once the
-/// item failed. Layouts that centre the transport (the capsule, Now Playing's middle) size
+/// Width the primary slot takes at `d` pt: the disc, or the wider labelled recovery pill once
+/// the item failed. Layouts that centre the transport (the capsule, Now Playing's middle) size
 /// their middle from this so the controls stay centred either way.
 pub fn primary_width(app: &App, d: f32) -> f32 {
-    if primary_state(app) == Primary::Retry {
-        retry_width(d)
-    } else {
-        d
+    match primary_state(app) {
+        Primary::Recover(r) => recover_width(r, d),
+        _ => d,
     }
 }
 
-/// The labelled Retry pill's width for a `d`-pt slot: room for the mark and the word.
-fn retry_width(d: f32) -> f32 {
-    (d * 1.7).round().max(d + 48.0)
+/// The labelled recovery pill's width for a `d`-pt slot: room for the mark and the word.
+fn recover_width(r: Recovery, d: f32) -> f32 {
+    let base = (d * 1.7).round().max(d + 48.0);
+    match r {
+        Recovery::SignIn | Recovery::Remove => base + (d * 0.3).round().max(10.0),
+        _ => base,
+    }
+}
+
+/// The key suffix for a recovery action: `{prefix}-retry`, `-signin`, `-skip`, `-remove`.
+pub fn recovery_key(r: Recovery) -> &'static str {
+    match r {
+        Recovery::Retry => "retry",
+        Recovery::SignIn => "signin",
+        Recovery::Next => "skip",
+        Recovery::Remove => "remove",
+    }
+}
+
+/// A small text button offering Retry beside a primary recovery that isn't Retry, keyed
+/// `{prefix}-retry`, so a hiccup can still be retried. `fg` is its text colour.
+pub fn secondary_retry(app: &App, prefix: &str, fg: Color) -> El {
+    match recovery(app) {
+        Some(r) if offers_retry_too(r) => row()
+            .key(format!("{prefix}-retry"))
+            .h(28.0)
+            .px(10.0)
+            .gap(6.0)
+            .center_y()
+            .radius(14.0)
+            .role("button")
+            .label("Retry")
+            .help("Try playing this again")
+            .cursor(rune::Cursor::Pointer)
+            .hover(fg.alpha(0.12))
+            .press_scale(0.95)
+            .on_press_tx(retry)
+            .child(icon(&ic::REFRESH, 13.0).color(fg).inert())
+            .child(text("Retry").font(ty::SMALL_STRONG).color(fg).inert()),
+        _ => el(),
+    }
 }
 
 /// The primary slot as a `d`-pt disc in `fill` with a `glyph`-pt mark in `fg`. Keyed
-/// `{prefix}-play`, or `{prefix}-retry` while it offers Retry: then it is a labelled pill
-/// ("⟳ Retry"), so recovery is never an unlabelled arrow.
+/// `{prefix}-play`, or `{prefix}-retry` / `-signin` / `-skip` / `-remove` while it offers a
+/// recovery: then it is a labelled pill, so recovery is never an unlabelled arrow.
 pub fn primary_button(app: &App, prefix: &str, d: f32, glyph: f32, fill: Color, fg: Color) -> El {
     let state = primary_state(app);
     let b = el()
@@ -443,26 +482,28 @@ pub fn primary_button(app: &App, prefix: &str, d: f32, glyph: f32, fill: Color, 
         .role("button")
         .cursor(rune::Cursor::Pointer);
     match state {
-        Primary::Retry => b
-            .key(format!("{prefix}-retry"))
-            .w(retry_width(d))
-            .label("Retry")
-            .help("Try playing this again")
-            .press_scale(0.94)
-            .hover(fill.mix(app.theme.accent, 0.12))
-            .on_press_tx(retry)
-            .child(
-                row()
-                    .gap((d * 0.12).round().max(6.0))
-                    .center_y()
-                    .inert()
-                    .child(icon(&ic::REFRESH, (glyph * 0.72).round()).color(fg))
-                    .child(
-                        text("Retry")
-                            .font(if d >= 56.0 { ty::H3 } else { ty::BODY_STRONG })
-                            .color(fg),
-                    ),
-            ),
+        Primary::Recover(r) => {
+            let (word, glyph_icon, help) = recovery_label(r);
+            b.key(format!("{prefix}-{}", recovery_key(r)))
+                .w(recover_width(r, d))
+                .label(word)
+                .help(help)
+                .press_scale(0.94)
+                .hover(fill.mix(app.theme.accent, 0.12))
+                .on_press_tx(move |s: &mut App, tx: &mut Tx| recover(s, tx, r))
+                .child(
+                    row()
+                        .gap((d * 0.12).round().max(6.0))
+                        .center_y()
+                        .inert()
+                        .child(icon(glyph_icon, (glyph * 0.72).round()).color(fg))
+                        .child(
+                            text(word)
+                                .font(if d >= 56.0 { ty::H3 } else { ty::BODY_STRONG })
+                                .color(fg),
+                        ),
+                )
+        }
         Primary::Loading => b
             .w(d)
             .key(format!("{prefix}-play"))
@@ -481,9 +522,23 @@ pub fn primary_button(app: &App, prefix: &str, d: f32, glyph: f32, fill: Color, 
     }
 }
 
-/// A plain-language reason for a playback failure, when the engine's message says which kind
-/// it is; `None` leaves the generic "Couldn't play this".
-pub fn failure_reason(err: &str) -> Option<&'static str> {
+/// What kind of failure the engine's message describes, so the player can offer the action
+/// that actually helps.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FailKind {
+    /// Connection trouble: worth retrying.
+    Network,
+    /// Needs a signed-in session (members-only, private, bot check).
+    SignIn,
+    /// Age-restricted: needs a signed-in, age-verified session.
+    AgeRestricted,
+    /// Removed, blocked or otherwise gone: retrying won't help.
+    Unavailable,
+    /// Anything else.
+    Unknown,
+}
+
+pub fn failure_kind(err: &str) -> FailKind {
     let e = err.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| e.contains(w));
     if has(&[
@@ -492,7 +547,7 @@ pub fn failure_reason(err: &str) -> Option<&'static str> {
         "confirm your age",
         "inappropriate",
     ]) {
-        Some("Age-restricted: sign in to play it")
+        FailKind::AgeRestricted
     } else if has(&[
         "sign in",
         "sign-in",
@@ -505,7 +560,7 @@ pub fn failure_reason(err: &str) -> Option<&'static str> {
         "members only",
         "private video",
     ]) {
-        Some("Sign in to play this")
+        FailKind::SignIn
     } else if has(&[
         "unavailable",
         "not available",
@@ -517,7 +572,7 @@ pub fn failure_reason(err: &str) -> Option<&'static str> {
         "copyright",
         "terminated",
     ]) {
-        Some("This isn't available")
+        FailKind::Unavailable
     } else if has(&[
         "network",
         "timed out",
@@ -529,9 +584,73 @@ pub fn failure_reason(err: &str) -> Option<&'static str> {
         "stopped answering",
         "reset by peer",
     ]) {
-        Some("Network problem: check your connection")
+        FailKind::Network
     } else {
-        None
+        FailKind::Unknown
+    }
+}
+
+/// A plain-language reason for a playback failure, when the engine's message says which kind
+/// it is; `None` leaves the generic "Couldn't play this".
+pub fn failure_reason(err: &str) -> Option<&'static str> {
+    match failure_kind(err) {
+        FailKind::AgeRestricted => Some("Age-restricted: sign in to play it"),
+        FailKind::SignIn => Some("Sign in to play this"),
+        FailKind::Unavailable => Some("This isn't available"),
+        FailKind::Network => Some("Network problem: check your connection"),
+        FailKind::Unknown => None,
+    }
+}
+
+/// The action that helps for a failure: Retry for a connection problem (or one we can't
+/// name), Sign in when the item needs a session, Next when it's gone and something follows,
+/// else Remove (stop it) when it's gone and nothing follows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Recovery {
+    Retry,
+    SignIn,
+    Next,
+    Remove,
+}
+
+pub fn recovery_for(kind: FailKind, has_next: bool) -> Recovery {
+    match kind {
+        FailKind::Network | FailKind::Unknown => Recovery::Retry,
+        FailKind::SignIn | FailKind::AgeRestricted => Recovery::SignIn,
+        FailKind::Unavailable if has_next => Recovery::Next,
+        FailKind::Unavailable => Recovery::Remove,
+    }
+}
+
+/// The recovery for the current item, when it failed.
+pub fn recovery(app: &App) -> Option<Recovery> {
+    let err = app.player.now.as_ref()?.error.as_deref()?;
+    Some(recovery_for(failure_kind(err), has_next(app)))
+}
+
+/// Whether a secondary Retry is worth offering beside the primary recovery action: always
+/// for sign-in (it may have been a hiccup), and for an unavailable item only as a fallback.
+pub fn offers_retry_too(r: Recovery) -> bool {
+    matches!(r, Recovery::SignIn | Recovery::Next | Recovery::Remove)
+}
+
+/// Runs a recovery action.
+pub fn recover(s: &mut App, tx: &mut Tx, r: Recovery) {
+    match r {
+        Recovery::Retry => retry(s, tx),
+        Recovery::SignIn => s.go_root(crate::app::Route::Account),
+        Recovery::Next => session::next(s, false),
+        Recovery::Remove => session::stop(s),
+    }
+}
+
+/// The label and glyph a recovery action shows.
+pub fn recovery_label(r: Recovery) -> (&'static str, &'static rune::Icon, &'static str) {
+    match r {
+        Recovery::Retry => ("Retry", &ic::REFRESH, "Try playing this again"),
+        Recovery::SignIn => ("Sign in", &ic::USER, "Open Accounts to sign in"),
+        Recovery::Next => ("Next", &ic::NEXT, "Skip to the next item"),
+        Recovery::Remove => ("Remove", &ic::CLOSE, "Stop and clear this item"),
     }
 }
 

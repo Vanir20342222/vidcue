@@ -204,12 +204,18 @@ fn heading(app: &App, route: &FeedRoute, shelf: &Shelf, scroll_key: &str, step: 
         );
     }
     if !shelf.songs() && shelf.items.len() > 2 {
-        let (k, title) = (open_key(route), shelf.title.clone());
+        let (k, title, owner) = (open_key(route), shelf.title.clone(), route.clone());
         r = r.child(
             widgets::icon_button(t, &ic::GRID, "Show all", 34.0)
                 .key(format!("shelf-all-{}", shelf.title))
                 .on_press(move |s: &mut App| {
                     s.scratch.insert(k.clone(), title.clone());
+                    // A shelf borrowed from another catalog (Home's hub) opens on its own
+                    // page; elsewhere the grid replaces the shelves in place.
+                    let here = matches!(&s.route, crate::app::Route::Feed(f) if f.key() == owner.key());
+                    if !here {
+                        s.go(crate::app::Route::Feed(owner.clone()));
+                    }
                 }),
         );
     }

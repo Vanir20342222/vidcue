@@ -141,7 +141,7 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
             .child(watch_controls::stage(app, cx, sw, sh));
         // Up next is the sheet its control opens, never a second list under the details.
         let inner = (win_w - sz::PAGE_PAD * 2.0).min(1280.0);
-        let below = col().w(inner).child(details(app, now, split));
+        let below = col().w(inner).child(details(app, now, split, false));
         col()
             .w_full()
             .pt(sz::TOPBAR + 4.0)
@@ -163,15 +163,17 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
         let (sw, sh) = fit_16_9(left_w, max_stage_h);
         // Details take the video's width, as on YouTube.
         let col_w = sw.max(left_w.min(640.0));
-        let left = col()
-            .w(col_w)
-            .gap(18.0)
-            .child(
-                el().w_full()
-                    .items_center()
-                    .child(watch_controls::stage(app, cx, sw, sh)),
-            )
-            .child(details(app, now, split));
+        let mut left = col().w(col_w).gap(18.0).child(
+            el().w_full()
+                .items_center()
+                .child(watch_controls::stage(app, cx, sw, sh)),
+        );
+        // Compact: the one Up next trigger sits right under the video, previewing what plays
+        // next, with Chapters beside it when the video has them.
+        if !split {
+            left = left.child(compact_up_next(app, now));
+        }
+        let left = left.child(details(app, now, split, !split));
         col()
             .w_full()
             .px(if show_side { 0.0 } else { sz::PAGE_PAD })
@@ -988,7 +990,117 @@ pub fn up_next_button(app: &App, split: bool, on_glass: bool, icon_only: bool) -
     .on_press(toggle)
 }
 
-fn details(app: &App, now: &session::Now, split: bool) -> El {
+/// What plays after the current item: the first queued entry, else the next item of the list
+/// being played.
+fn next_up(app: &App) -> Option<Media> {
+    let p = &app.player;
+    p.visible_queue()
+        .first()
+        .map(|(_, m)| (*m).clone())
+        .or_else(|| p.context_items().into_iter().next())
+}
+
+/// Compact Watch's Up next trigger: a full-width bar under the video showing the next title and
+/// its thumbnail; it opens the Up next sheet. A Chapters chip beside it opens the same sheet
+/// on the Chapters tab when the video has chapters.
+fn compact_up_next(app: &App, now: &session::Now) -> El {
+    let t = &app.theme;
+    let p = &app.player;
+    let n = p.visible_queue().len();
+    let next = next_up(app);
+    let open_upnext = |s: &mut App| {
+        set_panel(s, Panel::UpNext);
+        s.player.side_drawer = true;
+    };
+    let mut thumb = el()
+        .w(80.0)
+        .h(45.0)
+        .radius(sz::R_SM)
+        .clip_rounded(sz::R_SM)
+        .fill(t.raised)
+        .center();
+    let mut words = col().grow(1.0).shrink().min_w(0.0).gap(2.0).child(
+        text(if n > 0 {
+            format!("Up next · {}", n.min(99))
+        } else {
+            "Up next".to_owned()
+        })
+        .font(ty::LABEL)
+        .color(t.muted),
+    );
+    if let Some(m) = &next {
+        if let Some(img) = app
+            .images
+            .get(&thumb_url(m, Size::CARD), Size::CARD)
+            .filter(|_| app.config.thumbnails)
+        {
+            thumb = thumb.child(
+                el().w_full()
+                    .h_full()
+                    .pixels_fit(img.pixels(), rune::SurfaceFit::Fill),
+            );
+        } else {
+            thumb = thumb.child(icon(&ic::QUEUE, 18.0).color(t.faint));
+        }
+        words = words.child(
+            text(&m.title)
+                .font(ty::BODY_STRONG)
+                .color(t.text)
+                .max_lines(1),
+        );
+    } else {
+        thumb = thumb.child(icon(&ic::QUEUE, 18.0).color(t.faint));
+        words = words.child(
+            text("Nothing queued")
+                .font(ty::BODY_STRONG)
+                .color(t.muted)
+                .max_lines(1),
+        );
+    }
+    let bar = row()
+        .key("watch-up-next-bar")
+        .grow(1.0)
+        .min_w(0.0)
+        .h(61.0)
+        .px(8.0)
+        .gap(12.0)
+        .center_y()
+        .radius(sz::R_MD)
+        .fill(t.raised)
+        .hover(t.hover)
+        .press_scale(0.99)
+        .role("button")
+        .focusable(true)
+        .label("Open Up next")
+        .help("Up next")
+        .cursor(rune::Cursor::Pointer)
+        .on_press(open_upnext)
+        .child(thumb)
+        .child(words)
+        .child(icon(&ic::QUEUE, 18.0).color(t.muted))
+        .child(el().w(6.0));
+    let mut r = row().key("watch-compact-up-next").w_full().gap(10.0).center_y().child(bar);
+    if !now.media.chapters.is_empty() {
+        r = r.child(
+            button(
+                t,
+                &format!("Chapters · {}", now.media.chapters.len()),
+                Some(&ic::CLOCK),
+                Kind::Secondary,
+            )
+            .key("watch-chapters")
+            .on_press(|s: &mut App| {
+                set_panel(s, Panel::Chapters);
+                s.player.side_drawer = true;
+            }),
+        );
+    }
+    r
+}
+
+/// The title, creator row and description under the video. `compact` leaves Up next out of
+/// the actions row: compact Watch has its own trigger under the video.
+fn details(app: &App, now: &session::Now, split: bool, compact: bool) -> El {
     let t = &app.theme;
     let m = &now.media;
     let mut c = col().gap(14.0).w_full();
@@ -1163,7 +1275,7 @@ fn details(app: &App, now: &session::Now, split: bool) -> El {
     // Up next: shown only when its column isn't already beside the video (hidden, compact or
     // theatre), where it opens the column or the sheet.
     let column_showing = split && !app.player.side_hidden;
-    if !column_showing {
+    if !column_showing && !compact {
         actions = actions.child(up_next_button(app, split, false, false));
     }
     let more_items = watch_more_items(m);

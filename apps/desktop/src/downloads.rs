@@ -339,7 +339,19 @@ fn state_label(j: &Job) -> String {
         JobState::Paused => "Paused".into(),
         JobState::Cancelled => "Cancelled".into(),
         JobState::Done => "Downloaded".into(),
-        JobState::Error => friendly_error(j.error.as_deref()).into(),
+        JobState::Error => "Failed".into(),
+    }
+}
+
+/// Why a row needs attention, in plain words, for the line under its title: the failure's
+/// reason, or what happened to a finished file. `None` for rows that are fine.
+fn attention_reason(j: &Job) -> Option<&'static str> {
+    if missing(j) {
+        Some("The file was moved or deleted. Redownload it, or locate it")
+    } else if j.state == JobState::Error {
+        Some(friendly_error(j.error.as_deref()))
+    } else {
+        None
     }
 }
 
@@ -404,7 +416,7 @@ pub fn view(app: &App, _cx: &mut Cx<App>) -> El {
         .collect();
     let done: Vec<&Job> = jobs
         .iter()
-        .filter(|j| j.state == JobState::Done)
+        .filter(|j| j.state == JobState::Done && !missing(j))
         .filter(shown)
         .rev()
         .collect();
@@ -439,6 +451,7 @@ pub fn view(app: &App, _cx: &mut Cx<App>) -> El {
                 format!("{n} items")
             }
         }),
+        None,
         bulk_button(app),
         filterable.then(|| crate::ui::library::page_filter_field(app, "Filter downloads")),
         more,
@@ -584,7 +597,7 @@ fn clear_finished(app: &mut App) {
 }
 
 /// Column widths of the downloads table, on the Library's table width.
-const STATUS_W: f32 = 220.0;
+const STATUS_W: f32 = 170.0;
 const SIZE_W: f32 = 84.0;
 const ACT_W: f32 = 36.0;
 const DL_ROW_H: f32 = 68.0;
@@ -646,7 +659,7 @@ fn needs_attention(j: &Job) -> bool {
     matches!(
         j.state,
         JobState::Error | JobState::Paused | JobState::Cancelled
-    )
+    ) || missing(j)
 }
 
 /// Starts a finished-but-missing job over: same item and options, fresh progress.
@@ -710,7 +723,7 @@ fn job_row(app: &App, j: &Job) -> El {
     if let Some(g) = &j.group_title {
         sub.push_str(&format!(" · {g}"));
     }
-    let title = col()
+    let mut title = col()
         .grow(1.0)
         .shrink()
         .gap(2.0)
@@ -721,6 +734,16 @@ fn job_row(app: &App, j: &Job) -> El {
                 .max_lines(1),
         )
         .child(text(sub).font(ty::SMALL).color(t.muted).max_lines(1));
+    // The reason a row needs attention reads in full under its title, in the warning colour;
+    // the status column keeps a short word (Failed, File missing) beside the action.
+    let reason = attention_reason(j);
+    if let Some(why) = reason {
+        let mut line = text(why).font(ty::SMALL).color(t.warning).wrap().max_lines(2);
+        if let Some(raw) = j.error.as_deref() {
+            line = line.help(raw);
+        }
+        title = title.child(line);
+    }
     let status = status_cell(app, j);
     let size = if let Some(p) = &file {
         std::fs::metadata(p)
@@ -828,7 +851,7 @@ fn job_row(app: &App, j: &Job) -> El {
         .key(format!("job-{id}"))
         .label(j.media.title.as_str())
         .w_full()
-        .h(DL_ROW_H)
+        .h(if reason.is_some() { DL_ROW_H + 18.0 } else { DL_ROW_H })
         .px(10.0)
         .gap(14.0)
         .center_y()

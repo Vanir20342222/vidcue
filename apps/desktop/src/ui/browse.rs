@@ -140,12 +140,28 @@ pub fn view(app: &App, cx: &mut Cx<App>, route: &FeedRoute) -> El {
     // Rows before the grid: the opened shelf's heading.
     let lead = usize::from(open.is_some());
     let shelf_rows = grouped.filter(|_| open.is_none()).map(Rc::new);
+    // Home is the hub for every catalog: after the first two rows of the feed, a shelf from
+    // Music and one of your saved stations (each only once it has loaded and has items).
+    let hub: Rc<Vec<(FeedRoute, shelves::Shelf)>> = Rc::new(
+        if route.tab == Tab::Home
+            && is_front(route)
+            && open.is_none()
+            && shelf_rows.is_none()
+            && !loading_first
+            && matches!(layout, Layout::Grid { .. })
+        {
+            hub_shelves(app)
+        } else {
+            Vec::new()
+        },
+    );
+    let hub_at = rows_for(layout, items.len()).min(HUB_AFTER);
     let body_rows = if loading_first {
         3
     } else if let Some(list) = &shelf_rows {
         list.len()
     } else {
-        lead + rows_for(layout, items.len())
+        lead + rows_for(layout, items.len()) + hub.len()
     };
     let total = body_rows + 2;
     let key = route.key();
@@ -162,7 +178,10 @@ pub fn view(app: &App, cx: &mut Cx<App>, route: &FeedRoute) -> El {
     };
     // The resume row lives in the header row; re-run the rows when its contents change.
     let resume_sig = if route.tab == Tab::Home && is_front(route) {
-        continue_items(app).iter().fold(0u64, |h, (m, ms)| {
+        let hub_sig = hub.iter().fold(0u64, |h, (r, shelf)| {
+            h.rotate_left(5) ^ short_hash(&r.key()) ^ shelf.items.len() as u64
+        });
+        continue_items(app).iter().fold(hub_sig, |h, (m, ms)| {
             h.rotate_left(7) ^ short_hash(&m.url) ^ (ms / 10_000)
         })
     } else {
@@ -204,7 +223,14 @@ pub fn view(app: &App, cx: &mut Cx<App>, route: &FeedRoute) -> El {
                 } else if lead == 1 && i == 1 {
                     shelves::open_heading(s, &r, open_title.as_deref().unwrap_or_default())
                 } else {
-                    body_row(s, &r, layout, i - 1 - lead, &items, width)
+                    let j = i - 1 - lead;
+                    if (hub_at..hub_at + hub.len()).contains(&j) {
+                        let (owner, shelf) = &hub[j - hub_at];
+                        shelves::shelf_row(s, owner, shelf, HUB_SHELF + (j - hub_at), width)
+                    } else {
+                        let j = if j >= hub_at + hub.len() { j - hub.len() } else { j };
+                        body_row(s, &r, layout, j, &items, width)
+                    }
                 }
             },
         )
@@ -470,6 +496,9 @@ fn header(app: &App, route: &FeedRoute, state: &FeedState, width: f32, split: bo
             chip_row = chip_row.on_visible(|s: &mut App, visible: bool, _tx: &mut Tx| {
                 if visible {
                     refresh_resume(s);
+                    // The hub shelves load behind Home and slot in when they arrive.
+                    feed::ensure(s, &FeedRoute::root(Tab::Music), false);
+                    feed::ensure(s, &favorites_route(), false);
                 }
             });
         }
@@ -617,7 +646,7 @@ fn header(app: &App, route: &FeedRoute, state: &FeedState, width: f32, split: bo
         );
     }
     if let Some(e) = &state.error {
-        h = h.child(crate::ui::states::feed_error(app, route, e));
+        h = h.child(crate::ui::states::feed_error(app, route, e, width));
     } else if state.loaded()
         && state.items.is_empty()
         && !state.loading
@@ -929,6 +958,47 @@ fn resume_row(app: &App, items: &[(Media, u64)], width: f32) -> El {
                 .child(text("Continue watching").font(ty::SHELF).color(t.text)),
         )
         .child(widgets::edge_strip(app, "continue-strip", strip))
+}
+
+/// Feed rows on Home before the hub shelves from the other catalogs.
+const HUB_AFTER: usize = 2;
+/// Shelf indices (scroll keys, pagers) for the hub, clear of the lead shelf's 98.
+const HUB_SHELF: usize = 90;
+
+/// Home's shelves from the other catalogs: Music's "Listen again" (or its first card shelf)
+/// and your saved stations. Each appears only once its feed has loaded with items; the
+/// header asks for both when Home shows, so Home itself never waits on them.
+fn hub_shelves(app: &App) -> Vec<(FeedRoute, shelves::Shelf)> {
+    let mut out = Vec::new();
+    let music = FeedRoute::root(Tab::Music);
+    if let Some(groups) = app
+        .feeds
+        .get(&music)
+        .and_then(|st| shelves::group(&music, &st.items))
+    {
+        let pick = groups
+            .iter()
+            .find(|s| s.title.eq_ignore_ascii_case("listen again") && !s.items.is_empty())
+            .or_else(|| {
+                groups
+                    .iter()
+                    .find(|s| !s.title.is_empty() && !s.songs() && s.items.len() >= 3)
+            });
+        if let Some(shelf) = pick {
+            out.push((music, shelf.clone()));
+        }
+    }
+    let saved = favorites_route();
+    if let Some(st) = app.feeds.get(&saved).filter(|st| !st.items.is_empty()) {
+        out.push((
+            saved,
+            shelves::Shelf {
+                title: "Your stations".into(),
+                items: st.items.clone(),
+            },
+        ));
+    }
+    out
 }
 
 /// The tab's front page (Home's "For you", Music's home, Radio's channels).

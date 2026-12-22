@@ -91,7 +91,7 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
     let mut title_row = row().gap(8.0).center_y().child(
         text(title)
             .font(ty::BODY_STRONG)
-            .color(if now.error.is_some() { t.error } else { t.text })
+            .color(t.text)
             .truncate_fade()
             .shrink(),
     );
@@ -102,26 +102,8 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
             t.error,
         ));
     }
-    // A failed item says so under its title; Retry takes the play button's place, so
-    // recovering never leaves the page being browsed.
-    let second = if let Some(err) = &now.error {
-        row()
-            .key("dock-error")
-            .gap(6.0)
-            .min_w(0.0)
-            .center_y()
-            .help(err.clone())
-            .child(icon(&ic::WARNING, 13.0).color(t.error))
-            .child(
-                text(crate::ui::music::failure_reason(err).unwrap_or("Couldn't play this"))
-                    .font(ty::SMALL)
-                    .color(t.muted)
-                    .truncate()
-                    .shrink(),
-            )
-    } else {
-        row().child(text(sub).font(ty::SMALL).color(t.muted).truncate())
-    };
+    let failed = now.error.clone();
+    let second = row().child(text(sub).font(ty::SMALL).color(t.muted).truncate());
     let words = col()
         .key("dock-words")
         .gap(2.0)
@@ -155,7 +137,36 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
     // (lyrics, the queue page, stop) and, always at the capsule's far end, the expand control
     // that pairs with Now Playing's collapse control.
     let mut right = row().gap(4.0).center_y();
-    if roomy {
+    if let Some(err) = &failed {
+        // A failed item says why in the room volume and the secondary controls leave while it
+        // can't play, so the reason is never cut off; the action that helps sits in the play
+        // button's place (Retry, Sign in, Next or Remove), with Retry beside the reason when
+        // that action isn't Retry.
+        let reason = crate::ui::music::failure_reason(err).unwrap_or("Couldn't play this");
+        right = right
+            .shrink()
+            .min_w(0.0)
+            .child(
+                row()
+                    .key("dock-error")
+                    .gap(8.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .center_y()
+                    .help(err.clone())
+                    .child(icon(&ic::WARNING, 15.0).color(t.error))
+                    .child(
+                        text(reason)
+                            .font(ty::SMALL_STRONG)
+                            .color(t.text)
+                            .wrap()
+                            .max_lines(2)
+                            .shrink()
+                            .min_w(0.0),
+                    ),
+            )
+            .child(crate::ui::music::secondary_retry(app, "dock", t.text));
+    } else if roomy {
         right = right
             .child(
                 icon_button(
@@ -200,21 +211,11 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
                 ),
         );
     }
-    right = right
-        .child(queue_btn)
-        .child(
-            icon_button(t, &ic::MORE, "More player actions", 34.0)
-                .key(MORE_KEY)
-                .checked(more_open(app))
-                .on_press(|s: &mut App| {
-                    s.scratch.remove(crate::ui::watch::QUICK_QUEUE);
-                    if s.scratch.remove(MORE_KEY).is_none() {
-                        s.scratch.insert(MORE_KEY.into(), String::new());
-                    }
-                }),
-        )
-        .child(
-            el().key("dock-open")
+    if failed.is_none() {
+        right = right.child(queue_btn).child(more_btn(app));
+    }
+    right = right.child(
+        el().key("dock-open")
                 .size(38.0, 38.0)
                 .radius(19.0)
                 .center()
@@ -227,7 +228,7 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
                 .cursor(rune::Cursor::Pointer)
                 .on_press(|s: &mut App| s.go(Route::Watch))
                 .child(icon(&ic::UP, 18.0).color(t.text)),
-        );
+    );
 
     // Three fixed zones. The transport is centred on the capsule itself (the play button's
     // centre is the capsule's), whatever the title's length; the metadata takes the room to its
@@ -247,9 +248,11 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
                 .center_y()
                 .child(art)
                 .child(words)
-                .child(
-                    crate::ui::watch::heart_button(app, &now.media, 34.0, false).key("dock-heart"),
-                ),
+                .child(if failed.is_some() {
+                    el()
+                } else {
+                    crate::ui::watch::heart_button(app, &now.media, 34.0, false).key("dock-heart")
+                }),
         )
         .child(
             row()
@@ -399,6 +402,19 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
 const MORE_KEY: &str = "dock-more";
 /// The progress edge runs the capsule's full width, stopping only where its curve begins.
 const BAR_INSET: f32 = 22.0;
+
+/// The capsule's "…" button: the rarer player actions.
+fn more_btn(app: &App) -> El {
+    icon_button(&app.theme, &ic::MORE, "More player actions", 34.0)
+        .key(MORE_KEY)
+        .checked(more_open(app))
+        .on_press(|s: &mut App| {
+            s.scratch.remove(crate::ui::watch::QUICK_QUEUE);
+            if s.scratch.remove(MORE_KEY).is_none() {
+                s.scratch.insert(MORE_KEY.into(), String::new());
+            }
+        })
+}
 
 fn more_open(app: &App) -> bool {
     app.scratch.contains_key(MORE_KEY)

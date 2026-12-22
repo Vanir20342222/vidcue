@@ -704,6 +704,7 @@ pub(crate) fn page_header(
     app: &App,
     title: &str,
     count: Option<String>,
+    lead: Option<El>,
     sort: Option<El>,
     filter: Option<El>,
     more: Vec<MoreItem>,
@@ -727,13 +728,20 @@ pub(crate) fn page_header(
         .w_full()
         .gap(12.0)
         .center_y()
-        .child(heading)
-        .child(el().grow(1.0));
-    if let Some(s) = sort {
-        r = r.child(s);
+        .child(heading);
+    // Play / Shuffle: always right after the title, whatever chip is picked, so they never
+    // move; the page's tools sit at the right edge.
+    if let Some(l) = lead {
+        r = r.child(el().w(8.0)).child(l);
     }
-    if let Some(f) = filter {
-        r = r.child(f);
+    r = r.child(el().grow(1.0));
+    // The sort is a dropdown fastened to the filter: one control group, not two.
+    match (sort, filter) {
+        (Some(s), Some(f)) => {
+            r = r.child(row().key("lib-tools").gap(6.0).center_y().child(s).child(f));
+        }
+        (Some(x), None) | (None, Some(x)) => r = r.child(x),
+        (None, None) => {}
     }
     if more.is_empty() {
         return r.child(el().key("lib-more-slot").w(MORE_SLOT));
@@ -934,6 +942,9 @@ pub(super) struct RowOpts {
     pub layout: Layout,
     /// A table's third column (plays or views); off when no item in the list has one.
     pub third: bool,
+    /// The row spans the page's full width (a table on a page of grids, so every section
+    /// shares one edge) instead of stopping at [`LIST_MAX`].
+    pub full: bool,
 }
 
 impl Default for RowOpts {
@@ -941,6 +952,7 @@ impl Default for RowOpts {
         Self {
             layout: Layout::Mixed,
             third: true,
+            full: false,
         }
     }
 }
@@ -1107,7 +1119,7 @@ pub(super) fn list_header(app: &App, width: f32, lead: bool, third: Option<&str>
 /// column edge, then the ⋮. `width` is the list's inner width; rows stop at [`LIST_MAX`].
 pub(super) fn list_row(app: &App, m: &Media, key: &str, width: f32, opts: RowOpts) -> El {
     let t = &app.theme;
-    let width = list_width(width);
+    let width = if opts.full { width } else { list_width(width) };
     let cols = list_cols(width, false, opts.layout, opts.third);
     let playing = app
         .player
@@ -1207,6 +1219,7 @@ fn list_rows(
     key: &str,
     width: f32,
     layout: Layout,
+    full: bool,
     siblings: &Rc<Vec<Media>>,
 ) -> El {
     let third = third_label(items).is_some();
@@ -1219,7 +1232,11 @@ fn list_rows(
                 m,
                 &format!("{key}-{i}-{}", short_hash(&m.url)),
                 width,
-                RowOpts { layout, third },
+                RowOpts {
+                    layout,
+                    third,
+                    full,
+                },
             )
             .on_press(move |s: &mut App| {
                 crate::player::actions::open_item(s, Tab::Home, &media, &sib)
@@ -1412,6 +1429,7 @@ pub fn view(app: &App, cx: &mut Cx<App>, tab: LibraryTab) -> El {
             app,
             title(tab),
             page_count(app, tab),
+            play_buttons(app, tab),
             sort_for_page(app, tab),
             filter,
             page_actions(app, tab),
@@ -1529,49 +1547,55 @@ fn saved_items(app: &App) -> Vec<Media> {
     items
 }
 
-/// Row 2 under a Library title: the kind chips from the content edge, and Play / Shuffle pinned
-/// right, so the chips never move when Play appears or goes.
+/// Row 2 under a Library title: the kind chips, from the content edge. Play and Shuffle live on
+/// the title row, so this row is chips only and nothing on it moves.
 fn action_row(app: &App, tab: LibraryTab) -> Option<El> {
-    let t = &app.theme;
     let chips = match tab {
         LibraryTab::Saved => kind_chips(app, &app.library.saved),
         LibraryTab::History => kind_chips(app, &app.library.history),
         _ => None,
-    };
-    let playable = page_playable(app, tab);
-    if chips.is_none() && playable.is_empty() {
+    }?;
+    Some(
+        row()
+            .key("lib-actions")
+            .w_full()
+            .h(40.0)
+            .px(sz::PAGE_PAD)
+            .mb(12.0)
+            .center_y()
+            .child(chips),
+    )
+}
+
+/// Play and Shuffle for what the page lists, on the title row. Saved's "All" (shelves of
+/// different kinds) has none: each shelf plays itself, so nothing plays in an unseen order.
+fn play_buttons(app: &App, tab: LibraryTab) -> Option<El> {
+    let t = &app.theme;
+    if page_playable(app, tab).is_empty() {
         return None;
     }
-    let mut r = row()
-        .key("lib-actions")
-        .w_full()
-        .h(40.0)
-        .px(sz::PAGE_PAD)
-        .mb(12.0)
-        .gap(10.0)
-        .center_y()
-        .child(chips.unwrap_or_else(el))
-        .child(el().grow(1.0));
-    if !playable.is_empty() {
-        let label = if app.library.kind == KindFilter::Songs && tab == LibraryTab::Saved {
-            "Play all"
-        } else {
-            "Play"
-        };
-        r = r
-            .child(
-                button(t, "Shuffle", Some(&ic::SHUFFLE), Kind::Secondary)
-                    .key("lib-shuffle")
-                    .on_press(move |s: &mut App| play_page(s, tab, true)),
-            )
+    let label = if app.library.kind == KindFilter::Songs && tab == LibraryTab::Saved {
+        "Play all"
+    } else {
+        "Play"
+    };
+    Some(
+        row()
+            .key("lib-play-group")
+            .gap(8.0)
+            .center_y()
             .child(
                 crate::ui::browse::play_button(app)
                     .key("lib-play")
                     .label(label)
                     .on_press(move |s: &mut App| play_page(s, tab, false)),
-            );
-    }
-    Some(r)
+            )
+            .child(
+                button(t, "Shuffle", Some(&ic::SHUFFLE), Kind::Secondary)
+                    .key("lib-shuffle")
+                    .on_press(move |s: &mut App| play_page(s, tab, true)),
+            ),
+    )
 }
 
 /// The header's sort control, on pages with an order to choose and more than one item.
@@ -1604,14 +1628,10 @@ fn play_page(app: &mut App, tab: LibraryTab, shuffle: bool) {
     crate::player::actions::play_all(app, Tab::Home, request, &items, shuffle);
 }
 
-/// Three bars getting shorter: the sort mark.
-static SORT_GLYPH: rune::Icon = rune::Icon {
-    name: "vc-sort",
-    view: 24.0,
-    body: r#"<path d="M4 7h16M7 12h10M10 17h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>"#,
-};
+/// While the sort menu is open (in `App::scratch`, so a page change can't strand it).
+const SORT_MENU: &str = "lib-sort";
 
-/// Sort: Recent · Title · Creator, a small segmented control.
+/// Sort: one "Recent ▾" button fastened to the filter field; its menu lists the orders.
 fn sort_control(app: &App, sorts: &'static [Sort]) -> El {
     let t = &app.theme;
     let current = if sorts.contains(&app.library.sort) {
@@ -1619,47 +1639,83 @@ fn sort_control(app: &App, sorts: &'static [Sort]) -> El {
     } else {
         Sort::Recent
     };
-    let mut seg = row()
-        .key("lib-sort")
-        .gap(2.0)
-        .px(3.0)
-        .py(3.0)
-        .radius(sz::R_PILL)
-        .fill(t.raised)
+    let open = app.scratch.contains_key(SORT_MENU);
+    let button = row()
+        .key(SORT_MENU)
+        .h(36.0)
+        .pl(14.0)
+        .pr(10.0)
+        .gap(6.0)
         .center_y()
-        .role("radiogroup")
-        .label("Sort by");
+        .radius(sz::R_PILL)
+        .fill(if open { t.overlay } else { t.hover })
+        .hover(t.overlay)
+        .role("button")
+        .label(format!("Sort by {}", current.label()))
+        .help("Sort")
+        .focusable(true)
+        .cursor(rune::Cursor::Pointer)
+        .on_press(|s: &mut App| {
+            if s.scratch.remove(SORT_MENU).is_none() {
+                s.scratch.insert(SORT_MENU.into(), String::new());
+            }
+        })
+        .child(text(current.label()).font(ty::SMALL_STRONG).color(t.text))
+        .child(icon(&ic::DOWN, 12.0).color(t.muted));
+    if !open {
+        return button;
+    }
+    let mut list = col()
+        .key("lib-sort-menu")
+        .w(180.0)
+        .padding(6.0)
+        .gap(1.0)
+        .radius(sz::R_CARD)
+        .fill(t.overlay.alpha(0.94))
+        .backdrop_blur(24.0)
+        .border(1.0, t.border)
+        .shadow(18.0, 48.0, t.shadow)
+        .role("menu")
+        .focus_group();
     for &s in sorts {
         let on = s == current;
-        seg = seg.child(
-            el().key(format!("lib-sort-{}", s.label().to_lowercase()))
-                .h(28.0)
+        list = list.child(
+            row()
+                .key(format!("lib-sort-{}", s.label().to_lowercase()))
+                .h(36.0)
                 .px(12.0)
-                .center()
-                .radius(sz::R_PILL)
-                .fill(if on {
-                    t.surface
-                } else {
-                    rune::Color::TRANSPARENT
-                })
+                .gap(10.0)
+                .center_y()
+                .radius(sz::R_SM)
                 .hover(t.hover)
-                .role("radio")
+                .focus_highlight(t.hover)
+                .role("menuitemradio")
                 .label(s.label())
-                .focusable(true)
                 .cursor(rune::Cursor::Pointer)
-                .on_press(move |a: &mut App| a.library.sort = s)
+                .on_press(move |a: &mut App| {
+                    a.library.sort = s;
+                    a.scratch.remove(SORT_MENU);
+                })
                 .child(
                     text(s.label())
-                        .font(if on { ty::SMALL_STRONG } else { ty::SMALL })
-                        .color(if on { t.text } else { t.muted }),
-                ),
+                        .font(if on { ty::BODY_STRONG } else { ty::BODY })
+                        .color(t.text)
+                        .grow(1.0),
+                )
+                .child(if on {
+                    icon(&ic::CHECK, 15.0).color(t.accent)
+                } else {
+                    el().w(15.0)
+                }),
         );
     }
-    row()
-        .gap(8.0)
-        .center_y()
-        .child(icon(&SORT_GLYPH, 14.0).color(t.muted))
-        .child(seg)
+    let menu = list
+        .anchored(SORT_MENU, rune::Side::Bottom, rune::Align::Start, 6.0)
+        .transition(Transition::scale(0.94).combined(Transition::opacity()))
+        .modal(true, |s: &mut App| {
+            s.scratch.remove(SORT_MENU);
+        });
+    row().child(button).child(menu)
 }
 
 fn scroll_page(app: &App) -> El {
@@ -1839,10 +1895,9 @@ fn saved_shelves(app: &App, items: &[Media], inner: f32) -> El {
         let n = group.len();
         let mut shelf = col().w_full().gap(12.0);
         if k == KindFilter::Songs {
-            // The songs shelf is a table: its heading (and Play) share the table's column, so
-            // the actions end where the rows end rather than at the page edge.
+            // A page of shelves has one edge: the songs table spans the grid's full width, its
+            // columns spread across it, so its Play lines up with the shelves' actions.
             shelf = shelf
-                .max_w(column_box(list_width(inner)))
                 .child(shelf_heading(app, k, &group, n > SHELF_SONGS))
                 .child(list_rows(
                     app,
@@ -1850,6 +1905,7 @@ fn saved_shelves(app: &App, items: &[Media], inner: f32) -> El {
                     "saved-song",
                     inner,
                     Layout::Table,
+                    true,
                     &list,
                 ));
             page = page.child(shelf);
@@ -1951,6 +2007,7 @@ fn saved_body(app: &App, cx: &mut Cx<App>) -> El {
                         RowOpts {
                             layout: Layout::Table,
                             third: third.is_some(),
+                            full: false,
                         },
                     )
                     .on_press(move |s: &mut App| {
@@ -2134,6 +2191,7 @@ fn history_body(app: &App, cx: &mut Cx<App>) -> El {
                         RowOpts {
                             layout,
                             third: third.is_some(),
+                            full: false,
                         },
                     )
                     .on_press(move |s: &mut App| {

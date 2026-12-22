@@ -64,6 +64,14 @@ pub const SCENES: &[Scene] = &[
         )
     }),
     ("offline", |a| {
+        offline_downloads(a);
+        feed_failure(
+            a,
+            "provider_error",
+            "error sending request for url (https://www.youtube.com/youtubei/v1/browse): dns error: failed to lookup address information",
+        )
+    }),
+    ("offline-empty", |a| {
         feed_failure(
             a,
             "provider_error",
@@ -109,9 +117,20 @@ pub const SCENES: &[Scene] = &[
         }
     }),
     ("song-queue", song_queue),
+    // An Up next row's ⋮ menu open: the first queued entry's (Play now, Play next, Move…).
     ("song-queue-menu", |a| {
         song_queue(a);
-        a.scratch.insert("np-queue-menu".into(), "1".into());
+        let opts = crate::ui::queue_row::Opts {
+            on_glass: true,
+            ..Default::default()
+        };
+        let entry = 0;
+        let m = a.player.queue[entry].clone();
+        let anchor = format!("{}-more", crate::ui::queue_row::row_key(&opts, Some(entry)));
+        a.menu = Some(crate::app::MenuState {
+            anchor,
+            items: crate::ui::queue_row::menu(a, Some(entry), &m),
+        });
     }),
     ("watch-panel-hidden", |a| {
         watch(a);
@@ -1187,6 +1206,25 @@ fn artist(a: &mut App) {
         title: "Kitchen Atlas".into(),
     };
     fill(a, r, items, "Kitchen Atlas");
+}
+
+/// Finished downloads with files on disk (scene-only, sparse), for offline Home.
+fn offline_downloads(a: &mut App) {
+    use vidcue_core::{Job, JobState};
+    let items = videos(6, 60);
+    register(a, &items, false);
+    let dir = std::env::temp_dir().join("vidcue-scene-offline");
+    let _ = std::fs::create_dir_all(&dir);
+    for (i, m) in items.into_iter().enumerate() {
+        let mut j = Job::new(m, vidcue_core::DownloadOptions::default());
+        j.state = JobState::Done;
+        let path = dir.join(format!("{i}.mp4"));
+        if let Ok(f) = std::fs::File::create(&path) {
+            let _ = f.set_len(30_000_000 + i as u64 * 7_000_000);
+        }
+        j.outputs = vec![path];
+        a.downloads.queue.jobs.push(j);
+    }
 }
 
 fn feed_failure(a: &mut App, code: &'static str, message: &str) {

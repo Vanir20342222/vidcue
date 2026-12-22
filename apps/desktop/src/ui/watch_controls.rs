@@ -205,31 +205,41 @@ pub fn spinner_sized(c: Color, d: f32) -> El {
         )
 }
 
-/// Over the video while playback is blocked: what went wrong in plain words, then the one
-/// labelled Retry (and Next when there is somewhere to go). It stays up until playback
-/// recovers; it never hides with the controls.
+/// Over the video while playback is blocked: what went wrong in plain words, then the action
+/// that helps with that failure as the primary button (Retry for a connection problem, Sign in
+/// when it needs a session, Next when it's gone and more is queued), with Retry and Next as
+/// secondary choices where they still make sense. It stays up until playback recovers; it
+/// never hides with the controls.
 fn error_card(app: &App, msg: &str) -> El {
-    let reason = crate::ui::music::failure_reason(msg);
+    use crate::ui::music::{self, Recovery};
+    use crate::ui::widgets::{Kind, button};
+    let reason = music::failure_reason(msg);
+    let rec = music::recovery(app).unwrap_or(Recovery::Retry);
+    let has_next = music::has_next(app);
+    let key = |r: Recovery| match r {
+        Recovery::Retry => "watch-retry",
+        Recovery::SignIn => "watch-signin",
+        Recovery::Next => "watch-recover-next",
+        Recovery::Remove => "watch-remove",
+    };
+    let (word, glyph, _) = music::recovery_label(rec);
     let mut actions = row().key("watch-recover").gap(10.0).center_y().child(
-        crate::ui::widgets::button(
-            &app.theme,
-            "Retry",
-            Some(&ic::REFRESH),
-            crate::ui::widgets::Kind::Primary,
-        )
-        .key("watch-retry")
-        .on_press_tx(crate::ui::music::retry),
+        button(&app.theme, word, Some(glyph), Kind::Primary)
+            .key(key(rec))
+            .on_press_tx(move |s: &mut App, tx: &mut Tx| music::recover(s, tx, rec)),
     );
-    if crate::ui::music::has_next(app) {
+    if rec != Recovery::Retry {
         actions = actions.child(
-            crate::ui::widgets::button(
-                &app.theme,
-                "Next",
-                Some(&ic::NEXT),
-                crate::ui::widgets::Kind::Glass,
-            )
-            .key("watch-recover-next")
-            .on_press(|s: &mut App| session::next(s, false)),
+            button(&app.theme, "Retry", Some(&ic::REFRESH), Kind::Glass)
+                .key("watch-retry")
+                .on_press_tx(music::retry),
+        );
+    }
+    if has_next && rec != Recovery::Next {
+        actions = actions.child(
+            button(&app.theme, "Next", Some(&ic::NEXT), Kind::Glass)
+                .key("watch-recover-next")
+                .on_press(|s: &mut App| session::next(s, false)),
         );
     }
     let mut c = col()
@@ -276,11 +286,11 @@ fn controls(app: &App, cx: &mut Cx<App>, w: f32, h: f32) -> El {
         p.snap.duration.map_or(0.0, |d| (p.snap.time / d) as f32),
     );
 
-    // The same primary slot as every player: Retry once the item failed, a spinner while it
-    // loads, otherwise play/pause.
+    // The same primary slot as every player: a recovery once the item failed, a spinner while
+    // it loads, otherwise play/pause.
     let play = match crate::ui::music::primary_state(app) {
-        // The card over the video holds the one Retry; the bar's slot rests, dimmed.
-        crate::ui::music::Primary::Retry => el()
+        // The card over the video holds the recovery actions; the bar's slot rests, dimmed.
+        crate::ui::music::Primary::Recover(_) => el()
             .key("ctl-play")
             .size(44.0, 44.0)
             .center()

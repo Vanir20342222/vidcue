@@ -31,23 +31,78 @@ fn rows_box(inner: f32) -> El {
         .gap(0.0)
 }
 
-/// The now-playing row, pinned above the page's scroll so it stays in view. `inner` is the
+/// What plays after the current item, as the engine will pick it: the first queued entry; else,
+/// once the queue is empty, the rest of the list (autoplay picks only while Autoplay is on).
+enum Next {
+    /// A queue entry: its index in `player.queue` and the item.
+    Entry(usize, Media),
+    /// The first item of the list being played, after the queue.
+    Context(Media),
+}
+
+fn plays_next(app: &App) -> Option<Next> {
+    if let Some((i, m)) = app.player.visible_queue().first() {
+        return Some(Next::Entry(*i, (*m).clone()));
+    }
+    let related = app.player.context["related"].as_bool().unwrap_or(false);
+    if related && !app.config.autoplay_related {
+        return None;
+    }
+    context_list(app).into_iter().next().map(Next::Context)
+}
+
+/// The list being played, after the queue: the playing item and queued items leave it, so an
+/// item shows once.
+fn context_list(app: &App) -> Vec<Media> {
+    let queue = &app.player.queue;
+    let now_url = app.player.now.as_ref().map(|n| n.media.url.as_str());
+    app.player
+        .context_items()
+        .into_iter()
+        .filter(|m| Some(m.url.as_str()) != now_url && !queue.iter().any(|q| q.url == m.url))
+        .collect()
+}
+
+/// The width of the position column ("1", "12") in front of every queue row.
+const POS_W: f32 = 28.0;
+
+/// A queue row behind its place in the playback order, so a filter's gaps show (#2, #5…).
+fn numbered(app: &App, pos: Option<usize>, row: El) -> El {
+    let t = &app.theme;
+    rune::row()
+        .w_full()
+        .center_y()
+        .child(
+            el().w(POS_W).items_end().pr(6.0).child(
+                text(pos.map(|p| p.to_string()).unwrap_or_default())
+                    .font(ty::NUM)
+                    .color(t.faint),
+            ),
+        )
+        .child(el().grow(1.0).min_w(0.0).child(row))
+}
+
+/// What is playing and what plays next, pinned above the page's scroll. Both stay in view
+/// whatever the filter matches, so the page always shows the real order. `inner` is the
 /// list's width inside the page padding.
 pub(super) fn now_row(app: &App, inner: f32) -> Option<El> {
-    let now = app.player.now.as_ref()?;
-    if !app.page_match([now.media.title.as_str(), now.media.creator.as_str()]) {
+    let now = app.player.now.as_ref();
+    let next = plays_next(app);
+    if now.is_none() && next.is_none() {
         return None;
     }
     let t = &app.theme;
-    Some(
-        col()
-            .key("q-now-pinned")
-            .w_full()
-            .child(
-                section_title(t, "Now playing", None)
-                    .w(super::column_box(super::list_width(inner))),
-            )
-            .child(rows_box(inner).child(queue_row(
+    let head = |title: &str| {
+        section_title(t, title, None)
+            .pt(8.0)
+            .w(super::column_box(super::list_width(inner)))
+    };
+    let mut c = col().key("q-now-pinned").w_full();
+    if let Some(now) = now {
+        c = c.child(head("Now playing")).child(rows_box(inner).child(numbered(
+            app,
+            None,
+            queue_row(
                 app,
                 None,
                 &now.media,
@@ -56,28 +111,65 @@ pub(super) fn now_row(app: &App, inner: f32) -> Option<El> {
                     playing: true,
                     ..Opts::default()
                 },
-            )))
-            .child(
-                el().w_full().px(sz::PAGE_PAD).pt(14.0).child(
-                    el().w(super::list_width(inner) - 20.0)
-                        .h(1.0)
-                        .fill(t.hairline),
+            ),
+        )));
+    }
+    if let Some(next) = next {
+        let row = match &next {
+            Next::Entry(i, m) => numbered(app, Some(1), entry_row(app, *i, m)),
+            Next::Context(m) => numbered(
+                app,
+                Some(1),
+                queue_row(
+                    app,
+                    None,
+                    m,
+                    Opts {
+                        prefix: "qp-next-",
+                        ..Opts::default()
+                    },
                 ),
             ),
+        };
+        c = c
+            .child(
+                head("Plays next").child(
+                    rune::row()
+                        .key("queue-plays-next")
+                        .h(22.0)
+                        .px(9.0)
+                        .gap(5.0)
+                        .center_y()
+                        .radius(sz::R_PILL)
+                        .fill(t.accent_soft)
+                        .child(rune::icon(&ic::PLAY, 10.0).color(t.accent))
+                        .child(
+                            text(match next {
+                                Next::Entry(..) => "From your queue".to_owned(),
+                                Next::Context(_) => context_heading(app),
+                            })
+                            .font(ty::LABEL)
+                            .color(t.accent),
+                        ),
+                ),
+            )
+            .child(rows_box(inner).child(row));
+    }
+    Some(
+        c.child(
+            el().w_full().px(sz::PAGE_PAD).pt(14.0).child(
+                el().w(super::list_width(inner) - 20.0)
+                    .h(1.0)
+                    .fill(t.hairline),
+            ),
+        ),
     )
 }
 
 pub(super) fn body(app: &App, inner: f32) -> El {
     let t = &app.theme;
     let queue = &app.player.queue;
-    let now_url = app.player.now.as_ref().map(|n| n.media.url.as_str());
-    // An item shows once: the playing one is not "next", and queued items leave the list.
-    let context: Vec<Media> = app
-        .player
-        .context_items()
-        .into_iter()
-        .filter(|m| Some(m.url.as_str()) != now_url && !queue.iter().any(|q| q.url == m.url))
-        .collect();
+    let context = context_list(app);
     let mut page = col().w_full();
     if app.player.now.is_none() && queue.is_empty() && context.is_empty() {
         return page.child(widgets::empty_state(
@@ -89,48 +181,59 @@ pub(super) fn body(app: &App, inner: f32) -> El {
     }
     let filtering = !app.page_filter.is_empty();
     let shown = |m: &Media| app.page_match([m.title.as_str(), m.creator.as_str()]);
-    // Same rule as the player's Up next: only the playing item's own pending entry is hidden,
-    // so a deliberate repeat stays listed.
-    let queued: Vec<(usize, &Media)> = app
-        .player
-        .visible_queue()
-        .into_iter()
-        .filter(|(_, m)| shown(m))
+    // Positions in the real playback order: the queue (as the player's Up next lists it, so a
+    // deliberate repeat stays listed), then the list. The next item is pinned above, so the
+    // sections start after it; a filter keeps each row's number, and its gaps show.
+    let next = plays_next(app);
+    let visible = app.player.visible_queue();
+    let skip_entry = match &next {
+        Some(Next::Entry(i, _)) => Some(*i),
+        _ => None,
+    };
+    let queued: Vec<(usize, usize, &Media)> = visible
+        .iter()
+        .enumerate()
+        .filter(|(_, (i, m))| Some(*i) != skip_entry && shown(m))
+        .map(|(pos, (i, m))| (pos + 1, *i, *m))
         .collect();
-    let context: Vec<&Media> = context.iter().filter(|m| shown(m)).collect();
-    // What plays after the current item: the manual queue first; otherwise the rest of the
-    // list, or (autoplay picks) only while Autoplay is on.
-    let related = app.player.context["related"].as_bool().unwrap_or(false);
-    let queue_next = !app.player.visible_queue().is_empty();
-    let context_next = !queue_next
-        && !app.player.context_items().is_empty()
-        && (!related || app.config.autoplay_related);
+    let skip_context = matches!(next, Some(Next::Context(_)));
+    let base = visible.len();
+    let context: Vec<(usize, &Media)> = context
+        .iter()
+        .enumerate()
+        .filter(|(n, m)| !(skip_context && *n == 0) && shown(m))
+        .map(|(n, m)| (base + n + 1, m))
+        .collect();
+    let rest_queued = visible.len() - usize::from(skip_entry.is_some());
     if filtering && queued.is_empty() && context.is_empty() {
         return page.child(widgets::empty_state(
             t,
             &ic::SEARCH,
             "No matches",
-            "Nothing in the queue matches that search.",
+            "Nothing else in the queue matches that filter.",
         ));
     }
     if !filtering || !queued.is_empty() {
-        page = page.child(next_heading(app, queued.len(), inner, queue_next));
+        page = page.child(next_heading(app, queued.len(), inner));
         if app.scratch.contains_key(CONFIRM_KEY) && !app.player.queue.is_empty() {
             page = page.child(confirm_clear(app, queued.len(), inner));
         }
     }
-    if queue.is_empty() {
+    if rest_queued == 0 && !filtering {
+        let words = if queue.is_empty() {
+            "Nothing queued. Use “Add to queue” or “Play next” on any item."
+        } else {
+            "Nothing else queued after the next item."
+        };
         page = page.child(
-            el().px(sz::PAGE_PAD).py(6.0).child(
-                text("Nothing queued. Use “Add to queue” or “Play next” on any item.")
-                    .font(ty::BODY)
-                    .color(t.muted),
-            ),
+            el().px(sz::PAGE_PAD)
+                .py(6.0)
+                .child(text(words).font(ty::BODY).color(t.muted)),
         );
     }
     let mut rows = rows_box(inner);
-    for (i, m) in queued {
-        rows = rows.child(presence(entry_row(app, i, m)));
+    for (pos, i, m) in queued {
+        rows = rows.child(presence(numbered(app, Some(pos), entry_row(app, i, m))));
     }
     page = page.child(rows);
     if !context.is_empty() {
@@ -143,27 +246,29 @@ pub(super) fn body(app: &App, inner: f32) -> El {
                         .fill(t.hairline),
                 ),
             )
-            .child(with_marker(
-                t,
+            .child(
                 section_title(
                     t,
                     &context_heading(app),
                     Some(plural(context.len(), "item")),
                 )
                 .w(super::column_box(super::list_width(inner))),
-                context_next,
-            ));
+            );
         let mut rows = rows_box(inner);
-        for (n, m) in context.into_iter().enumerate() {
-            rows = rows.child(presence(queue_row(
+        for (n, (pos, m)) in context.into_iter().enumerate() {
+            rows = rows.child(presence(numbered(
                 app,
-                None,
-                m,
-                Opts {
-                    prefix: "qp-",
-                    n,
-                    ..Opts::default()
-                },
+                Some(pos),
+                queue_row(
+                    app,
+                    None,
+                    m,
+                    Opts {
+                        prefix: "qp-",
+                        n,
+                        ..Opts::default()
+                    },
+                ),
             )));
         }
         page = page.child(rows);
@@ -215,25 +320,6 @@ fn entry_row(app: &App, i: usize, m: &Media) -> El {
 /// While Clear's confirmation shows (in `App::scratch`, so leaving the page drops it).
 const CONFIRM_KEY: &str = "queue-clear-confirm";
 
-/// A small "Plays next" pill after a section's heading: which section supplies the next item.
-fn with_marker(t: &crate::theme::Theme, heading: El, on: bool) -> El {
-    if !on {
-        return heading;
-    }
-    heading.child(
-        rune::row()
-            .key("queue-plays-next")
-            .h(22.0)
-            .px(9.0)
-            .gap(5.0)
-            .center_y()
-            .radius(sz::R_PILL)
-            .fill(t.accent_soft)
-            .child(rune::icon(&ic::PLAY, 10.0).color(t.accent))
-            .child(text("Plays next").font(ty::LABEL).color(t.accent)),
-    )
-}
-
 /// The page's own Autoplay switch: the same setting as the player's Up next footer and the
 /// capsule's quick queue, so the full page shows what decides the tail.
 pub(super) fn autoplay_switch(app: &App) -> El {
@@ -257,20 +343,16 @@ pub(super) fn autoplay_switch(app: &App) -> El {
 
 /// "Next in queue" with its count, and Clear on the section it empties. Clear asks first,
 /// saying how many it takes (and how many of those a filter hides), then offers Undo.
-fn next_heading(app: &App, shown: usize, inner: f32, plays_next: bool) -> El {
+fn next_heading(app: &App, shown: usize, inner: f32) -> El {
     let t = &app.theme;
     let total = app.player.queue.len();
     // The heading spans the table, so Clear sits over the rows it empties.
-    let mut heading = with_marker(
+    let mut heading = section_title(
         t,
-        section_title(
-            t,
-            "Next in queue",
-            (shown > 0).then(|| plural(shown, "item")),
-        )
-        .w(super::column_box(super::list_width(inner))),
-        plays_next,
-    );
+        "Next in queue",
+        (shown > 0).then(|| plural(shown, "item")),
+    )
+    .w(super::column_box(super::list_width(inner)));
     if total > 0 {
         let label = queue_row::clear_label(total);
         heading = heading.child(el().grow(1.0)).child(
