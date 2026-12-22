@@ -20,18 +20,26 @@ final class RenewingDataSource implements DataSource {
   private final DataSource upstream;
   private final Function<String, String> current;
   private final Renewer renewer;
+  /** Null: every refusal is final for that link. */
+  private final LinkEmbargo embargo;
   private Uri original;
 
   RenewingDataSource(DataSource upstream, Function<String, String> current, Renewer renewer) {
+    this(upstream, current, renewer, null);
+  }
+
+  RenewingDataSource(
+      DataSource upstream, Function<String, String> current, Renewer renewer, LinkEmbargo embargo) {
     this.upstream = upstream;
     this.current = current;
     this.renewer = renewer;
+    this.embargo = embargo;
   }
 
   static DataSource.Factory factory(DataSource.Factory upstream) {
     return () ->
         new RenewingDataSource(
-            upstream.createDataSource(), StreamRenewal::current, StreamRenewal::renew);
+            upstream.createDataSource(), StreamRenewal::current, StreamRenewal::renew, LinkEmbargo.SHARED);
   }
 
   @Override
@@ -39,13 +47,30 @@ final class RenewingDataSource implements DataSource {
     original = spec.uri;
     String url = current.apply(spec.uri.toString());
     try {
-      return upstream.open(url.equals(spec.uri.toString()) ? spec : spec.withUri(Uri.parse(url)));
+      return openNew(url.equals(spec.uri.toString()) ? spec : spec.withUri(Uri.parse(url)));
     } catch (IOException failure) {
       if (!StreamRenewal.refused(failure)) throw failure;
       String renewed = renewer.renew(url);
       if (renewed == null || renewed.equals(url)) throw failure;
       upstream.close();
-      return upstream.open(spec.withUri(Uri.parse(renewed)));
+      return openNew(spec.withUri(Uri.parse(renewed)));
+    }
+  }
+
+  /** Opens a link, asking a brand-new one again while YouTube holds it back. */
+  private long openNew(DataSpec spec) throws IOException {
+    if (embargo == null || !IndexedRangeDataSource.youtubeCdn(spec.uri)) return upstream.open(spec);
+    String url = spec.uri.toString();
+    embargo.asked(url);
+    while (true) {
+      try {
+        long length = upstream.open(spec);
+        embargo.served(url);
+        return length;
+      } catch (IOException failure) {
+        if (PlaybackService.httpStatus(failure) != 403 || !embargo.waitFor(url)) throw failure;
+        upstream.close();
+      }
     }
   }
 
