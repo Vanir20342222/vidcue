@@ -34,8 +34,18 @@ fn age(path: &Path) -> Option<Duration> {
 /// A stored script and its age, or None when it is missing, expired, too
 /// large, not UTF-8, or recorded for a different URL.
 pub(super) fn read(dir: &Path, url: &str, limit: usize) -> Option<(String, Duration)> {
+    read_within(dir, url, limit, LIFETIME)
+}
+
+/// `read` for a directory whose files stay useful for `lifetime`.
+pub(super) fn read_within(
+    dir: &Path,
+    url: &str,
+    limit: usize,
+    lifetime: Duration,
+) -> Option<(String, Duration)> {
     let path = file(dir, url);
-    let age = age(&path).filter(|age| *age < LIFETIME);
+    let age = age(&path).filter(|age| *age < lifetime);
     let Some(age) = age else {
         let _ = fs::remove_file(&path);
         return None;
@@ -50,6 +60,14 @@ pub(super) fn read(dir: &Path, url: &str, limit: usize) -> Option<(String, Durat
 
 /// Best effort: a full disk or read-only directory only costs the next download.
 pub(super) fn write(dir: &Path, url: &str, body: &str, limit: usize) {
+    write_within(dir, url, body, limit, LIFETIME);
+}
+
+pub(super) fn remove(dir: &Path, url: &str) {
+    let _ = fs::remove_file(file(dir, url));
+}
+
+pub(super) fn write_within(dir: &Path, url: &str, body: &str, limit: usize, lifetime: Duration) {
     if body.is_empty() || body.len() > limit || url.contains('\n') {
         return;
     }
@@ -67,12 +85,12 @@ pub(super) fn write(dir: &Path, url: &str, body: &str, limit: usize) {
         Ok(())
     };
     if store().is_ok() {
-        prune(dir);
+        prune(dir, lifetime);
     }
 }
 
 /// Keep the newest few versions; remove expired and older ones.
-fn prune(dir: &Path) {
+fn prune(dir: &Path, lifetime: Duration) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -87,7 +105,7 @@ fn prune(dir: &Path) {
         .collect();
     files.sort_by_key(|(_, age)| *age);
     for (index, (path, age)) in files.iter().enumerate() {
-        if index >= MAX_FILES || *age >= LIFETIME {
+        if index >= MAX_FILES || *age >= lifetime {
             let _ = fs::remove_file(path);
         }
     }

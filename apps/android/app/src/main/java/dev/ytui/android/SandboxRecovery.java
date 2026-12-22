@@ -1,5 +1,7 @@
 package dev.ytui.android;
 
+import androidx.javascriptengine.EvaluationFailedException;
+import androidx.javascriptengine.MemoryLimitExceededException;
 import androidx.javascriptengine.SandboxDeadException;
 import java.io.IOException;
 import java.util.concurrent.CancellationException;
@@ -31,6 +33,13 @@ final class SandboxRecovery {
   static final String UNAVAILABLE =
       "Isolated YouTube solver unavailable; update Android System WebView and try again";
   static final String TIMED_OUT = "Isolated YouTube solver timed out";
+  static final String OUT_OF_MEMORY = "Isolated YouTube solver ran out of memory";
+  static final String REJECTED = "Isolated YouTube solver could not run this player";
+
+  /** The isolate's heap cap was too small; the sandbox itself still works. */
+  static boolean outOfMemory(Throwable error) {
+    return find(error, MemoryLimitExceededException.class) != null;
+  }
 
   /**
    * True when the cached connection is unusable: the connection future failed or was cancelled,
@@ -59,7 +68,9 @@ final class SandboxRecovery {
   static String message(Throwable error) {
     if (find(error, TimeoutException.class) != null) return TIMED_OUT;
     Refusal refusal = find(error, Refusal.class);
-    return refusal != null ? refusal.getMessage() : UNAVAILABLE;
+    if (refusal != null) return refusal.getMessage();
+    if (outOfMemory(error)) return OUT_OF_MEMORY;
+    return find(error, EvaluationFailedException.class) != null ? REJECTED : UNAVAILABLE;
   }
 
   private static <T extends Throwable> T find(Throwable error, Class<T> type) {

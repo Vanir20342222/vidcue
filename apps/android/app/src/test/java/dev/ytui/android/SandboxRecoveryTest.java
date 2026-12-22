@@ -68,6 +68,17 @@ public final class SandboxRecoveryTest {
   }
 
   @Test
+  public void aLimitOrAScriptErrorIsNotReportedAsAMissingSandbox() {
+    ExecutionException heap = new ExecutionException(new MemoryLimitExceededException("heap"));
+    assertTrue(SandboxRecovery.outOfMemory(heap));
+    assertFalse(SandboxRecovery.outOfMemory(new TimeoutException()));
+    assertEquals(SandboxRecovery.OUT_OF_MEMORY, SandboxRecovery.message(heap));
+    assertEquals(
+        SandboxRecovery.REJECTED,
+        SandboxRecovery.message(new ExecutionException(new EvaluationFailedException("TypeError: x"))));
+  }
+
+  @Test
   public void messagesAreShortAndCarryNoStackTrace() {
     assertEquals(SandboxRecovery.TIMED_OUT, SandboxRecovery.message(new TimeoutException()));
     assertEquals(

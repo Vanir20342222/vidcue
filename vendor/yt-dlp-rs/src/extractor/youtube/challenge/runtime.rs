@@ -1,6 +1,6 @@
 //! Bounded process supervision. No shell, ambient Deno config, or script grants
 //! (Deno without permissions, Node.js under its permission model).
-use super::{Batch, MAX_STDOUT, Result, Solutions};
+use super::{Batch, Result, Solutions};
 use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -128,7 +128,7 @@ impl DenoRuntime {
             self.args,
             script.into_bytes(),
             DEADLINE,
-            MAX_STDOUT,
+            batch.max_output(),
         )?;
         batch.validate(&output)
     }
@@ -286,7 +286,7 @@ fn execute(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::MAX_STDOUT, *};
     use std::sync::OnceLock;
 
     #[test]
@@ -501,16 +501,27 @@ console.log('denied');
                 inputs.push((kind, challenge.as_str()));
             }
         }
-        let batch = Batch::new(player, &inputs).unwrap();
-        let solved = runtime.solve(&batch).unwrap();
-        for request in fixture["requests"].as_array().unwrap() {
-            let kind = if request["type"] == "n" {
-                super::super::Kind::N
-            } else {
-                super::super::Kind::Sig
-            };
-            for (challenge, expected) in request["challenges"].as_object().unwrap() {
-                assert_eq!(solved.get(kind, challenge), expected.as_str());
+        let mut preparing = runtime
+            .solve(&Batch::preparing(player, &inputs).unwrap())
+            .unwrap();
+        // Later songs of the same player version use only its reduced form.
+        let code = std::sync::Arc::new(preparing.take_prepared().unwrap());
+        let reused = runtime
+            .solve(&Batch::prepared(code, &inputs).unwrap())
+            .unwrap();
+        let plain = runtime
+            .solve(&Batch::new(player, &inputs).unwrap())
+            .unwrap();
+        for solved in [plain, preparing, reused] {
+            for request in fixture["requests"].as_array().unwrap() {
+                let kind = if request["type"] == "n" {
+                    super::super::Kind::N
+                } else {
+                    super::super::Kind::Sig
+                };
+                for (challenge, expected) in request["challenges"].as_object().unwrap() {
+                    assert_eq!(solved.get(kind, challenge), expected.as_str());
+                }
             }
         }
     }
