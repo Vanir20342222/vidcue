@@ -14,6 +14,18 @@ public final class ScriptRuntime {
   private static ListenableFuture<JavaScriptSandbox> connection;
   private static final Semaphore slots = new Semaphore(2);
 
+  /**
+   * Reducing a new player version takes a desktop up to five seconds and a phone several times
+   * that. It happens once per version; the former 15 s ended it halfway, for every song again.
+   */
+  private static final long DEADLINE_SECONDS = 60;
+
+  /** Current (8-digit STS) players need more than 128 MiB while they are reduced. */
+  static final long[] HEAP_BYTES = {256L * 1024 * 1024, 512L * 1024 * 1024};
+
+  /** The reduced player (about 4 MB) comes back once, as an escaped JSON string. */
+  private static final int MAX_RESULT = 16 * 1024 * 1024;
+
   private static synchronized ListenableFuture<JavaScriptSandbox> connection() {
     // A failed connect (e.g. during warm-up) must not be cached for the process lifetime.
     if (connection != null && connection.isDone() && !connected(connection)) connection = null;
@@ -64,7 +76,7 @@ public final class ScriptRuntime {
   }
 
   public static String evaluate(String script) {
-    final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+    final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(DEADLINE_SECONDS);
     boolean acquired = false;
     try {
       if (script.length() > 16 * 1024 * 1024) throw new SandboxRecovery.Refusal("JS input limit");
@@ -82,6 +94,7 @@ public final class ScriptRuntime {
 
   /** One attempt, plus one on a fresh connection when the sandbox is dead or never connected. */
   private static String solve(String script, long deadline) throws Exception {
+    int heap = 0;
     for (int attempt = 0; ; attempt++) {
       ListenableFuture<JavaScriptSandbox> pending = connection();
       SandboxRecovery.Stage stage = SandboxRecovery.Stage.CONNECT;
@@ -97,11 +110,10 @@ public final class ScriptRuntime {
         IsolateStartupParameters limits = new IsolateStartupParameters();
         // The adjacent feature checks are required (and kept) for lint's RequiresFeature.
         if (sandbox.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_ISOLATE_MAX_HEAP_SIZE))
-          // Current (8-digit STS) players need more than 128 MiB while solving.
-          limits.setMaxHeapSizeBytes(256L * 1024 * 1024);
+          limits.setMaxHeapSizeBytes(HEAP_BYTES[heap]);
         if (sandbox.isFeatureSupported(
             JavaScriptSandbox.JS_FEATURE_EVALUATE_WITHOUT_TRANSACTION_LIMIT))
-          limits.setMaxEvaluationReturnSizeBytes(1024 * 1024);
+          limits.setMaxEvaluationReturnSizeBytes(MAX_RESULT);
         isolate = sandbox.createIsolate(limits);
         stage = SandboxRecovery.Stage.EVALUATE;
         String executable =
@@ -121,10 +133,16 @@ public final class ScriptRuntime {
                     .evaluateJavaScriptAsync(descriptor)
                     .get(remaining(deadline), TimeUnit.MILLISECONDS);
           } else throw new SandboxRecovery.Refusal("FD evaluation unavailable");
-          if (result.length() > 1024 * 1024) throw new SandboxRecovery.Refusal("JS output limit");
+          if (result.length() > MAX_RESULT) throw new SandboxRecovery.Refusal("JS output limit");
           return result;
         }
       } catch (Exception error) {
+        if (SandboxRecovery.outOfMemory(error) && heap + 1 < HEAP_BYTES.length) {
+          heap++;
+          attempt--;
+          Log.w(TAG, "Isolated JavaScript heap limit reached; trying a larger one");
+          continue;
+        }
         if (!SandboxRecovery.needsReconnect(stage, error)) throw error;
         discard(pending);
         long left = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());

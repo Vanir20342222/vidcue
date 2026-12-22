@@ -83,6 +83,18 @@ pub(crate) fn classify(text: &str) -> Classified {
             "YouTube blocked this network. Try again later, or sign in.",
             false,
         )
+    } else if has(&["solver ran out of time"]) {
+        fixed(
+            "extraction_solver",
+            "Unlocking this video took too long on this device. Try again.",
+            true,
+        )
+    } else if has(&["solver ran out of memory"]) {
+        fixed(
+            "extraction_solver",
+            "Not enough free memory to unlock this video. Close other apps and try again.",
+            true,
+        )
     } else if has(&[
         "javascript solver",
         "javascript runtime",
@@ -162,6 +174,21 @@ mod tests {
         assert!(message.contains("Android System WebView"));
         // Diagnostics keep the cleaned original.
         assert_eq!(value["detail"], raw);
+    }
+
+    #[test]
+    fn a_solver_that_hit_a_limit_says_which_one() {
+        for (limit, word) in [("time", "too long"), ("memory", "memory")] {
+            let value = reply(&format!(
+                "unsupported YouTube behavior: no eligible media formats; Android's isolated JavaScript solver ran out of {limit} for this player"
+            ));
+            assert_eq!(value["code"], "extraction_solver");
+            assert_eq!(value["retryable"], true);
+            let message = value["error"].as_str().unwrap();
+            assert!(message.contains(word), "{message}");
+            // Updating WebView does not help with either.
+            assert!(!message.contains("WebView"), "{message}");
+        }
     }
 
     #[test]

@@ -226,15 +226,7 @@ public final class RuntimeTest {
             .put("type", "player")
             .put("player", asset(expected.getString("player_file")))
             .put("requests", requests);
-    String script =
-        asset("yt.solver.lib.js")
-            + "\nfunction require(name){const r=(lib?.lib??lib)[name];"
-            + "if(!r)throw `Missing library: ${name}`;return r;}\n"
-            + asset("yt.solver.core.js")
-            + "\nconsole.log(JSON.stringify(jsc.default("
-            + payload
-            + ")));";
-    JSONObject result = new JSONObject(ScriptRuntime.evaluate(script));
+    JSONObject result = new JSONObject(ScriptRuntime.evaluate(SolverReuseTest.script(payload)));
     assertEquals("result", result.getString("type"));
     JSONArray responses = result.getJSONArray("responses");
     assertEquals(wanted.length(), responses.length());

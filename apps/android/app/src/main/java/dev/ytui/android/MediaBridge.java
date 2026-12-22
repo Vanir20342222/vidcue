@@ -76,8 +76,15 @@ public final class MediaBridge {
     }
   }
 
+  /** Starts a failure reply to the engine; a solver result is always a JSON object. */
+  static final String SOLVER_ERROR = "!solver-error:";
+
   public static String evaluate(String script) {
-    return ScriptRuntime.evaluate(script);
+    try {
+      return ScriptRuntime.evaluate(script);
+    } catch (IllegalStateException failed) {
+      return SOLVER_ERROR + failed.getMessage();
+    }
   }
 
   public static String sealAccount(String text) throws Exception {

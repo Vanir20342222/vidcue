@@ -8,6 +8,7 @@ mod innertube;
 mod metadata;
 mod player_assets;
 mod player_disk;
+mod prepared;
 pub(crate) mod search;
 mod streams;
 mod subs;
@@ -374,23 +375,41 @@ impl JsSolver<'_> {
                 .iter()
                 .map(|(_, identity)| (challenge::Kind::Sig, identity.as_str())),
         );
-        let Ok(batch) = challenge::Batch::new(&player, &inputs) else {
+        if challenge::Batch::new(&player, &inputs).is_err() {
             self.failure = Some("YouTube's player challenge exceeds the supported limits");
             return (n_results, sig_results);
-        };
+        }
         let name = runtime.name();
         crate::screen::screen(&format!(
             "[youtube] [jsc:{name}] Solving JS challenges using {name}"
         ));
-        let Ok(solutions) = runtime.solve(&batch) else {
-            self.failure = Some(
-                if self.runtime.is_some_and(challenge::Runtime::is_embedded) {
-                    "Android's isolated JavaScript solver could not solve this player; retry and check for app or Android System WebView updates"
-                } else {
-                    "the JavaScript solver could not solve this YouTube player; check for app and runtime updates"
-                },
-            );
-            return (n_results, sig_results);
+        let solved = prepared::Store::shared().solve(
+            url.as_str(),
+            &player,
+            &inputs,
+            crate::PLAYER_ASSET_DIR
+                .get()
+                .map(std::path::PathBuf::as_path),
+            |batch| runtime.solve(batch),
+        );
+        let solutions = match solved {
+            Ok(solutions) => solutions,
+            Err(reason) => {
+                self.failure = Some(
+                    if self.runtime.is_some_and(challenge::Runtime::is_embedded) {
+                        if reason.contains("timed out") {
+                            "Android's isolated JavaScript solver ran out of time for this player"
+                        } else if reason.contains("out of memory") {
+                            "Android's isolated JavaScript solver ran out of memory for this player"
+                        } else {
+                            "Android's isolated JavaScript solver could not solve this player; retry and check for app or Android System WebView updates"
+                        }
+                    } else {
+                        "the JavaScript solver could not solve this YouTube player; check for app and runtime updates"
+                    },
+                );
+                return (n_results, sig_results);
+            }
         };
         for challenge in n {
             if let Some(result) = solutions.get(challenge::Kind::N, challenge) {

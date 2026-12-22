@@ -35,7 +35,14 @@ pub(crate) fn initialize_bridge(env: &mut jni::JNIEnv) -> Result<()> {
             let result: String = env.get_string((&value).into())?.into();
             Ok(result)
         })();
-        result.map_err(|_| "Android isolated JavaScript solver failed or timed out".into())
+        match result {
+            // One of SandboxRecovery's fixed messages, never script or exception text.
+            Ok(value) => match value.strip_prefix("!solver-error:") {
+                Some(reason) => Err(reason.to_owned()),
+                None => Ok(value),
+            },
+            Err(_) => Err("Android isolated JavaScript solver failed".into()),
+        }
     });
     Ok(())
 }

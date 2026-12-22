@@ -10,18 +10,25 @@ const MAX_STDIN: usize = 16 * 1024 * 1024;
 const MAX_CHALLENGES: usize = 128;
 const MAX_CHALLENGE: usize = 16 * 1024;
 const MAX_STDOUT: usize = 1024 * 1024;
+/// The bundled solver's release (`vendor/ejs/manifest.json`).
+pub(super) const EJS_VERSION: &str = "0.9.0";
+/// A reduced player; about 4 MB for the players of December 2026.
+pub(super) const MAX_PREPARED: usize = 8 * 1024 * 1024;
 const LIB: &str = include_str!("../../../vendor/ejs/yt.solver.lib.js");
 const CORE: &str = include_str!("../../../vendor/ejs/yt.solver.core.js");
 const PRELUDE: &str = r#"function require(name) {
   const result = (lib?.lib ?? lib)[name];
   if (!result) throw `Missing library: ${name}`;
   return result;
-}
-if (typeof structuredClone !== "function") {
-  function structuredClone(x) { return JSON.parse(JSON.stringify(x)); }
 }"#;
+/// Android's isolate is bare V8 without `structuredClone`, which the bundled parser calls for
+/// identifiers and strings. It runs first and defines a global: upstream's form, a function
+/// declared in an `if` block after the library, is not visible to the library there, and every
+/// player failed with a ReferenceError.
+const GLOBALS: &str = r#"if (typeof globalThis.structuredClone !== "function")
+  globalThis.structuredClone = (value) => JSON.parse(JSON.stringify(value));"#;
 
-type Result<T> = std::result::Result<T, String>;
+pub(super) type Result<T> = std::result::Result<T, String>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -37,15 +44,58 @@ struct Request {
     challenges: Vec<String>,
 }
 
+enum Source {
+    /// The player script as served. `true` also asks for its reduced form.
+    Player(String, bool),
+    /// The reduced form a former run returned (see `prepared.rs`).
+    Prepared(std::sync::Arc<String>),
+}
+
 pub(super) struct Batch {
-    player: String,
+    source: Source,
     requests: Vec<Request>,
 }
 
 impl Batch {
     /// Deduplicate within each kind, retaining first appearance and kind order.
     pub(super) fn new(player: &str, inputs: &[(Kind, &str)]) -> Result<Self> {
-        if player.is_empty() || player.len() > MAX_PLAYER {
+        Self::build(Source::Player(player.into(), false), inputs)
+    }
+
+    /// Like `new`, and the solutions carry the reduced player for later batches.
+    pub(super) fn preparing(player: &str, inputs: &[(Kind, &str)]) -> Result<Self> {
+        Self::build(Source::Player(player.into(), true), inputs)
+    }
+
+    pub(super) fn prepared(code: std::sync::Arc<String>, inputs: &[(Kind, &str)]) -> Result<Self> {
+        Self::build(Source::Prepared(code), inputs)
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_prepared(&self) -> bool {
+        matches!(self.source, Source::Prepared(_))
+    }
+
+    pub(super) fn is_preparing(&self) -> bool {
+        matches!(self.source, Source::Player(_, true))
+    }
+
+    fn max_output(&self) -> usize {
+        // JSON escapes make the returned code longer than the code itself.
+        MAX_STDOUT
+            + if self.is_preparing() {
+                2 * MAX_PREPARED
+            } else {
+                0
+            }
+    }
+
+    fn build(source: Source, inputs: &[(Kind, &str)]) -> Result<Self> {
+        let length = match &source {
+            Source::Player(player, _) => player.len(),
+            Source::Prepared(code) => code.len(),
+        };
+        if length == 0 || length > MAX_PLAYER {
             return Err("player source is empty or exceeds 8 MiB".into());
         }
         let mut requests: Vec<Request> = Vec::new();
@@ -72,10 +122,7 @@ impl Batch {
         if requests.is_empty() {
             return Err("challenge batch is empty".into());
         }
-        Ok(Self {
-            player: player.into(),
-            requests,
-        })
+        Ok(Self { source, requests })
     }
 
     fn script(&self) -> Result<String> {
@@ -83,19 +130,30 @@ impl Batch {
         struct Payload<'a> {
             #[serde(rename = "type")]
             kind: &'static str,
-            player: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            player: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            preprocessed_player: Option<&'a str>,
+            #[serde(skip_serializing_if = "std::ops::Not::not")]
+            output_preprocessed: bool,
             requests: &'a [Request],
         }
+        let (kind, player, preprocessed_player) = match &self.source {
+            Source::Player(player, _) => ("player", Some(player.as_str()), None),
+            Source::Prepared(code) => ("preprocessed", None, Some(code.as_str())),
+        };
         let payload = serde_json::to_string(&Payload {
-            kind: "player",
-            player: &self.player,
+            kind,
+            player,
+            preprocessed_player,
+            output_preprocessed: self.is_preparing(),
             requests: &self.requests,
         })
         .map_err(|e| e.to_string())?;
         // EJS 0.9 bundles (esbuild) resolve `meriyah`/`astring` through `require`
         // and export `default`; mirror upstream yt-dlp's `_builtin/ejs.py` glue.
         let script = format!(
-            "{LIB}\n{PRELUDE}\n{CORE}\nconsole.log(JSON.stringify(jsc.default({payload})));\n"
+            "{GLOBALS}\n{LIB}\n{PRELUDE}\n{CORE}\nconsole.log(JSON.stringify(jsc.default({payload})));\n"
         );
         if script.len() > MAX_STDIN {
             return Err("solver stdin exceeds 16 MiB".into());
@@ -103,14 +161,22 @@ impl Batch {
         Ok(script)
     }
 
-    fn validate(&self, output: &[u8]) -> Result<Solutions> {
-        if output.len() > MAX_STDOUT {
+    pub(super) fn validate(&self, output: &[u8]) -> Result<Solutions> {
+        if output.len() > self.max_output() {
             return Err("solver stdout exceeds 1 MiB".into());
         }
         // Deserialize maps through a custom visitor, including escaped key aliases.
         // serde_json::Value would silently accept duplicate keys.
         let envelope: Envelope = serde_json::from_slice(output)
             .map_err(|_| "invalid solver JSON envelope".to_owned())?;
+        let prepared = envelope.preprocessed_player;
+        if prepared.is_some() != self.is_preparing() && envelope.error.is_none()
+            || prepared
+                .as_ref()
+                .is_some_and(|code| code.is_empty() || code.len() > MAX_PREPARED)
+        {
+            return Err("unexpected reduced player in the solver result".into());
+        }
         let responses = match (envelope.kind.as_str(), envelope.responses, envelope.error) {
             ("error", None, Some(error)) => return Err(solver_error(&error)),
             ("result", Some(responses), None) => responses,
@@ -139,7 +205,7 @@ impl Batch {
                 solved.push((request.kind, challenge.clone(), solution.clone()));
             }
         }
-        Ok(Solutions(solved))
+        Ok(Solutions { solved, prepared })
     }
 }
 
@@ -152,6 +218,8 @@ struct Envelope {
     kind: String,
     #[serde(default, deserialize_with = "present")]
     responses: Option<Vec<Response>>,
+    #[serde(default, deserialize_with = "present")]
+    preprocessed_player: Option<String>,
     #[serde(default, deserialize_with = "present")]
     error: Option<String>,
 }
@@ -213,10 +281,17 @@ fn solver_error(error: &str) -> String {
     )
 }
 
-pub(super) struct Solutions(Vec<(Kind, String, String)>);
+pub(super) struct Solutions {
+    solved: Vec<(Kind, String, String)>,
+    prepared: Option<String>,
+}
 impl Solutions {
+    pub(super) fn take_prepared(&mut self) -> Option<String> {
+        self.prepared.take()
+    }
+
     pub(super) fn get(&self, kind: Kind, challenge: &str) -> Option<&str> {
-        self.0
+        self.solved
             .iter()
             .find(|(k, c, _)| *k == kind && c == challenge)
             .map(|(_, _, result)| result.as_str())
@@ -280,21 +355,48 @@ mod tests {
     }
 
     #[test]
+    fn the_android_stand_in_is_global_and_precedes_the_library() {
+        let script = Batch::new("player", &[(Kind::N, "a")])
+            .unwrap()
+            .script()
+            .unwrap();
+        let define = script.find("globalThis.structuredClone = ").unwrap();
+        let first_use = script.find("return structuredClone(").unwrap();
+        assert!(define < script.find("var lib").unwrap() && define < first_use);
+        assert!(!script.contains("function structuredClone"));
+    }
+
+    #[test]
     fn serialized_data_cannot_escape_the_invocation() {
         let player = "\"}); throw Error('injected'); //\n\0\\\u{2028}é";
         let challenge = "\"\n\0\\\u{2029}é";
-        let batch = Batch::new(player, &[(Kind::N, challenge)]).unwrap();
-        let script = batch.script().unwrap();
-        let prefix = format!("{LIB}\n{PRELUDE}\n{CORE}\nconsole.log(JSON.stringify(jsc.default(");
-        let payload = script
-            .strip_prefix(&prefix)
-            .unwrap()
-            .strip_suffix(")));\n")
-            .unwrap();
-        let parsed: serde_json::Value = serde_json::from_str(payload).unwrap();
-        assert_eq!(parsed["player"], player);
-        assert_eq!(parsed["requests"][0]["challenges"][0], challenge);
-        assert!(parsed.get("output_preprocessed").is_none());
+        let prefix =
+            format!("{GLOBALS}\n{LIB}\n{PRELUDE}\n{CORE}\nconsole.log(JSON.stringify(jsc.default(");
+        let inputs = [(Kind::N, challenge)];
+        // The player as served, and the reduced form a former run returned.
+        for (batch, field) in [
+            (Batch::new(player, &inputs), "player"),
+            (Batch::preparing(player, &inputs), "player"),
+            (
+                Batch::prepared(std::sync::Arc::new(player.into()), &inputs),
+                "preprocessed_player",
+            ),
+        ] {
+            let batch = batch.unwrap();
+            let script = batch.script().unwrap();
+            let payload = script
+                .strip_prefix(&prefix)
+                .unwrap()
+                .strip_suffix(")));\n")
+                .unwrap();
+            let parsed: serde_json::Value = serde_json::from_str(payload).unwrap();
+            assert_eq!(parsed[field], player);
+            assert_eq!(parsed["requests"][0]["challenges"][0], challenge);
+            assert_eq!(
+                parsed.get("output_preprocessed").is_some(),
+                batch.is_preparing()
+            );
+        }
     }
 
     #[test]
