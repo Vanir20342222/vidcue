@@ -242,7 +242,7 @@ fn error_card(app: &App, msg: &str) -> El {
             .on_press_tx(|s: &mut App, tx: &mut Tx| {
                 if let Some(n) = &mut s.player.now {
                     n.error = None;
-                    n.renewed = false;
+                    n.renewed = None;
                 }
                 session::retry(s, tx)
             }),
