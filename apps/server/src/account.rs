@@ -352,7 +352,7 @@ async fn reset_start(
     if let Some(problem) = auth::password_problem(&body.password) {
         return Err(ApiError::bad(problem));
     }
-    let ip_key = format!("reset:{}", ip.0);
+    let ip_key = format!("reset:{}", ip.throttle_key());
     let ids = state
         .attempt(
             &[(throttle::CODES_IP, &ip_key)],
@@ -425,7 +425,7 @@ async fn reset_confirm(
         "reset-confirm:{}",
         data_encoding::HEXLOWER.encode(&token_hash[..8])
     );
-    let ip_key = format!("reset:{}", ip.0);
+    let ip_key = format!("reset:{}", ip.throttle_key());
     let ids = state
         .attempt(
             &[(throttle::CONFIRM, &key), (throttle::CODES_IP, &ip_key)],
