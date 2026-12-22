@@ -214,6 +214,11 @@ enum Command {
         channel: ChannelId,
         reply: oneshot::Sender<Reply<String>>,
     },
+    /// Guild settings edited on the dashboard take effect at once.
+    Settings {
+        settings: Box<GuildSettings>,
+        reply: oneshot::Sender<()>,
+    },
     Status {
         reply: oneshot::Sender<Status>,
     },
@@ -369,6 +374,13 @@ impl PlayerHandle {
     pub async fn restore(&self, channel: ChannelId) -> Reply<String> {
         self.ask(|reply| Command::Restore { channel, reply })
             .await?
+    }
+
+    /// Applies saved guild settings to the running player.
+    pub async fn apply_settings(&self, settings: GuildSettings) -> Reply<()> {
+        let settings = Box::new(settings);
+        self.ask(|reply| Command::Settings { settings, reply })
+            .await
     }
 
     /// Status after every command queued before this one (waits behind a running join).

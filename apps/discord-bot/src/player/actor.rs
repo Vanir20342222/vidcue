@@ -435,6 +435,10 @@ impl<B: AudioBackend> Actor<B> {
                 let _ = reply.send(self.restore(channel).await);
                 self.persist();
             }
+            Command::Settings { settings, reply } => {
+                self.apply_settings(*settings);
+                let _ = reply.send(());
+            }
             Command::Status { reply } => {
                 let _ = reply.send(self.status());
             }
@@ -1114,6 +1118,23 @@ impl<B: AudioBackend> Actor<B> {
             .fold(0.0, f64::max);
         self.load(to, false).await;
         Ok(format!("Seeking to {}.", timeparse::format(to)))
+    }
+
+    /// Settings saved on the dashboard. The volume stays: `default_volume` is where a new
+    /// player starts, and `/volume` may have changed it since.
+    fn apply_settings(&mut self, settings: GuildSettings) {
+        let autoplay = settings.autoplay;
+        if !settings.sponsorblock {
+            self.segments.clear();
+        }
+        self.settings = settings;
+        // Both timers restart with the new values; `publish` sets the idle one.
+        self.idle_deadline = None;
+        self.alone_deadline =
+            (self.alone && !self.settings.stay_24_7).then(|| Instant::now() + ALONE_GRACE);
+        if autoplay != self.autoplay {
+            self.set_autoplay(autoplay);
+        }
     }
 
     fn set_autoplay(&mut self, enabled: bool) -> String {
