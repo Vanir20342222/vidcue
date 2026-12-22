@@ -57,6 +57,7 @@ public final class PlaybackService extends MediaSessionService {
     long byteToken, expires;
     boolean ready;
     MediaSource source;
+    JSONObject request;
     final PlaybackHttp.Cancellation network = new PlaybackHttp.Cancellation();
     Map<String, String> captions = new HashMap<>();
   }
@@ -67,13 +68,14 @@ public final class PlaybackService extends MediaSessionService {
         || request.optJSONObject("media") == null
         || request.optJSONObject("stream") == null
         || request.optJSONObject("stream").optBoolean("live")
-        || !PlaybackCache.allowed(request.optJSONObject("media"))) return;
+        || !PlaybackCache.allowed(request.optJSONObject("media"), request.optBoolean("next_item"))) return;
     try {
       if (sourcePreloader == null) sourcePreloader = preloadBuilder.build();
       PreparedSource candidate = new PreparedSource();
       candidate.key = SourcePreparationKey.of(
           request, NativeBridge.accountIntent(), NetworkSettings.revision.get());
       candidate.byteToken = byteToken;
+      candidate.request = request;
       candidate.expires = SystemClock.elapsedRealtime() + 30_000;
       MediaSource source = buildMediaSource(request, 0, 0, candidate.captions, candidate.network);
       cancelPreparedSourceNetwork();
@@ -82,7 +84,9 @@ public final class PlaybackService extends MediaSessionService {
       sourcePreloader.addListener(
           new androidx.media3.exoplayer.source.preload.PreloadManagerListener() {
             @Override public void onCompleted(MediaItem item) {
-              if (preparedSource == candidate) candidate.ready = true;
+              if (preparedSource != candidate) return;
+              candidate.ready = true;
+              appendPrepared();
             }
             @Override public void onError(
                 androidx.media3.exoplayer.source.preload.PreloadException error) {
@@ -122,7 +126,8 @@ public final class PlaybackService extends MediaSessionService {
     if (candidate == null) return null;
     try {
       if (!candidate.ready || request.optBoolean("offline") || request.optBoolean("local")
-          || request.optBoolean("preview") || !PlaybackCache.allowed(request.getJSONObject("media"))
+          || request.optBoolean("preview")
+          || !PlaybackCache.allowed(request.getJSONObject("media"), candidate.request.optBoolean("next_item"))
           || candidate.expires < SystemClock.elapsedRealtime()
           || !candidate.key.equals(SourcePreparationKey.of(
               request, NativeBridge.accountIntent(), NetworkSettings.revision.get()))) return null;
@@ -207,9 +212,38 @@ public final class PlaybackService extends MediaSessionService {
   JSONArray sponsors = new JSONArray();
   boolean skipSponsors = true, historyEnabled = true, pausedByUser = false, playbackRecorded;
   int reconnectCount = 0;
+  private final NetworkResume networkResume = new NetworkResume();
+  /** Failures while playback moves on or recovers by itself. */
+  private final AdvancePolicy advance = new AdvancePolicy();
+  private PlaybackWake wake;
+  /** A failed item is tried again shortly; shown as buffering, not as an error. */
+  private boolean recovering;
+  /** What plays next according to the queue: its media plus how the queue names it. */
+  private JSONObject nextChoice;
+  /**
+   * The request whose source follows the current one in the player's playlist, or null. The player
+   * moves on to it without a gap, and without an ended state in which Android could suspend the
+   * app. See {@link #adoptNext}.
+   */
+  JSONObject upNext;
+  /** The lined-up item's URL for worker threads: shuffle must not choose again while it waits. */
+  private volatile String upNextUrl = "";
+  private Map<String, String> upNextCaptions = new HashMap<>();
+  /** Where the item before an automatic transition ended. */
+  private long transitionedAtMs = -1;
+  private int preloadRetries;
+  /** The pending delayed try, and the song it is about when that is the next one. */
+  private Runnable waitingRetry;
+  private JSONObject retriedItem;
+  /** Whether the navigation in progress happens by itself or was asked for. */
+  private boolean navigationAutomatic;
+  /** Orders queue lookups: they run on several threads and only the latest one counts. */
+  private long prefetchTurn;
   // Rejoins of the live edge after falling behind the window; reset once playback is ready.
   int liveBehindRecoveries = 0;
   int streamRefreshCount = 0;
+  /** The current source has played; cleared whenever a source is handed to the player. */
+  private boolean sourcePlayed;
   boolean streamRefreshing;
   SharedPreferences prefs;
 
@@ -332,6 +366,10 @@ public final class PlaybackService extends MediaSessionService {
                     PlaybackPolicy.REBUFFER_MS)
                 .build());
     player = preloadBuilder.buildExoPlayer();
+    wake = new PlaybackWake(this);
+    // Shuffle is the queue's choice of the next item. The player only ever holds the current item
+    // and that choice, which must follow in this order even while shuffle is on.
+    player.setShuffleOrder(new ShuffleOrder.UnshuffledShuffleOrder(0));
     // Build the preload manager only for an eligible, byte-warmed candidate.
     player.setAudioAttributes(
         new AudioAttributes.Builder()
@@ -543,6 +581,9 @@ public final class PlaybackService extends MediaSessionService {
           @Override
           public void onPositionDiscontinuity(
               Player.PositionInfo oldPosition, Player.PositionInfo newPosition, int reason) {
+            if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION
+                && newPosition.mediaItemIndex != oldPosition.mediaItemIndex)
+              transitionedAtMs = oldPosition.positionMs;
             // Repeat-one restarts the item without ENDED: an end-of-track timer pauses here.
             if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION
                 && !currentRequest.optBoolean("preview")
@@ -552,6 +593,12 @@ public final class PlaybackService extends MediaSessionService {
             }
             if (reason == Player.DISCONTINUITY_REASON_SEEK) checkpoint(true);
             publish();
+          }
+
+          @Override
+          public void onMediaItemTransition(MediaItem item, int reason) {
+            if (upNext == null || player.getCurrentMediaItemIndex() != 1) return;
+            adoptNext(reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO);
           }
 
           @Override
@@ -571,6 +618,7 @@ public final class PlaybackService extends MediaSessionService {
           public void onPlayerError(PlaybackException e) {
             // Errors from the item being left must not cancel a newer Next/Previous intent.
             if (navigationPending || streamRefreshing) return;
+            renewRetryBudgets();
             StringBuilder trace = new StringBuilder(e.getErrorCodeName()).append("\n");
             Throwable cause = e;
             for (int i = 0; cause != null && i < 4; i++, cause = cause.getCause()) {
@@ -589,6 +637,13 @@ public final class PlaybackService extends MediaSessionService {
               player.prepare();
               return;
             }
+            // The following item failed to load while this one played out: this one is done.
+            if (upNext != null && !isLive() && nearEnd()) {
+              dropNext();
+              finished(currentRequest.optJSONObject("media"), player.getDuration());
+              advance();
+              return;
+            }
             if (!isLive()
                 && youtubeStream()
                 && PlaybackPolicy.refreshableStatus(httpStatus(e))
@@ -596,6 +651,8 @@ public final class PlaybackService extends MediaSessionService {
               refreshStream();
               return;
             }
+            if (recoverItem(e)) return;
+            if (!rateLimited(e) && skipBrokenItem()) return;
             pendingStart = navigationPending = waitingForContext = false;
             queuedNext = 0;
             if (isLive() && !rateLimited(e) && reconnectCount < 3) {
@@ -617,16 +674,22 @@ public final class PlaybackService extends MediaSessionService {
               error =
                   rateLimited(e)
                       ? "Service rate limit; wait before retrying"
+                      : waitsForNetwork(e) ? NO_CONNECTION
                       : "Playback failed ("
                           + (httpStatus(e) == 0 ? e.getErrorCodeName() : "HTTP " + httpStatus(e))
                           + "). Tap Play to retry or Next to skip.";
               publish();
+              if (networkResume.failed(e.errorCode, !pausedByUser, SystemClock.elapsedRealtime()))
+                handler.post(PlaybackService.this::continueAfterNetworkLoss);
             }
           }
 
           @Override
           public void onPlaybackStateChanged(int state) {
-            if (state == Player.STATE_READY) liveBehindRecoveries = 0;
+            if (state == Player.STATE_READY) {
+              liveBehindRecoveries = 0;
+              recovering = false;
+            }
             if (state == Player.STATE_READY)
               StartupTimings.stage(
                   startupToken, "ready", SystemClock.elapsedRealtime() - startupAt);
@@ -635,6 +698,7 @@ public final class PlaybackService extends MediaSessionService {
               if (currentRequest.optBoolean("preview")) {
                 finishPreview();
               } else if (isLive()) {
+                renewRetryBudgets();
                 if (reconnectCount < 3) reconnect();
                 else {
                   error = "Live stream disconnected; reconnect limit reached";
@@ -643,30 +707,12 @@ public final class PlaybackService extends MediaSessionService {
               } else if (player.getCurrentPosition() > 0
                   && (player.getDuration() <= 0
                       || player.getCurrentPosition() >= player.getDuration() - 2000)) {
-                PlaybackRecovery.clear();
-                if (historyEnabled) {
-                  JSONObject media = currentRequest.optJSONObject("media");
-                  long endedDuration = player.getDuration();
-                  if (media != null)
-                    positions.execute(
-                        () -> {
-                          try {
-                            JSONObject ended =
-                                new JSONObject()
-                                    .put("op", "position")
-                                    .put("url", media.optString("url"))
-                                    .put("milliseconds", 0);
-                            if (endedDuration > 0) ended.put("duration_ms", endedDuration);
-                            rpc(ended);
-                          } catch (Exception ignored) {
-                          }
-                        });
-                }
+                finished(currentRequest.optJSONObject("media"), player.getDuration());
                 // "End of this track" stops here instead of advancing.
                 if (sleep.itemEnded()) {
                   pausedByUser = true;
                   player.pause();
-                } else next();
+                } else advance();
               } else {
                 error = "Stream ended before completion; retry the connection";
                 publish();
@@ -678,6 +724,16 @@ public final class PlaybackService extends MediaSessionService {
 
           @Override
           public void onIsPlayingChanged(boolean playing) {
+            if (playing) {
+              sourcePlayed = true;
+              recovering = false;
+              // Data arrived again: a later outage gets the full time to recover.
+              if (!currentRequest.optBoolean("preview")) advance.played();
+              // A stream refresh or a quality change replaced the playlist: prepare the next
+              // item again, or this item would end in a gap.
+              if (!pendingStart && playbackRecorded && upNext == null && nextChoice == null)
+                refreshPrefetch();
+            }
             if (playing
                 && player.isPlaying()
                 && player.getPlaybackState() == Player.STATE_READY
@@ -695,6 +751,13 @@ public final class PlaybackService extends MediaSessionService {
           public void onPlayWhenReadyChanged(boolean playWhenReady, int reason) {
             scheduleTicker();
             if (playWhenReady) return;
+            // Headphones unplugged, or another app took the sound: nothing may start by itself.
+            if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY
+                || reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS
+                || reason == Player.PLAY_WHEN_READY_CHANGE_REASON_SUPPRESSED_TOO_LONG) {
+              pausedByUser = true;
+              publish();
+            }
             // Store where the pause happened. Posted, so a seek that belongs to the same
             // handoff (preview restore, quality change) is applied first.
             long version = generation;
@@ -982,7 +1045,10 @@ public final class PlaybackService extends MediaSessionService {
       liveBehindRecoveries = 0;
       streamRefreshCount = 0;
       playbackRecorded = false;
-      pausedByUser = false;
+      // A pause, an unplugged headphone or the sleep timer during an automatic lookup counts.
+      pausedByUser =
+          request.optBoolean("automatic") && (pausedByUser || !player.getPlayWhenReady());
+      if (!request.optBoolean("automatic")) advance.played();
     }
     if (!PlaybackPolicy.mayAutoPlay(
         MediaBridge.uiVisible,
@@ -998,32 +1064,11 @@ public final class PlaybackService extends MediaSessionService {
     }
     // A preview must not invalidate the interrupted collection.
     if (!request.optBoolean("preview")) NativeBridge.activateContext(nextContext);
-    generation++;
-    startupAt = SystemClock.elapsedRealtime();
-    firstFrameMs = startMs = 0;
-    if (startupToken != request.optLong("startup_token"))
-      StartupTimings.ended(startupToken, "cancelled", startupAt);
-    currentRequest = request;
-    failedNavigation = null;
-    streamRefreshing = false;
-    startupToken = request.optLong("startup_token");
-    StartupTimings.handoff(startupToken, startupAt);
-    StartupTimings.stage(startupToken, "service_setup", serviceSetupMs);
-    pendingStart = !request.optBoolean("preview");
-    resumePending = request.optBoolean("resume") && !request.has("start_position_ms");
-    navigationPending = false;
-    playbackQuality = request.optString("quality", playbackQuality);
-    error = "";
-    errorTrace = "";
-    streamTitle = "";
-    streamMetadataUpdates = 0;
-    captionText = "";
-    skipUntil = 0;
-    lastSkipped = -1;
-    sponsors = new JSONArray();
+    // setMediaSource below replaces the whole playlist.
+    upNext = null;
+    upNextUrl = "";
+    acceptItem(request);
     JSONObject stream = request.getJSONObject("stream"), media = request.getJSONObject("media");
-    if (stream.optBoolean("live")) media.put("live", true);
-    pendingQueueUrl = request.optBoolean("queued") ? media.optString("url") : "";
     StartupTimings.sourceCache(startupToken, prepared != null);
     if (prepared != null)
       StartupTimings.presentation(startupToken, playbackQuality, sourceTransport(request));
@@ -1087,15 +1132,55 @@ public final class PlaybackService extends MediaSessionService {
             if (!PlaybackLifecycle.fetchesSponsorMarks(
                 request.optBoolean("offline"), request.optBoolean("local"), media.optString("url")))
               return;
-            JSONArray marks = rpcArray(new JSONObject().put("op", "sponsor").put("media", media));
-            handler.post(
-                () -> {
-                  if (version == generation && !"off".equals(sponsorMode)) sponsors = marks;
-                });
+            fetchMarks(media, version);
           } catch (Exception ignored) {
           }
         });
     publish();
+  }
+
+  private void fetchMarks(JSONObject media, long version) throws Exception {
+    JSONArray marks = rpcArray(new JSONObject().put("op", "sponsor").put("media", media));
+    handler.post(
+        () -> {
+          if (version == generation && !"off".equals(sponsorMode)) sponsors = marks;
+        });
+  }
+
+  /** Bookkeeping for an item that becomes the current one, however the player got to it. */
+  private void acceptItem(JSONObject request) throws JSONException {
+    generation++;
+    networkResume.cancel();
+    startupAt = SystemClock.elapsedRealtime();
+    firstFrameMs = startMs = 0;
+    sourcePlayed = false;
+    if (startupToken != request.optLong("startup_token"))
+      StartupTimings.ended(startupToken, "cancelled", startupAt);
+    currentRequest = request;
+    failedNavigation = null;
+    streamRefreshing = false;
+    startupToken = request.optLong("startup_token");
+    StartupTimings.handoff(startupToken, startupAt);
+    StartupTimings.stage(startupToken, "service_setup", serviceSetupMs);
+    pendingStart = !request.optBoolean("preview");
+    resumePending = request.optBoolean("resume") && !request.has("start_position_ms");
+    navigationPending = false;
+    playbackQuality = request.optString("quality", playbackQuality);
+    error = "";
+    errorTrace = "";
+    streamTitle = "";
+    streamMetadataUpdates = 0;
+    captionText = "";
+    skipUntil = 0;
+    lastSkipped = -1;
+    sponsors = new JSONArray();
+    JSONObject stream = request.getJSONObject("stream"), media = request.getJSONObject("media");
+    if (stream.optBoolean("live")) media.put("live", true);
+    pendingQueueUrl = request.optBoolean("queued") ? media.optString("url") : "";
+    nextChoice = null;
+    recovering = false;
+    preloadRetries = 0;
+    cancelRetry();
   }
 
   private static String sourceTransport(JSONObject request) {
@@ -1128,6 +1213,7 @@ public final class PlaybackService extends MediaSessionService {
         && !media.optBoolean("live")
         && !stream.optBoolean("live")
         && !request.optBoolean("preview")) registerRenewal(request);
+    boolean liveSource = media.optBoolean("live") || stream.optBoolean("live");
     long networkToken = token, networkStart = startedAt;
     java.util.concurrent.atomic.AtomicBoolean responseSeen =
         new java.util.concurrent.atomic.AtomicBoolean();
@@ -1179,7 +1265,10 @@ public final class PlaybackService extends MediaSessionService {
                           info) {
                     // A refused CDN URL was already renewed once by RenewingDataSource;
                     // retrying it with backoff only delays the service's full refresh.
+                    // A file that is not there does not appear within seconds either; a live
+                    // playlist can.
                     return rateLimited(info.exception)
+                            || !liveSource && PlaybackPolicy.goneStatus(httpStatus(info.exception))
                             || StreamRenewal.refused(info.exception)
                                 && IndexedRangeDataSource.youtubeCdn(info.loadEventInfo.uri)
                         ? C.TIME_UNSET
@@ -1367,14 +1456,30 @@ public final class PlaybackService extends MediaSessionService {
                   () -> {
                     if (current != this || !contextId.equals(contextId())) return;
                     contextPreparing = false;
-                    if (waitingForContext) {
-                      waitingForContext = false;
-                      navigationPending = false;
-                      queuedNext = 0;
-                      this.error =
-                          "Could not load the next items. Retry Next or choose another track.";
-                      publish();
+                    if (!waitingForContext) return;
+                    if (navigationAutomatic && !pausedByUser) {
+                      switch (advance.failed(error, online(), SystemClock.elapsedRealtime())) {
+                        case RETRY:
+                          retryLater(
+                              () -> {
+                                if (!waitingForContext) return;
+                                waitingForContext = navigationPending = false;
+                                navigate(false, true);
+                              });
+                          return;
+                        case WAIT_FOR_NETWORK:
+                          waitForNetwork();
+                          return;
+                        default:
+                          break;
+                      }
                     }
+                    waitingForContext = false;
+                    navigationPending = false;
+                    queuedNext = 0;
+                    this.error =
+                        "Could not load the next items. Retry Next or choose another track.";
+                    publish();
                   });
           } finally {
             contextJobs.remove(requestId);
@@ -1396,9 +1501,10 @@ public final class PlaybackService extends MediaSessionService {
             && !isLive()
             && player.getPlaybackState() == Player.STATE_ENDED
             && !pausedByUser)) {
+      boolean automatic = !waitingForContext || navigationAutomatic;
       waitingForContext = false;
       navigationPending = false;
-      navigate(false);
+      navigate(false, automatic);
     }
   }
 
@@ -1406,29 +1512,323 @@ public final class PlaybackService extends MediaSessionService {
     if (currentRequest.optJSONObject("media") == null
         || currentRequest.optBoolean("preview")
         || isLive()) {
+      dropNext();
       PlaybackCache.cancel();
       return;
     }
     String id = contextId(), quality = playbackQuality;
     boolean shuffle = player.getShuffleModeEnabled();
-    long version = generation;
+    long version = generation, turn = ++prefetchTurn;
     afterPlaybackStored(
         () -> {
           try {
-            JSONObject candidate = candidate(false, shuffle, id);
+            JSONObject choice = candidate(false, shuffle, id).put("context_id", id);
+            JSONObject media = choice.optJSONObject("media");
+            JSONObject saved = media == null ? null
+                : savedRequest(media, PlaybackPolicy.audioOnly(media.optString("kind")), quality);
             handler.post(
                 () -> {
-                  if (current != this || version != generation) return;
-                  JSONObject media = candidate.optJSONObject("media");
-                  if (media == null) PlaybackCache.cancel();
-                  else
-                    PlaybackCache.prefetch(
-                        media, PlaybackPolicy.audioOnly(media.optString("kind")), quality);
+                  if (current == this && version == generation && turn == prefetchTurn)
+                    prepareNext(choice, saved, quality);
                 });
           } catch (Exception ignored) {
             /* warming is optional */
           }
         });
+  }
+
+  /** Main thread: warm [choice] and line it up behind the current item when that is possible. */
+  private void prepareNext(JSONObject choice, JSONObject saved, String quality) {
+    JSONObject media = choice.optJSONObject("media");
+    if (media == null) {
+      nextChoice = null;
+      dropNext();
+      PlaybackCache.cancel();
+      // The last known item is playing. Find what follows now, not after it has gone silent: the
+      // rest of the playlist if that failed to load, otherwise related music.
+      if (playbackRecorded && !contextPreparing && !waitingForContext && !navigationPending) {
+        JSONObject unfinished = contextReady ? null : currentRequest.optJSONObject("context");
+        if (unfinished != null) prepareContext(unfinished);
+        else prepareRelated();
+      }
+      return;
+    }
+    String url = media.optString("url");
+    if (upNext != null && !url.equals(upNextUrl)) dropNext();
+    nextChoice = choice;
+    if (upNext != null) {
+      // The same song can now come from another place, such as the playlist instead of the queue.
+      try {
+        queueFacts(upNext, choice);
+      } catch (JSONException impossible) {
+        dropNext();
+      }
+      return;
+    }
+    if (saved != null) {
+      PlaybackCache.cancel();
+      appendSaved(saved, quality);
+      return;
+    }
+    if (preparedSource != null
+        && preparedSource.ready
+        && preparedSource.expires < SystemClock.elapsedRealtime()) PlaybackCache.cancel();
+    if (!appendPrepared())
+      PlaybackCache.prefetch(media, PlaybackPolicy.audioOnly(media.optString("kind")), quality);
+  }
+
+  /** The downloaded copy that plays instead of the stream, or null. Worker thread. */
+  private static JSONObject savedRequest(JSONObject media, boolean audio, String quality)
+      throws Exception {
+    String savedId = media.optString("offline_id");
+    if (!savedId.isEmpty() && !savedId.equals("null")) return OfflineStore.offlineRequest(savedId);
+    return MobileSettings.enabled("prefer_offline") ? OfflineStore.find(media, audio, quality) : null;
+  }
+
+  /**
+   * Whether the next item may follow the current one inside the player. Only songs: a video needs
+   * its saved position and other audio attributes, and the current item must have been recorded,
+   * because its queue entry is committed then.
+   */
+  private boolean mayAppend(JSONObject next) {
+    return upNext == null
+        && nextChoice != null
+        && nextChoice.optJSONObject("media") != null
+        && next.optJSONObject("media") != null
+        // A saved copy was looked up for this very choice and may name its file instead.
+        && (next.optBoolean("offline")
+            || next.optBoolean("local")
+            || nextChoice.optJSONObject("media").optString("url")
+                .equals(next.optJSONObject("media").optString("url")))
+        && next.optBoolean("audio")
+        && currentRequest.optBoolean("audio")
+        && !currentRequest.optBoolean("preview")
+        && !next.optJSONObject("media").optBoolean("live")
+        && !isLive()
+        && playbackRecorded
+        && !pendingStart
+        && !navigationPending
+        && !streamRefreshing
+        && !sleep.pausesAtEndOfTrack()
+        && player.getPlayerError() == null
+        && player.getMediaItemCount() == 1
+        && player.getPlaybackState() != Player.STATE_ENDED;
+  }
+
+  /** Puts the prepared source behind the current item. False when it is not ready or not next. */
+  private boolean appendPrepared() {
+    PreparedSource candidate = preparedSource;
+    if (candidate == null || !candidate.ready || !mayAppend(candidate.request)) return false;
+    JSONObject request = candidate.request;
+    PreparedSource taken = takePreparedSource(request);
+    return taken != null && append(request, taken.source, taken.captions);
+  }
+
+  private void appendSaved(JSONObject request, String quality) {
+    try {
+      request.put("audio", request.optBoolean("audio", true)).put("quality", quality);
+      if (!mayAppend(request)) return;
+      Map<String, String> captions = new HashMap<>();
+      append(request, buildMediaSource(request, 0, 0, captions, null), captions);
+    } catch (JSONException unusable) {
+      // The ordinary path looks the file up again when the current item ends.
+    }
+  }
+
+  private boolean append(JSONObject request, MediaSource source, Map<String, String> captions) {
+    try {
+      upNext =
+          queueFacts(new JSONObject(request.toString()), nextChoice)
+              // Kept until the whole playlist has loaded, so a failed load can be repeated.
+              .put("context", contextReady ? null : currentRequest.opt("context"))
+              .put("automatic", true);
+      upNext.remove("next_item");
+      upNextCaptions = captions;
+      upNextUrl = nextChoice.getJSONObject("media").optString("url");
+      player.addMediaSource(source);
+      return true;
+    } catch (JSONException impossible) {
+      upNext = null;
+      return false;
+    }
+  }
+
+  /** Where the queue has this item from; decides what is committed when it plays. */
+  private static JSONObject queueFacts(JSONObject request, JSONObject choice) throws JSONException {
+    return request
+        .put("queued", choice.optBoolean("queued"))
+        .put("history_index", choice.optInt("history_index", -1))
+        .put("context_id", choice.optString("context_id"))
+        .put("context_entry", choice.optBoolean("context_entry"));
+  }
+
+  /** The queue changed its mind: the current item is the only one again. */
+  private void dropNext() {
+    if (upNext == null) return;
+    upNext = null;
+    upNextUrl = "";
+    if (player.getMediaItemCount() > 1) player.removeMediaItems(1, player.getMediaItemCount());
+    PlaybackCache.cancel();
+  }
+
+  /** The player moved on to the appended item, by itself or for Next. */
+  private void adoptNext(boolean automatic) {
+    JSONObject previous = currentRequest, request = upNext;
+    upNext = null;
+    upNextUrl = "";
+    long now = SystemClock.elapsedRealtime();
+    try {
+      if (automatic) {
+        finished(previous.optJSONObject("media"), transitionedAtMs);
+        // Next was pressed as the song ended by itself: that is what it asked for.
+        queuedNext = 0;
+        long timing = StartupTimings.begin(now, false);
+        StartupTimings.playerCache(timing, true);
+        StartupTimings.byteCache(timing, true);
+        request.put("startup_token", timing);
+      }
+      transitionedAtMs = -1;
+      long timing = request.optLong("startup_token");
+      StartupTimings.resolved(timing, now, true);
+      StartupTimings.route(timing, request.optBoolean("offline") ? "offline"
+          : request.getJSONObject("stream").optString("resolution_route", "direct-media"));
+      reconnectCount = liveBehindRecoveries = streamRefreshCount = 0;
+      playbackRecorded = false;
+      acceptItem(request);
+      StartupTimings.sourceCache(timing, true);
+      StartupTimings.presentation(timing, playbackQuality, sourceTransport(request));
+      captionKinds.clear();
+      captionKinds.putAll(upNextCaptions);
+      player.removeMediaItem(0);
+      JSONObject media = request.getJSONObject("media");
+      long version = generation;
+      if (PlaybackLifecycle.fetchesSponsorMarks(
+          request.optBoolean("offline"), request.optBoolean("local"), media.optString("url")))
+        worker.execute(
+            () -> {
+              try {
+                fetchMarks(media, version);
+              } catch (Exception ignored) {
+              }
+            });
+      gaplessTransitions++;
+      restartTicker();
+      if (player.isPlaying()) {
+        sourcePlayed = true;
+        recordStarted();
+        // The output never stopped, so no new "position advancing" event follows.
+        if (automatic) StartupTimings.audioOutput(timing, now);
+      }
+      publish();
+    } catch (JSONException invalid) {
+      navigate(false, true);
+    }
+  }
+
+  /** Songs that followed the previous one inside the player. */
+  long gaplessTransitions;
+
+  /** Next while the following song is already lined up: the player has it, no lookup needed. */
+  private boolean skipToAppended() {
+    if (upNext == null
+        || failedNavigation != null
+        || waitingForContext
+        || player.getPlayerError() != null
+        || player.getMediaItemCount() < 2) return false;
+    long timing = StartupTimings.begin(SystemClock.elapsedRealtime(), false);
+    StartupTimings.playerCache(timing, true);
+    StartupTimings.byteCache(timing, true);
+    try {
+      // Asked for: if it fails, its error is shown and its queue entry stays.
+      upNext.put("startup_token", timing).put("automatic", false);
+    } catch (JSONException impossible) {
+      return false;
+    }
+    advance.played();
+    savePosition();
+    pausedByUser =
+        !PlaybackPolicy.mayAutoPlay(
+            MediaBridge.uiVisible, MobileSettings.enabled("background_playback"), false);
+    player.seekTo(1, 0);
+    if (pausedByUser) player.pause();
+    else player.play();
+    return true;
+  }
+
+  /** The item played to its end: it starts from the beginning next time. */
+  private void finished(JSONObject media, long duration) {
+    PlaybackRecovery.clear();
+    if (!historyEnabled || media == null) return;
+    positions.execute(
+        () -> {
+          try {
+            JSONObject ended =
+                new JSONObject()
+                    .put("op", "position")
+                    .put("url", media.optString("url"))
+                    .put("milliseconds", 0);
+            if (duration > 0) ended.put("duration_ms", duration);
+            rpc(ended);
+          } catch (Exception ignored) {
+          }
+        });
+  }
+
+  private boolean nearEnd() {
+    long duration = player.getDuration();
+    return duration > 0 && player.getCurrentPosition() >= duration - 3000;
+  }
+
+  /** The next item could not be prepared ahead. Try again while the current one still plays. */
+  void preloadFailed(String url) {
+    JSONObject media = nextChoice == null ? null : nextChoice.optJSONObject("media");
+    if (upNext != null || media == null || !url.equals(media.optString("url")) || preloadRetries >= 4)
+      return;
+    long version = generation, delay = 5_000L << preloadRetries++;
+    handler.postDelayed(
+        () -> {
+          if (current == this && version == generation && upNext == null) refreshPrefetch();
+        },
+        delay);
+  }
+
+  /**
+   * The provider says the next item does not exist (any more). It would be skipped when its turn
+   * comes; leaving it out now gives the one after it time to prepare, so nothing is heard of it.
+   */
+  void nextUnavailable(String url) {
+    JSONObject choice = nextChoice;
+    if (upNext != null
+        || choice == null
+        || !choice.optBoolean("queued")
+        || !url.equals(choice.optJSONObject("media").optString("url"))
+        || !advance.skip()) return;
+    long version = generation;
+    afterPlaybackStored(
+        () -> {
+          try {
+            rpc(
+                new JSONObject()
+                    .put("op", "queue_commit")
+                    .put("url", url)
+                    .put("context_id", choice.optString("context_id"))
+                    .put("context_entry", choice.optBoolean("context_entry")));
+          } catch (Exception kept) {
+            return;
+          }
+          handler.post(
+              () -> {
+                if (current != this || version != generation) return;
+                MediaBridge.event("up_next_changed", "");
+                refreshPrefetch();
+              });
+        });
+  }
+
+  static boolean online() {
+    android.net.ConnectivityManager connectivity =
+        MediaBridge.context.getSystemService(android.net.ConnectivityManager.class);
+    return connectivity == null || connectivity.getActiveNetwork() != null;
   }
 
   JSONObject candidate(boolean previous, boolean shuffle, String id) throws Exception {
@@ -1443,7 +1843,7 @@ public final class PlaybackService extends MediaSessionService {
                 new JSONObject()
                     .put("op", "queue_peek")
                     .put("shuffle", shuffle)
-                    .put("preferred_url", PlaybackCache.upcomingUrl));
+                    .put("preferred_url", upNextUrl.isEmpty() ? PlaybackCache.upcomingUrl : upNextUrl));
     boolean queued = media.length() > 0;
     int historyIndex = -1;
     if (media.length() == 0) {
@@ -1463,7 +1863,7 @@ public final class PlaybackService extends MediaSessionService {
                     .put("op", "queue_peek")
                     .put("shuffle", shuffle)
                     .put("context_id", id)
-                    .put("preferred_url", PlaybackCache.upcomingUrl));
+                    .put("preferred_url", upNextUrl.isEmpty() ? PlaybackCache.upcomingUrl : upNextUrl));
         queued = media.length() > 0;
       }
     }
@@ -1559,7 +1959,7 @@ public final class PlaybackService extends MediaSessionService {
   static JSONObject rpc(JSONObject data) throws Exception {
     EngineStartup.current.await();
     JSONObject response = new JSONObject(NativeBridge.request(data.toString()));
-    if (!response.optBoolean("ok")) throw new Exception(response.optString("error"));
+    if (!response.optBoolean("ok")) throw new EngineError(response);
     return response.optJSONObject("data") == null
         ? new JSONObject()
         : response.getJSONObject("data");
@@ -1568,16 +1968,32 @@ public final class PlaybackService extends MediaSessionService {
   static JSONArray rpcArray(JSONObject data) throws Exception {
     EngineStartup.current.await();
     JSONObject response = new JSONObject(NativeBridge.request(data.toString()));
-    if (!response.optBoolean("ok")) throw new Exception(response.optString("error"));
+    if (!response.optBoolean("ok")) throw new EngineError(response);
     return response.getJSONArray("data");
   }
 
   void command(JSONObject command) throws JSONException {
     switch (command.optString("op")) {
       case "pause":
-        if (streamRefreshing) break;
+        if (streamRefreshing) {
+          // The fresh stream starts, or stays quiet, as chosen here.
+          pausedByUser = !pausedByUser;
+          if (pausedByUser) player.pause();
+          else player.play();
+          break;
+        }
+        if (recovering) {
+          // Shown as playing: this tap means pause. The next one tries again.
+          recovering = false;
+          cancelRetry();
+          generation++;
+          pausedByUser = true;
+          player.pause();
+          break;
+        }
         if (player.getPlayerError() != null) {
           pausedByUser = false;
+          advance.played();
           if (youtubeStream()) refreshStream();
           else {
             error = "";
@@ -1686,6 +2102,7 @@ public final class PlaybackService extends MediaSessionService {
         break;
       case "shuffle":
         player.setShuffleModeEnabled(!player.getShuffleModeEnabled());
+        dropNext();
         PlaybackCache.cancel();
         refreshPrefetch();
         break;
@@ -1698,6 +2115,7 @@ public final class PlaybackService extends MediaSessionService {
         break;
       case "sleep_cancel":
         sleep.cancel();
+        refreshPrefetch();
         break;
       case "sponsor_replay":
         if (lastSkipped >= 0) {
@@ -1765,7 +2183,10 @@ public final class PlaybackService extends MediaSessionService {
         player.setPreferredAudioDevice(preferredOutput);
         break;
       case "sleep":
-        if (command.optBoolean("end_of_track")) sleep.endOfTrack();
+        if (command.optBoolean("end_of_track")) {
+          sleep.endOfTrack();
+          dropNext();
+        }
         else sleep.countdown(SystemClock.elapsedRealtime(), command.optLong("seconds", 1800));
         break;
     }
@@ -1965,6 +2386,7 @@ public final class PlaybackService extends MediaSessionService {
   }
 
   void refreshStream() {
+    recovering = false;
     streamRefreshCount++;
     long version = ++generation, position = player.getCurrentPosition();
     JSONObject original = currentRequest;
@@ -1997,33 +2419,59 @@ public final class PlaybackService extends MediaSessionService {
                     pendingStart = recordOnStart;
                     if (position > 0) player.seekTo(position);
                   } catch (Exception invalid) {
-                    streamRefreshFailed();
+                    streamRefreshFailed(invalid);
                   }
                 });
           } catch (Exception unavailable) {
             handler.post(
                 () -> {
                   if (current == this && version == generation && currentRequest == original)
-                    streamRefreshFailed();
+                    streamRefreshFailed(unavailable);
                 });
           }
         });
   }
 
-  void streamRefreshFailed() {
+  void streamRefreshFailed(Exception reason) {
     streamRefreshing = false;
+    if (!pausedByUser && AdvancePolicy.network(reason) && online()
+        && advance.retry(SystemClock.elapsedRealtime())) {
+      recovering = true;
+      retryLater(
+          () -> {
+            if (recovering && !pausedByUser) refreshStream();
+          });
+      return;
+    }
+    recovering = false;
+    boolean limited = PreparationPolicy.rateLimited(String.valueOf(reason.getMessage()));
+    if (!limited && !AdvancePolicy.network(reason) && skipBrokenItem()) return;
     pendingStart = navigationPending = waitingForContext = false;
     queuedNext = 0;
     StartupTimings.ended(startupToken, "failed", SystemClock.elapsedRealtime());
-    error = "Could not refresh playback. Tap Play to retry or Next to skip.";
+    error =
+        limited
+            ? "Service rate limit; wait before retrying"
+            : "Could not refresh playback. Tap Play to retry or Next to skip.";
     publish();
+    if (!limited) awaitNetwork();
+  }
+
+  /** Failures after a long healthy run start counting again (see PlaybackPolicy). */
+  private void renewRetryBudgets() {
+    if (!PlaybackPolicy.healthyRun(sourcePlayed ? startupAt : 0, SystemClock.elapsedRealtime()))
+      return;
+    reconnectCount = 0;
+    streamRefreshCount = 0;
   }
 
   void reconnect() {
     int attempt = ++reconnectCount;
     long version = ++generation;
+    recovering = true;
     error = "Live stream disconnected; reconnecting (" + attempt + "/3)";
     publish();
+    wake.renew();
     handler.postDelayed(
         () -> {
           if (version != generation || current != this) return;
@@ -2051,6 +2499,7 @@ public final class PlaybackService extends MediaSessionService {
                           try {
                             play(request);
                           } catch (Exception e) {
+                            recovering = false;
                             error = "Reconnect could not start";
                             publish();
                           }
@@ -2060,12 +2509,15 @@ public final class PlaybackService extends MediaSessionService {
                       () -> {
                         if (version == generation && current == this) {
                           if (PreparationPolicy.rateLimited(String.valueOf(e.getMessage()))) {
+                            recovering = false;
                             error = "Service rate limit; wait before reconnecting";
                             publish();
                           } else if (reconnectCount < 3) reconnect();
                           else {
+                            recovering = false;
                             error = "Live stream reconnect limit reached";
                             publish();
+                            awaitNetwork();
                           }
                         }
                       });
@@ -2075,12 +2527,116 @@ public final class PlaybackService extends MediaSessionService {
         (1L << attempt) * 1000);
   }
 
+  /** The engine could not reach the service either: continue when a network arrives. */
+  private void awaitNetwork() {
+    // True: the network came back a moment ago, so this failure is about the old one.
+    if (networkResume.failed(
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+        !pausedByUser,
+        SystemClock.elapsedRealtime())) handler.post(this::continueAfterNetworkLoss);
+  }
+
+  private static final String NO_CONNECTION = "No connection. Playback continues when it returns.";
+
+  private boolean waitsForNetwork(PlaybackException failure) {
+    return !pausedByUser && NetworkResume.networkFailure(failure.errorCode) && !online();
+  }
+
+  private void waitForNetwork() {
+    failedNavigation = null;
+    waitingForContext = navigationPending = false;
+    queuedNext = 0;
+    error = NO_CONNECTION;
+    publish();
+    awaitNetwork();
+  }
+
+  /** A default network is up (main thread). */
+  static void networkAvailable() {
+    PlaybackService service = current;
+    if (service != null && service.networkResume.online(SystemClock.elapsedRealtime()))
+      service.continueAfterNetworkLoss();
+  }
+
+  /** What tapping Play does after an error, unless something else happened meanwhile. */
+  private void continueAfterNetworkLoss() {
+    if (current != this
+        || pausedByUser
+        || navigationPending
+        || streamRefreshing
+        || player.getMediaItemCount() == 0
+        || !PlaybackPolicy.mayAutoPlay(
+            MediaBridge.uiVisible,
+            MobileSettings.enabled("background_playback"),
+            currentRequest.optBoolean("preview"))) return;
+    // A returning network is a new start, whenever the first failure was.
+    advance.played();
+    if (player.getPlaybackState() == Player.STATE_ENDED) {
+      if (isLive()) {
+        reconnectCount = 0;
+        reconnect();
+      } else advance(); // The network was missing when the next item was looked up.
+      return;
+    }
+    if (player.getPlaybackState() != Player.STATE_IDLE) return;
+    error = "";
+    reconnectCount = 0;
+    if (isLive()) player.seekToDefaultPosition();
+    player.prepare();
+    publish();
+  }
+
   void next() {
+    if (navigationPending && waitingRetry != null) {
+      // Nothing is loading, a failed song only waits for another try: leave it now.
+      failedNavigation = retriedItem;
+      waitingForContext = navigationPending = false;
+      navigate(false);
+      return;
+    }
     if (navigationPending) {
       queuedNext = Math.min(queuedNext + 1, 20);
       return;
     }
-    navigate(false);
+    if (upNext != null && failedNavigation == null) skipIfStillNext();
+    else navigate(false);
+  }
+
+  /**
+   * The lined-up song is used only while the queue still names it: something may have been queued a
+   * moment ago. That is a local lookup, unlike resolving a song.
+   */
+  private void skipIfStillNext() {
+    boolean shuffle = player.getShuffleModeEnabled();
+    String id = contextId();
+    long version = generation;
+    navigationPending = true;
+    afterPlaybackStored(
+        () -> {
+          JSONObject media = null;
+          try {
+            media = candidate(false, shuffle, id).optJSONObject("media");
+          } catch (Exception unknown) {
+            // The ordinary path asks again and reports what is wrong.
+          }
+          String url = media == null ? "" : media.optString("url");
+          handler.post(
+              () -> {
+                // The song may have ended meanwhile, which already moved playback on.
+                if (current != this || version != generation) return;
+                navigationPending = false;
+                boolean skipped = !url.isEmpty() && url.equals(upNextUrl) && skipToAppended();
+                if (skipped && queuedNext == 0) return;
+                if (skipped) queuedNext--;
+                navigate(false);
+              });
+        });
+  }
+
+  /** Playback moves on by itself; see {@link AdvancePolicy} for what happens when that fails. */
+  private void advance() {
+    if (navigationPending) return;
+    navigate(false, true);
   }
 
   void previous() {
@@ -2102,19 +2658,29 @@ public final class PlaybackService extends MediaSessionService {
   }
 
   void navigate(boolean previous) {
+    navigate(previous, false);
+  }
+
+  private void navigate(boolean previous, boolean automatic) {
     long timing =
         StartupTimings.begin(SystemClock.elapsedRealtime(), !currentRequest.optBoolean("audio"));
     StartupTimings.playerCache(timing, warmReady());
     boolean shuffle = player.getShuffleModeEnabled();
     String contextId = contextId(), quality = playbackQuality;
+    Object context = contextReady ? null : currentRequest.opt("context");
     JSONObject interrupted = failedNavigation == null ? currentRequest : failedNavigation;
     failedNavigation = null;
     boolean skipUnstarted = !previous && interrupted.optBoolean("queued");
     boolean wasPending = pendingStart;
+    // The player must not move on to the lined-up song while another one is being looked up.
+    dropNext();
+    cancelRetry();
     pendingStart = false;
     streamRefreshing = false;
     long version = ++generation;
     navigationPending = true;
+    navigationAutomatic = automatic;
+    recovering = false;
     error = "";
     errorTrace = "";
     publish();
@@ -2167,6 +2733,7 @@ public final class PlaybackService extends MediaSessionService {
                       error = "No next track available. Tap Play to retry.";
                     if (previous && !isLive()) player.seekTo(0);
                     publish();
+                    refreshPrefetch();
                   });
               return;
             }
@@ -2178,13 +2745,7 @@ public final class PlaybackService extends MediaSessionService {
             StartupTimings.stage(
                 timing, "selection", StartupTimings.elapsed(timing, SystemClock.elapsedRealtime()));
             long offlineAt = SystemClock.elapsedRealtime();
-            String savedId = media.optString("offline_id");
-            JSONObject request =
-                !savedId.isEmpty() && !savedId.equals("null")
-                    ? OfflineStore.offlineRequest(savedId)
-                    : MobileSettings.enabled("prefer_offline")
-                        ? OfflineStore.find(media, audio, quality)
-                        : null;
+            JSONObject request = savedRequest(media, audio, quality);
             StartupTimings.stage(timing, "offline", SystemClock.elapsedRealtime() - offlineAt);
             if (request == null) {
               JSONObject stream =
@@ -2222,7 +2783,9 @@ public final class PlaybackService extends MediaSessionService {
                 .put("queued", queued)
                 .put("history_index", historyIndex)
                 .put("context_id", contextId)
-                .put("context_entry", media.optBoolean("context_entry"));
+                .put("context_entry", media.optBoolean("context_entry"))
+                .put("context", context)
+                .put("automatic", automatic);
             JSONObject ready = request;
             handler.post(
                 () -> {
@@ -2236,7 +2799,7 @@ public final class PlaybackService extends MediaSessionService {
                       navigate(false);
                     }
                   } catch (Exception error) {
-                    navigationFailed(ready);
+                    navigationFailed(ready, error, automatic);
                   }
                 });
           } catch (Exception error) {
@@ -2244,24 +2807,119 @@ public final class PlaybackService extends MediaSessionService {
             handler.post(
                 () -> {
                   if (version == generation && current == this) {
-                    navigationFailed(failed);
+                    navigationFailed(failed, error, automatic);
                   }
                 });
           }
         });
   }
 
-  private void navigationFailed(JSONObject failed) {
+  private void navigationFailed(JSONObject failed, Exception reason, boolean automatic) {
     failedNavigation = failed;
-    navigationPending = false;
     if (failed != null && queuedNext > 0) {
+      navigationPending = false;
       queuedNext--;
       navigate(false);
       return;
     }
     queuedNext = 0;
+    if (automatic && !pausedByUser) {
+      switch (advance.failed(reason, online(), SystemClock.elapsedRealtime())) {
+        case RETRY:
+          // Still moving on: the same item is looked up again.
+          failedNavigation = null;
+          retryLater(
+              () -> {
+                navigationPending = false;
+                navigate(false, true);
+              });
+          retriedItem = failed;
+          return;
+        case SKIP:
+          if (failed != null) {
+            navigationPending = false;
+            navigate(false, true);
+            return;
+          }
+          break;
+        case WAIT_FOR_NETWORK:
+          waitForNetwork();
+          return;
+        default:
+          break;
+      }
+    }
+    navigationPending = false;
     error = "Could not play the next item. Tap Next to skip or choose another item.";
     publish();
+    // The current song may still be playing, and what follows it was dropped above.
+    if (player.isPlaying()) refreshPrefetch();
+  }
+
+  /**
+   * A stream failed while it played. The player already retried the request a few times, so it is
+   * prepared again after a pause, at the same position, for as long as playback is wanted.
+   */
+  private boolean recoverItem(PlaybackException failure) {
+    if (pausedByUser || currentRequest.optBoolean("preview") || isLive() || rateLimited(failure))
+      return false;
+    if (NetworkResume.networkFailure(failure.errorCode)) return online() && prepareLater();
+    // A damaged response or a decoder that gave up: a fresh stream usually plays.
+    if (youtubeStream() && streamRefreshCount == 0) {
+      refreshStream();
+      return true;
+    }
+    return false;
+  }
+
+  private boolean prepareLater() {
+    if (!advance.retry(SystemClock.elapsedRealtime())) return false;
+    recovering = true;
+    error = "";
+    retryLater(
+        () -> {
+          if (!recovering) return;
+          if (pausedByUser || player.getPlaybackState() != Player.STATE_IDLE) {
+            recovering = false;
+            publish();
+          } else player.prepare();
+        });
+    return true;
+  }
+
+  /** Tries again after the policy's delay, unless playback goes somewhere else first. */
+  private void retryLater(Runnable action) {
+    cancelRetry();
+    long version = generation;
+    waitingRetry =
+        () -> {
+          waitingRetry = null;
+          if (current == this && version == generation) action.run();
+        };
+    handler.postDelayed(waitingRetry, advance.delayMs());
+    publish();
+    // The phone must not fall asleep before the next try, however many there were.
+    wake.renew();
+  }
+
+  private void cancelRetry() {
+    if (waitingRetry != null) handler.removeCallbacks(waitingRetry);
+    waitingRetry = null;
+    retriedItem = null;
+  }
+
+  /** Playback reached this item by itself, or it broke midway: go on to the next one. */
+  private boolean skipBrokenItem() {
+    if (pausedByUser
+        || currentRequest.optBoolean("preview")
+        || isLive()
+        || !online()
+        || !(playbackRecorded || currentRequest.optBoolean("automatic"))
+        || nextChoice == null && upNext == null && !currentRequest.optBoolean("automatic")
+        || !advance.skip()) return false;
+    dropNext();
+    navigate(false, true);
+    return true;
   }
 
   boolean prepareRelated() {
@@ -2350,6 +3008,11 @@ public final class PlaybackService extends MediaSessionService {
     streamTitle = "";
     streamMetadataUpdates = 0;
     StartupTimings.ended(startupToken, "cancelled", SystemClock.elapsedRealtime());
+    recovering = false;
+    cancelRetry();
+    upNext = nextChoice = null;
+    upNextUrl = "";
+    advance.played();
     player.stop();
     player.clearMediaItems();
     currentRequest = new JSONObject();
@@ -2457,7 +3120,15 @@ public final class PlaybackService extends MediaSessionService {
         }
       };
 
+  /** The next item is being looked up, or a failed one recovers, and playback is wanted. */
+  private boolean working() {
+    return !pausedByUser
+        && !currentRequest.optBoolean("preview")
+        && (navigationPending || waitingForContext || streamRefreshing || recovering);
+  }
+
   void publish() {
+    wake.update(working());
     try {
       JSONObject media = currentRequest.optJSONObject("media");
       JSONObject status =
@@ -2491,12 +3162,17 @@ public final class PlaybackService extends MediaSessionService {
               .put("sleep_end_of_track", sleep.pausesAtEndOfTrack())
               .put("output", AudioOutputs.describe(audio, preferredOutput))
               .put("navigation_pending", navigationPending || queuedNext > 0)
-              .put("next_preloaded", PlaybackCache.isReady())
+              .put("next_preloaded", upNext != null || PlaybackCache.isReady())
+              .put("next_lined_up", upNext != null)
+              .put("gapless_transitions", gaplessTransitions)
               .put("start_ms", startMs)
               .put("first_frame_ms", firstFrameMs)
               .put("tap_to_output_ms", StartupTimings.total(startupToken))
               .put(
-                  "buffering", streamRefreshing || player.getPlaybackState() == Player.STATE_BUFFERING)
+                  "buffering",
+                  streamRefreshing
+                      || recovering
+                      || player.getPlaybackState() == Player.STATE_BUFFERING)
               .put("buffered_ms", player.getTotalBufferedDuration())
               .put("position", publishedPositionMs() / 1000.0)
               .put("duration", Math.max(0, player.getDuration()) / 1000.0)
@@ -2591,6 +3267,7 @@ public final class PlaybackService extends MediaSessionService {
     current = null;
     if (audio != null && outputCallback != null) audio.unregisterAudioDeviceCallback(outputCallback);
     handler.removeCallbacksAndMessages(null);
+    wake.update(false);
     worker.shutdownNow();
     session.release();
     artwork.release();

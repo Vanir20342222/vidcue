@@ -138,6 +138,14 @@ final class PlaybackCache {
   }
 
   static boolean allowed(JSONObject media) {
+    return allowed(media, false);
+  }
+
+  /**
+   * Whether [media] may be prepared ahead. The mobile-data setting is about guesses and videos: a
+   * song that plays next is downloaded anyway a moment later, so it is always prepared.
+   */
+  static boolean allowed(JSONObject media, boolean next) {
     if (!MobileSettings.enabled("preload_next")
         || media.optBoolean("live")
         || "station".equals(media.optString("kind"))
@@ -149,12 +157,16 @@ final class PlaybackCache {
       return false;
     ConnectivityManager cm =
         (ConnectivityManager) MediaBridge.context.getSystemService(Context.CONNECTIVITY_SERVICE);
-    return cm != null && (MobileSettings.enabled("preload_mobile") || !cm.isActiveNetworkMetered());
+    return cm != null
+        && (next && "song".equals(media.optString("kind"))
+            || MobileSettings.enabled("preload_mobile")
+            || !cm.isActiveNetworkMetered());
   }
 
+  /** Prepares the item that plays next. */
   static synchronized void prefetch(JSONObject media, boolean audio, String quality) {
     prefetchInternal(
-        media, audio, quality, null, NativeBridge.accountIntent(), NetworkSettings.revision.get());
+        media, audio, quality, null, NativeBridge.accountIntent(), NetworkSettings.revision.get(), true);
   }
 
   static synchronized void prefetchResolved(
@@ -168,7 +180,7 @@ final class PlaybackCache {
       return;
     try {
       prefetchInternal(
-          media, audio, quality, new JSONObject(resolved.toString()), account, network);
+          media, audio, quality, new JSONObject(resolved.toString()), account, network, false);
     } catch (JSONException invalid) {
       // No mutable descriptor or stale account work crosses into a preload.
     }
@@ -180,12 +192,13 @@ final class PlaybackCache {
       String quality,
       JSONObject resolved,
       long account,
-      long network) {
+      long network,
+      boolean next) {
     // Keep the producer's epochs: a settings change during descriptor copying
     // must never relabel an old descriptor with the new account or route.
     if (account != NativeBridge.accountIntent() || network != NetworkSettings.revision.get())
       return;
-    if (!allowed(media)) {
+    if (!allowed(media, next)) {
       if (BuildConfig.DEBUG) android.util.Log.d("PlaybackCache", "Preload not allowed by settings/network");
       cancel();
       return;
@@ -209,6 +222,7 @@ final class PlaybackCache {
       current =
           preloader.submit(
               () -> {
+                boolean gone = false;
                 try {
                   // The current decoder's initial buffer takes priority over speculation.
                   if (!waitForBuffer(token) || bytesPaused) {
@@ -248,7 +262,7 @@ final class PlaybackCache {
                     JSONObject request = new JSONObject()
                         .put("media", new JSONObject(media.toString()))
                         .put("stream", new JSONObject(stream.toString()))
-                        .put("audio", audio).put("quality", quality);
+                        .put("audio", audio).put("quality", quality).put("next_item", next);
                     PlaybackService.mergeMetadata(request.getJSONObject("media"), stream);
                     MediaBridge.main.post(() -> {
                       PlaybackService service = PlaybackService.current;
@@ -260,12 +274,22 @@ final class PlaybackCache {
                   }
                 } catch (Exception ignored) {
                   /* speculative failure never interrupts current playback */
+                  gone = ignored instanceof EngineError
+                      && "unavailable".equals(((EngineError) ignored).code);
                   if (BuildConfig.DEBUG)
                     android.util.Log.d("PlaybackCache", "Preload failed: " + ignored.getClass().getSimpleName());
                 } finally {
                   calls.close();
                   networkCalls.remove(token, calls);
                   if (activeRequest == requestId) activeRequest = 0;
+                  boolean unavailable = gone;
+                  if (next && token == intent.get() && !ready)
+                    MediaBridge.main.post(() -> {
+                      PlaybackService service = PlaybackService.current;
+                      if (service == null || token != intent.get()) return;
+                      if (unavailable) service.nextUnavailable(url);
+                      else service.preloadFailed(url);
+                    });
                 }
               });
     } catch (RejectedExecutionException busy) {

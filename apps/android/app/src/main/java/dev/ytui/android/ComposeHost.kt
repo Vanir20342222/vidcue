@@ -3570,7 +3570,7 @@ private fun SettingsPanel(
                 SettingToggle(
                     "Preload on mobile data",
                     mobile.optBoolean("preload_mobile", MobileSettings.BOOLEANS["preload_mobile"] == true),
-                    "Prepare the next items on cellular too; uses more data",
+                    "Also prepare videos and visible songs on cellular. The next song always is.",
                 ) {
                     vm.updateMobile("preload_mobile", it)
                 }
