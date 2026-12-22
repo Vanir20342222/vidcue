@@ -217,6 +217,10 @@ enum Command {
     Status {
         reply: oneshot::Sender<Status>,
     },
+    /// Writes the queue and position now (the process is stopping).
+    Save {
+        reply: oneshot::Sender<()>,
+    },
     TakeDiagnostics {
         reply: oneshot::Sender<Vec<DiagEntry>>,
     },
@@ -498,6 +502,19 @@ impl<B: AudioBackend> Players<B> {
     /// The guild's player if one exists (never spawns).
     pub fn existing(&self, guild: GuildId) -> Option<PlayerHandle> {
         self.map().get(&guild).cloned()
+    }
+
+    /// Saves every player's queue and position and waits until the database has them, so a
+    /// restart resumes where the music stopped instead of up to [`PERSIST_EVERY`] earlier.
+    pub async fn save_all(&self) {
+        let players: Vec<PlayerHandle> = self.map().values().cloned().collect();
+        for player in players {
+            let _ = player.ask(|reply| Command::Save { reply }).await;
+        }
+        if let Some(store) = &self.services.store {
+            // Jobs run in order: when this one answers, everything before it is written.
+            let _ = store.call(|_| Ok(())).await;
+        }
     }
 
     /// Forwards a gateway voice state update to the guild's player, if it has one.

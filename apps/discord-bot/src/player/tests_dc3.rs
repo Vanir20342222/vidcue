@@ -813,6 +813,36 @@ async fn loop_queue_never_requeues_an_item_that_cannot_play() {
     assert!(!titles.contains(&"Song c"), "{titles:?}");
 }
 
+/// A stop (deploy, reboot) saves the exact position, not the last periodic snapshot.
+#[tokio::test(start_paused = true)]
+async fn stopping_saves_the_current_position() {
+    let h = Harness::new(0, None).await;
+    let player = h.players.get(GUILD);
+    player.join(VOICE).await.unwrap();
+    player
+        .enqueue(songs(&["a", "b"], ALICE), Position::End, false)
+        .await
+        .unwrap();
+    playing(&player, "Song a").await;
+    tokio::time::sleep(Duration::from_millis(48_500)).await;
+    h.players.save_all().await;
+    let store = h.store.clone();
+    drop(player);
+    drop(h.players);
+    let saved = store
+        .call(|conn| crate::db::queue::load(conn, GUILD.get()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        (48_500..49_500).contains(&saved.position_ms),
+        "{}",
+        saved.position_ms
+    );
+    assert_eq!(saved.queue.upcoming.len(), 1);
+    assert_eq!(saved.voice_channel, Some(VOICE.get()));
+}
+
 #[tokio::test(start_paused = true)]
 async fn live_streams_restart_at_the_live_edge() {
     let h = Harness::new(0, None).await;

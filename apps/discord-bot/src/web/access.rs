@@ -37,6 +37,9 @@ pub struct Members {
 }
 
 const MEMBER_TTL: Duration = Duration::from_secs(60);
+/// While Discord's API fails, the last answer is used up to this age. Without it every open
+/// dashboard turns into "not found" during a short Discord outage.
+const MEMBER_STALE: Duration = Duration::from_secs(600);
 
 #[derive(Clone, Debug)]
 pub struct MemberInfo {
@@ -50,7 +53,8 @@ impl Members {
         guild: GuildId,
         user: UserId,
     ) -> Option<MemberInfo> {
-        if let Some((at, info)) = self.lock().get(&(guild, user))
+        let known = self.lock().get(&(guild, user)).cloned();
+        if let Some((at, info)) = &known
             && at.elapsed() < MEMBER_TTL
         {
             return info.clone();
@@ -64,7 +68,9 @@ impl Members {
             }
             Err(err) => {
                 tracing::warn!(%guild, "member lookup failed: {err}");
-                return None;
+                return known
+                    .filter(|(at, _)| at.elapsed() < MEMBER_STALE)
+                    .and_then(|(_, info)| info);
             }
         };
         let mut map = self.lock();
@@ -183,5 +189,55 @@ mod tests {
             role_permissions(Permissions::empty(), &roles, &[]),
             Permissions::empty()
         );
+    }
+
+    #[tokio::test]
+    async fn a_discord_outage_keeps_known_members_for_a_while() {
+        use std::sync::atomic::{AtomicU16, Ordering};
+        let status = Arc::new(AtomicU16::new(200));
+        let answer = status.clone();
+        let (base, seen) = crate::test_http::serve(move |_| {
+            let body = serde_json::json!({
+                "user": { "id": "100000000000000021", "username": "alice", "discriminator": "0" },
+                "roles": ["100000000000000041"], "joined_at": "2026-01-01T00:00:00Z",
+                "deaf": false, "mute": false, "flags": 0
+            });
+            (answer.load(Ordering::SeqCst), body.to_string().into_bytes())
+        })
+        .await;
+        let http = serenity::HttpBuilder::new("test-token")
+            .proxy(base)
+            .ratelimiter_disabled(true)
+            .build();
+        let (guild, alice) = (
+            GuildId::new(100000000000000001),
+            UserId::new(100000000000000021),
+        );
+        let members = Members::default();
+        assert_eq!(
+            members.get(&http, guild, alice).await.unwrap().roles.len(),
+            1
+        );
+        let age = |by: Duration| {
+            for (at, _) in members.lock().values_mut() {
+                *at = Instant::now().checked_sub(by).unwrap();
+            }
+        };
+        status.store(500, Ordering::SeqCst);
+        age(MEMBER_TTL * 2);
+        assert!(
+            members.get(&http, guild, alice).await.is_some(),
+            "stale answer"
+        );
+        age(MEMBER_STALE + Duration::from_secs(1));
+        assert!(members.get(&http, guild, alice).await.is_none(), "too old");
+        // "Not a member" is an answer, not an outage.
+        age(MEMBER_TTL * 2);
+        status.store(404, Ordering::SeqCst);
+        assert!(members.get(&http, guild, alice).await.is_none());
+        status.store(500, Ordering::SeqCst);
+        age(MEMBER_TTL * 2);
+        assert!(members.get(&http, guild, alice).await.is_none());
+        assert!(seen.lock().unwrap().len() >= 5);
     }
 }
