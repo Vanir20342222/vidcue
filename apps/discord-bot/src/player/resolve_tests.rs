@@ -180,8 +180,61 @@ async fn a_forbidden_or_gone_native_url_falls_back_to_external_ytdlp() {
             url.as_str(),
         ];
         assert_eq!(args, expected, "{status}");
-        assert_eq!(seen.lock().unwrap().len(), 2, "both URLs probed ({status})");
+        // A 403 is probed 1 + PROBE_RETRIES times before the fallback.
+        let native_probes = if status == 403 { 1 + PROBE_RETRIES } else { 1 };
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            native_probes + 1,
+            "both URLs probed ({status})"
+        );
     }
+}
+
+/// 2026-12-27: YouTube answers 403 for a fresh URL until a pre-roll ad could be skipped.
+#[tokio::test]
+async fn a_url_refused_for_a_moment_is_probed_again_and_kept() {
+    let probes = Arc::new(AtomicUsize::new(0));
+    let counter = probes.clone();
+    let (base, _) = test_http::serve(move |_| {
+        if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+            (403, Vec::new())
+        } else {
+            (206, b"x".to_vec())
+        }
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let native = Scripted::new(vec![Ok(info(&format!("{base}/native")))]);
+    let resolver = resolver(native, fake_ytdlp(dir.path(), None, "unused"));
+    let stream = resolver.resolve(ID, false, false).await.unwrap();
+    assert!(stream.url.ends_with("/native"));
+    assert_eq!(probes.load(Ordering::SeqCst), 2);
+    assert!(!dir.path().join("args.txt").exists(), "no fallback");
+}
+
+#[test]
+fn available_wait_reads_the_selected_format_and_is_capped() {
+    let now = 1_000_000;
+    let mut data = info("https://example.test/a");
+    assert_eq!(available_wait(&data, now), Duration::ZERO, "missing");
+    data["available_at"] = (now - 5).into();
+    assert_eq!(available_wait(&data, now), Duration::ZERO, "past");
+    data["available_at"] = (now + 4).into();
+    assert_eq!(available_wait(&data, now), Duration::from_secs(4));
+    data["available_at"] = (now + 600).into();
+    assert_eq!(available_wait(&data, now), MAX_AVAILABLE_WAIT, "capped");
+    let split = serde_json::json!({
+        "available_at": now + 1,
+        "requested_formats": [
+            {"url": "https://example.test/v", "acodec": "none", "available_at": now + 9},
+            {"url": "https://example.test/a", "acodec": "opus", "available_at": now + 3}
+        ]
+    });
+    assert_eq!(
+        available_wait(&split, now),
+        Duration::from_secs(3),
+        "audio format"
+    );
 }
 
 #[tokio::test]
