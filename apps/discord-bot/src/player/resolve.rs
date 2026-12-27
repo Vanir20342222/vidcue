@@ -38,6 +38,14 @@ const EXTRACT_GAP: Duration = Duration::from_millis(1500);
 /// Bytes the probe requests; a one-byte range can pass while real reads get 403.
 const PROBE_RANGE: &str = "bytes=0-16383";
 const MAX_TTL: Duration = Duration::from_secs(300);
+/// YouTube refuses a fresh stream URL (HTTP 403) until a pre-roll ad could have been skipped;
+/// yt-dlp reports that moment as `available_at` (unix seconds). Measured 2026-12-27: it lies
+/// 3–4 s after extraction and URLs work ~2 s before it. Waits longer than this are not made.
+const MAX_AVAILABLE_WAIT: Duration = Duration::from_secs(20);
+/// A probe that gets 403 is repeated this many times, [`PROBE_RETRY_GAP`] apart: the native
+/// extractor does not always report `available_at`.
+const PROBE_RETRIES: usize = 2;
+const PROBE_RETRY_GAP: Duration = Duration::from_millis(1500);
 /// A `fresh` re-resolve means the previous URL failed in playback (403, expiry). This many
 /// within [`STRIKE_WINDOW`] for URLs from one extractor demote it for [`DEMOTED_FOR`]: the other
 /// extractor goes first. YouTube sometimes refuses every stream from one extractor while the
@@ -216,18 +224,32 @@ fn unix_now() -> u64 {
         .as_secs()
 }
 
-/// Reads the audio stream from yt-dlp(-rs) info JSON: the audio entry of
-/// `requested_formats` when present, else the top-level selected format.
-pub fn parse_stream(data: &Value) -> Result<Stream, String> {
+/// The audio entry of `requested_formats` when present, else the top-level selected format.
+fn primary_format(data: &Value) -> &Value {
     let has_audio = |f: &Value| {
         f.get("acodec").and_then(Value::as_str) != Some("none")
             && f.get("stream_kind").and_then(Value::as_str) != Some("video_only")
     };
-    let primary = data
-        .get("requested_formats")
+    data.get("requested_formats")
         .and_then(Value::as_array)
         .and_then(|formats| formats.iter().find(|f| has_audio(f)))
-        .unwrap_or(data);
+        .unwrap_or(data)
+}
+
+/// How long to wait before the stream URL is served: until the selected format's
+/// `available_at` (see [`MAX_AVAILABLE_WAIT`]), zero when it is missing or past.
+pub fn available_wait(data: &Value, now_unix: u64) -> Duration {
+    let at = [primary_format(data), data]
+        .iter()
+        .find_map(|f| f.get("available_at").and_then(Value::as_u64))
+        .unwrap_or(0);
+    Duration::from_secs(at.saturating_sub(now_unix)).min(MAX_AVAILABLE_WAIT)
+}
+
+/// Reads the audio stream from yt-dlp(-rs) info JSON: the audio entry of
+/// `requested_formats` when present, else the top-level selected format.
+pub fn parse_stream(data: &Value) -> Result<Stream, String> {
+    let primary = primary_format(data);
     let url = primary
         .get("url")
         .and_then(Value::as_str)
@@ -689,12 +711,39 @@ impl Resolver {
             Err(_) => return Err("native extractor did not supply a stream in time".into()),
         };
         let stream = parse_stream(&data)?;
+        self.wait_available(&data).await;
         self.probe(&stream).await?;
         Ok(stream)
     }
 
-    /// `Range: bytes=0-0` with the forwarded headers; mirrors vidcue's native playback probe.
+    async fn wait_available(&self, data: &Value) {
+        let wait = available_wait(data, unix_now());
+        if !wait.is_zero() {
+            tracing::debug!(
+                wait_ms = wait.as_millis() as u64,
+                "waiting until YouTube serves the stream"
+            );
+            tokio::time::sleep(wait).await;
+        }
+    }
+
+    /// Probes the URL, repeating a 403 [`PROBE_RETRIES`] times (fresh URLs are refused for a
+    /// few seconds, see [`MAX_AVAILABLE_WAIT`]).
     async fn probe(&self, stream: &Stream) -> Result<(), String> {
+        let mut tries = 0;
+        loop {
+            match self.probe_once(stream).await {
+                Err(message) if message.contains("403") && tries < PROBE_RETRIES => {
+                    tries += 1;
+                    tokio::time::sleep(PROBE_RETRY_GAP).await;
+                }
+                result => return result,
+            }
+        }
+    }
+
+    /// `Range: bytes=0-0` with the forwarded headers; mirrors vidcue's native playback probe.
+    async fn probe_once(&self, stream: &Stream) -> Result<(), String> {
         if stream.live {
             return Ok(());
         }
@@ -742,6 +791,7 @@ impl Resolver {
         let data: Value = serde_json::from_slice(&output.stdout)
             .map_err(|_| "yt-dlp returned invalid metadata".to_owned())?;
         let stream = parse_stream(&data)?;
+        self.wait_available(&data).await;
         self.probe(&stream).await?;
         Ok(stream)
     }
